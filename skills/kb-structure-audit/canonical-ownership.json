@@ -11,7 +11,7 @@
       "concept": "技术中文写作规范",
       "path": "知识库/00_知识库说明/技术中文写作规范.md",
       "article_type": "SUPPORT",
-      "primary_question": "技术中文写作规范",
+      "primary_question": "如何以输入动作因果组织自然且可验证的技术解释",
       "source_sections": []
     },
     {
@@ -34,7 +34,7 @@
       "concept": "知识库实施规范",
       "path": "知识库/00_知识库说明/知识库实施规范.md",
       "article_type": "SUPPORT",
-      "primary_question": "知识库实施规范",
+      "primary_question": "如何执行文章边界命名归属与九维验收",
       "source_sections": []
     },
     {
@@ -480,8 +480,8 @@
     {
       "concept": "Shadow Map",
       "path": "知识库/05_光照阴影与GI/Shadow Map.md",
-      "article_type": "ARTICLE",
-      "primary_question": "如何生成、过滤和调试光源可见性",
+      "article_type": "DEEP_DIVE",
+      "primary_question": "如何从光源深度得到可见性并过滤实时阴影",
       "source_sections": []
     },
     {
@@ -559,8 +559,8 @@
     {
       "concept": "纹理采样与过滤",
       "path": "知识库/06_纹理技术/纹理采样与过滤.md",
-      "article_type": "ARTICLE",
-      "primary_question": "如何从采样足迹选择Mip和过滤",
+      "article_type": "DEEP_DIVE",
+      "primary_question": "如何按采样足迹过滤纹理并选择Mip等级",
       "source_sections": []
     },
     {
@@ -853,14 +853,14 @@
     {
       "concept": "面部动画",
       "path": "知识库/09_动画系统/面部动画.md",
-      "article_type": "ARTICLE",
+      "article_type": "DEEP_DIVE",
       "primary_question": "如何组合面部形状目标得到可用表情",
       "source_sections": []
     },
     {
       "concept": "骨骼动画与蒙皮",
       "path": "知识库/09_动画系统/骨骼动画与蒙皮.md",
-      "article_type": "ARTICLE",
+      "article_type": "DEEP_DIVE",
       "primary_question": "如何从局部姿态得到蒙皮顶点",
       "source_sections": []
     },
@@ -1483,16 +1483,9 @@
     {
       "concept": "容器选择",
       "path": "知识库/16_编程与数据结构/容器选择.md",
-      "article_type": "ARTICLE",
-      "primary_question": "如何按查找更新顺序与稳定性选择数据结构",
-      "source_sections": [
-        [
-          "知识库/16_编程与数据结构/算法设计、树、图与空间划分.md",
-          [
-            "操作决定容器"
-          ]
-        ]
-      ]
+      "article_type": "DEEP_DIVE",
+      "primary_question": "如何按操作模式与引用稳定性选择容器",
+      "source_sections": []
     },
     {
       "concept": "对象池",
@@ -1832,8 +1825,8 @@
     {
       "concept": "输入与动作状态",
       "path": "知识库/19_Gameplay与游戏框架/输入与动作状态.md",
-      "article_type": "ARTICLE",
-      "primary_question": "如何从输入请求推进角色动作并驱动表现",
+      "article_type": "DEEP_DIVE",
+      "primary_question": "如何将设备输入变成按逻辑Tick消费的动作请求与状态",
       "source_sections": []
     },
     {
@@ -2972,6 +2965,20 @@
       "path": "知识库/09_动画系统/动画数据采集与标注.md",
       "primary_question": "如何为数据驱动动画提供覆盖完整且空间一致的动作与接触标签",
       "concept": "动画数据采集与标注",
+      "article_type": "DEEP_DIVE",
+      "source_sections": []
+    },
+    {
+      "path": "知识库/09_动画系统/蒙皮修形.md",
+      "primary_question": "如何用姿态驱动残差或学习模型修正基础蒙皮的形状误差",
+      "concept": "蒙皮修形",
+      "article_type": "DEEP_DIVE",
+      "source_sections": []
+    },
+    {
+      "path": "知识库/16_编程与数据结构/C++模板与转发.md",
+      "primary_question": "如何在模板包装中保留值类别并选择合法的泛型操作",
+      "concept": "C++模板与转发",
       "article_type": "DEEP_DIVE",
       "source_sections": []
     }

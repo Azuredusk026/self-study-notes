@@ -45,6 +45,14 @@ return times[lower] + fraction * (times[upper] - times[lower])
 
 若目标时间为 $t^*$、原时间为 $t$，可以计算有效播放率 $(t^*-t)/\Delta t$ 并限幅。限幅后的时间偏离目标距离，这是可测的误差，应由步幅修正、移动约束或动作选择承担，不能声称匹配后必然零脚滑。
 
+## 时间控制与空间修正
+
+调整时间后，动作脚步频率与位移更接近，但目标方向和步幅仍可能不同。Orientation Warping在指定参考空间旋转下肢朝向，Stride Warping改变脚目标相对骨盆的步幅，再由IK恢复链长和接触。它们修改空间姿态，距离匹配控制时间，误差来源分开观察。
+
+例如参考步长0.8米、期望步长1米，可以用比值1.25形成脚目标候选。该比例只是输入目标，膝部可达域和支撑脚锁定会限制最终位移。上半身朝向、弯曲平面和碰撞也要保持，不能把整个骨架简单等比放大。
+
+大角度侧向需求、不可达脚目标或持续过大的比例说明动作库或控制目标不合适。先改善动作选择，再用有限幅度空间修正。来源Lyra文章的Warping标题没有展开实现，本段只采用官方概念及几何推理，目标节点效果未运行。
+
 ## 引擎数据与图示
 
 ![距离曲线求逆示意](../assets/motion/distance-curve.svg)
@@ -69,6 +77,8 @@ UE的Sequence Evaluator可通过显式时间求值；Sequence Player按播放率
 - [[19_Gameplay与游戏框架/输入与动作状态]]
 
 ## 参考资料
+
+- Epic Games，[Pose Warping](https://dev.epicgames.com/documentation/en-us/unreal-engine/pose-warping-in-unreal-engine)，2026-11-09核读朝向、步幅与IK目标用途；目标引擎节点未运行。
 
 - Epic Games，[Distance Matching](https://dev.epicgames.com/documentation/en-us/unreal-engine/distance-matching-in-unreal-engine)，2026-11-09核读曲线与节点用途。
 - Kenny-hoho，[Lyra动画系统-Locomotion](https://kenny-hoho.github.io/2023/12/23/Lyra动画系统复现-Locomotion/)，距离推进、停止与播放率源码线索，版本与原始源码另核。

@@ -338,6 +338,311 @@
         "Information Architecture": "主要职责位于本领域，相关机制双链引用，导读与地图提供入口",
         "Visuals": "表格、公式和机制片段足以解释本页关系；不增加装饰图"
       }
+    },
+    {
+      "path": "知识库/09_动画系统/蒙皮修形.md",
+      "primary_question": "如何用姿态驱动残差或学习模型修正基础蒙皮的形状误差",
+      "article_type": "DEEP_DIVE",
+      "content_actions": [
+        "DEEPEN",
+        "FACT-CHECK",
+        "RESTRUCTURE"
+      ],
+      "review_scope": "全文、主机制正常输入与失败反例、代码和相关引用两轮复读",
+      "runtime_scope": "CPU参考已执行；引擎编译、运行与性能未执行",
+      "cpu": "32项参考测试通过，仅支持对应机制",
+      "findings": [
+        "如何用姿态驱动残差或学习模型修正基础蒙皮的形状误差"
+      ],
+      "counterexamples": [
+        "归一化远处响应仍可强需门控；蒙皮前后差值不能直接交换；拓扑变化需重制"
+      ],
+      "visuals": false,
+      "dimensions": {
+        "Scope": "如何用姿态驱动残差或学习模型修正基础蒙皮的形状误差",
+        "Structure": "依问题推进：输入与数据、主机制、输出交接、限制和验证；H2/H3按实际职责组织",
+        "Depth": "残差空间、响应与精确插值区分、支持域、分解目标与学习边界",
+        "Implementation": "正式CPU样例链接、输入输出与单位说明；引擎状态独立记录",
+        "Evidence": "Pose Driver与ML Deformer核读，SSDR原始入口明列；RBF三项CPU测试",
+        "Writing Style": "全文复读主语、因果与过渡；机制缺口引出下一步，限制贴近相关计算",
+        "Title": "标题使用读者常用的核心概念，H1与文件一致，全文范围覆盖",
+        "Information Architecture": "主要职责位于本领域，相关机制双链引用，导读与地图提供入口",
+        "Visuals": "表格、公式和机制片段足以解释本页关系；不增加装饰图"
+      }
+    },
+    {
+      "path": "知识库/16_编程与数据结构/C++模板与转发.md",
+      "primary_question": "如何在模板包装中保留值类别并选择合法的泛型操作",
+      "article_type": "DEEP_DIVE",
+      "content_actions": [
+        "DEEPEN",
+        "FACT-CHECK",
+        "RESTRUCTURE"
+      ],
+      "review_scope": "全文、主机制正常输入与失败反例、代码和相关引用两轮复读",
+      "runtime_scope": "MSVC19.44/C++17编译运行六项断言通过",
+      "cpu": "C++六项断言通过",
+      "findings": [
+        "如何在模板包装中保留值类别并选择合法的泛型操作"
+      ],
+      "counterexamples": [
+        "具名右值表达式为左值；异步持有临时引用悬空；emplace不保证免移动"
+      ],
+      "visuals": false,
+      "dimensions": {
+        "Scope": "如何在模板包装中保留值类别并选择合法的泛型操作",
+        "Structure": "依问题推进：输入与数据、主机制、输出交接、限制和验证；H2/H3按实际职责组织",
+        "Depth": "推导、特化、转发引用、引用折叠、具名表达式与迭代器能力展开",
+        "Implementation": "正式CPU样例链接、输入输出与单位说明；引擎状态独立记录",
+        "Evidence": "来源博客提供线索，重要结论核读原始论文、官方文档或数学推导",
+        "Writing Style": "全文复读主语、因果与过渡；机制缺口引出下一步，限制贴近相关计算",
+        "Title": "标题使用读者常用的核心概念，H1与文件一致，全文范围覆盖",
+        "Information Architecture": "主要职责位于本领域，相关机制双链引用，导读与地图提供入口",
+        "Visuals": "表格、公式和机制片段足以解释本页关系；不增加装饰图"
+      }
+    },
+    {
+      "path": "知识库/06_纹理技术/纹理采样与过滤.md",
+      "primary_question": "如何按采样足迹过滤纹理并选择Mip等级",
+      "article_type": "DEEP_DIVE",
+      "content_actions": [
+        "KEEP",
+        "DEEPEN",
+        "FACT-CHECK"
+      ],
+      "review_scope": "全文、主机制正常输入与失败反例、代码和相关引用两轮复读",
+      "runtime_scope": "CPU参考已执行；引擎编译、运行与性能未执行",
+      "cpu": "已有证据保留；新增等级求和手算",
+      "findings": [
+        "如何按采样足迹过滤纹理并选择Mip等级"
+      ],
+      "counterexamples": [
+        "任意旋转椭圆不必轴对齐；细长纹理不能套理想4倍"
+      ],
+      "visuals": false,
+      "dimensions": {
+        "Scope": "如何按采样足迹过滤纹理并选择Mip等级",
+        "Structure": "依问题推进：输入与数据、主机制、输出交接、限制和验证；H2/H3按实际职责组织",
+        "Depth": "保留完整采样机制，增加Ripmap独立轴预过滤、存储预算与足迹限制",
+        "Implementation": "已有采样参考保留；新增预算为数值推导",
+        "Evidence": "来源博客提供线索，重要结论核读原始论文、官方文档或数学推导",
+        "Writing Style": "全文复读主语、因果与过渡；机制缺口引出下一步，限制贴近相关计算",
+        "Title": "标题使用读者常用的核心概念，H1与文件一致，全文范围覆盖",
+        "Information Architecture": "主要职责位于本领域，相关机制双链引用，导读与地图提供入口",
+        "Visuals": "表格、公式和机制片段足以解释本页关系；不增加装饰图"
+      }
+    },
+    {
+      "path": "知识库/19_Gameplay与游戏框架/输入与动作状态.md",
+      "primary_question": "如何将设备输入变成按逻辑Tick消费的动作请求与状态",
+      "article_type": "DEEP_DIVE",
+      "content_actions": [
+        "KEEP",
+        "DEEPEN",
+        "FACT-CHECK"
+      ],
+      "review_scope": "全文、主机制正常输入与失败反例、代码和相关引用两轮复读",
+      "runtime_scope": "CPU参考已执行；引擎编译、运行与性能未执行",
+      "cpu": "既有8组验证保留；未声称新增Unity运行",
+      "findings": [
+        "如何将设备输入变成按逻辑Tick消费的动作请求与状态"
+      ],
+      "counterexamples": [
+        "重复订阅生成重复命令；Disable触发取消；表现停帧不自动冻结权威Tick"
+      ],
+      "visuals": false,
+      "dimensions": {
+        "Scope": "如何将设备输入变成按逻辑Tick消费的动作请求与状态",
+        "Structure": "依问题推进：输入与数据、主机制、输出交接、限制和验证；H2/H3按实际职责组织",
+        "Depth": "全文已有输入时序保持，增加Action Map生命周期、取消与命中反馈时间线",
+        "Implementation": "既有跳跃Clang宿主证据保留；Unity新增轮廓未运行",
+        "Evidence": "来源博客提供线索，重要结论核读原始论文、官方文档或数学推导",
+        "Writing Style": "全文复读主语、因果与过渡；机制缺口引出下一步，限制贴近相关计算",
+        "Title": "标题使用读者常用的核心概念，H1与文件一致，全文范围覆盖",
+        "Information Architecture": "主要职责位于本领域，相关机制双链引用，导读与地图提供入口",
+        "Visuals": "表格、公式和机制片段足以解释本页关系；不增加装饰图"
+      }
+    },
+    {
+      "path": "知识库/05_光照阴影与GI/Shadow Map.md",
+      "primary_question": "如何从光源深度得到可见性并过滤实时阴影",
+      "article_type": "DEEP_DIVE",
+      "content_actions": [
+        "KEEP",
+        "DEEPEN",
+        "FACT-CHECK"
+      ],
+      "review_scope": "全文、主机制正常输入与失败反例、代码和相关引用两轮复读",
+      "runtime_scope": "CPU参考已执行；引擎编译、运行与性能未执行",
+      "cpu": "既有证据保留",
+      "findings": [
+        "如何从光源深度得到可见性并过滤实时阴影"
+      ],
+      "counterexamples": [
+        "主通道叶片裁剪而ShadowCaster不裁剪会实心影；附加光不能用主光资源"
+      ],
+      "visuals": false,
+      "dimensions": {
+        "Scope": "如何从光源深度得到可见性并过滤实时阴影",
+        "Structure": "依问题推进：输入与数据、主机制、输出交接、限制和验证；H2/H3按实际职责组织",
+        "Depth": "PCF/PCSS和级联完整保留，投射接收分开追踪Alpha和位移",
+        "Implementation": "既有HLSL与验证保留；Unity目标工程未运行",
+        "Evidence": "来源博客提供线索，重要结论核读原始论文、官方文档或数学推导",
+        "Writing Style": "全文复读主语、因果与过渡；机制缺口引出下一步，限制贴近相关计算",
+        "Title": "标题使用读者常用的核心概念，H1与文件一致，全文范围覆盖",
+        "Information Architecture": "主要职责位于本领域，相关机制双链引用，导读与地图提供入口",
+        "Visuals": "表格、公式和机制片段足以解释本页关系；不增加装饰图"
+      }
+    },
+    {
+      "path": "知识库/09_动画系统/骨骼动画与蒙皮.md",
+      "primary_question": "如何从局部姿态得到蒙皮顶点",
+      "article_type": "DEEP_DIVE",
+      "content_actions": [
+        "KEEP",
+        "DEEPEN"
+      ],
+      "review_scope": "全文、主机制正常输入与失败反例、代码和相关引用两轮复读",
+      "runtime_scope": "CPU参考已执行；引擎编译、运行与性能未执行",
+      "cpu": "既有证据保留",
+      "findings": [
+        "如何从局部姿态得到蒙皮顶点"
+      ],
+      "counterexamples": [
+        "DQS不保证任意弯曲保体积；缩放另设模型"
+      ],
+      "visuals": false,
+      "dimensions": {
+        "Scope": "如何从局部姿态得到蒙皮顶点",
+        "Structure": "依问题推进：输入与数据、主机制、输出交接、限制和验证；H2/H3按实际职责组织",
+        "Depth": "保留矩阵与绑定主机制，补LBS正负90度收缩反例及DQS边界",
+        "Implementation": "原有CPU/HLSL机制保留，新增反例为数学推演",
+        "Evidence": "来源博客提供线索，重要结论核读原始论文、官方文档或数学推导",
+        "Writing Style": "全文复读主语、因果与过渡；机制缺口引出下一步，限制贴近相关计算",
+        "Title": "标题使用读者常用的核心概念，H1与文件一致，全文范围覆盖",
+        "Information Architecture": "主要职责位于本领域，相关机制双链引用，导读与地图提供入口",
+        "Visuals": "表格、公式和机制片段足以解释本页关系；不增加装饰图"
+      }
+    },
+    {
+      "path": "知识库/09_动画系统/面部动画.md",
+      "primary_question": "如何组合面部形状目标得到可用表情",
+      "article_type": "DEEP_DIVE",
+      "content_actions": [
+        "KEEP",
+        "RESTRUCTURE"
+      ],
+      "review_scope": "全文、主机制正常输入与失败反例、代码和相关引用两轮复读",
+      "runtime_scope": "CPU参考已执行；引擎编译、运行与性能未执行",
+      "cpu": "既有证据保留",
+      "findings": [
+        "如何组合面部形状目标得到可用表情"
+      ],
+      "counterexamples": [
+        "差值空间与驱动阶段保持一致；引用没有取代原有组合例子"
+      ],
+      "visuals": false,
+      "dimensions": {
+        "Scope": "如何组合面部形状目标得到可用表情",
+        "Structure": "依问题推进：输入与数据、主机制、输出交接、限制和验证；H2/H3按实际职责组织",
+        "Depth": "表情与口型正文保留，RBF和修形算法引用主归属",
+        "Implementation": "正式CPU样例链接、输入输出与单位说明；引擎状态独立记录",
+        "Evidence": "来源博客提供线索，重要结论核读原始论文、官方文档或数学推导",
+        "Writing Style": "全文复读主语、因果与过渡；机制缺口引出下一步，限制贴近相关计算",
+        "Title": "标题使用读者常用的核心概念，H1与文件一致，全文范围覆盖",
+        "Information Architecture": "主要职责位于本领域，相关机制双链引用，导读与地图提供入口",
+        "Visuals": "表格、公式和机制片段足以解释本页关系；不增加装饰图"
+      }
+    },
+    {
+      "path": "知识库/16_编程与数据结构/容器选择.md",
+      "primary_question": "如何按操作模式与引用稳定性选择容器",
+      "article_type": "DEEP_DIVE",
+      "content_actions": [
+        "KEEP",
+        "RESTRUCTURE"
+      ],
+      "review_scope": "全文、主机制正常输入与失败反例、代码和相关引用两轮复读",
+      "runtime_scope": "CPU参考已执行；引擎编译、运行与性能未执行",
+      "cpu": "既有证据保留",
+      "findings": [
+        "如何按操作模式与引用稳定性选择容器"
+      ],
+      "counterexamples": [
+        "构造参数转发不改变vector扩容失效保证"
+      ],
+      "visuals": false,
+      "dimensions": {
+        "Scope": "如何按操作模式与引用稳定性选择容器",
+        "Structure": "依问题推进：输入与数据、主机制、输出交接、限制和验证；H2/H3按实际职责组织",
+        "Depth": "完整容器选择机制保留，模板与转发职责引用主篇",
+        "Implementation": "正式CPU样例链接、输入输出与单位说明；引擎状态独立记录",
+        "Evidence": "来源博客提供线索，重要结论核读原始论文、官方文档或数学推导",
+        "Writing Style": "全文复读主语、因果与过渡；机制缺口引出下一步，限制贴近相关计算",
+        "Title": "标题使用读者常用的核心概念，H1与文件一致，全文范围覆盖",
+        "Information Architecture": "主要职责位于本领域，相关机制双链引用，导读与地图提供入口",
+        "Visuals": "表格、公式和机制片段足以解释本页关系；不增加装饰图"
+      }
+    },
+    {
+      "path": "知识库/00_知识库说明/技术中文写作规范.md",
+      "primary_question": "如何以输入动作因果组织自然且可验证的技术解释",
+      "article_type": "SUPPORT",
+      "content_actions": [
+        "KEEP",
+        "DEEPEN"
+      ],
+      "review_scope": "全文、主机制正常输入与失败反例、代码和相关引用两轮复读",
+      "runtime_scope": "规则适用与路径检查",
+      "cpu": "NOT_APPLICABLE",
+      "findings": [
+        "如何以输入动作因果组织自然且可验证的技术解释"
+      ],
+      "counterexamples": [
+        "不复制固定七章；图片不独占核心公式"
+      ],
+      "visuals": false,
+      "dimensions": {
+        "Scope": "如何以输入动作因果组织自然且可验证的技术解释",
+        "Structure": "依问题推进：输入与数据、主机制、输出交接、限制和验证；H2/H3按实际职责组织",
+        "Depth": "补问题缺口、数据生命周期、就近图与诊断规则，原标杆保持",
+        "Implementation": "规则已应用到本轮机制与案例正文",
+        "Evidence": "来源博客提供线索，重要结论核读原始论文、官方文档或数学推导",
+        "Writing Style": "全文复读主语、因果与过渡；机制缺口引出下一步，限制贴近相关计算",
+        "Title": "标题使用读者常用的核心概念，H1与文件一致，全文范围覆盖",
+        "Information Architecture": "主要职责位于本领域，相关机制双链引用，导读与地图提供入口",
+        "Visuals": "表格、公式和机制片段足以解释本页关系；不增加装饰图"
+      }
+    },
+    {
+      "path": "知识库/00_知识库说明/知识库实施规范.md",
+      "primary_question": "如何执行文章边界命名归属与九维验收",
+      "article_type": "SUPPORT",
+      "content_actions": [
+        "KEEP",
+        "DEEPEN"
+      ],
+      "review_scope": "全文、主机制正常输入与失败反例、代码和相关引用两轮复读",
+      "runtime_scope": "规则与当前登记检查",
+      "cpu": "NOT_APPLICABLE",
+      "findings": [
+        "如何执行文章边界命名归属与九维验收"
+      ],
+      "counterexamples": [
+        "类型不是新领域；时间前后篇不是学习依赖"
+      ],
+      "visuals": false,
+      "dimensions": {
+        "Scope": "如何执行文章边界命名归属与九维验收",
+        "Structure": "依问题推进：输入与数据、主机制、输出交接、限制和验证；H2/H3按实际职责组织",
+        "Depth": "新增类型层与依赖路线，主要领域保持，案例和机制职责明确",
+        "Implementation": "新增类型与标签导航在本轮文章清单登记",
+        "Evidence": "来源博客提供线索，重要结论核读原始论文、官方文档或数学推导",
+        "Writing Style": "全文复读主语、因果与过渡；机制缺口引出下一步，限制贴近相关计算",
+        "Title": "标题使用读者常用的核心概念，H1与文件一致，全文范围覆盖",
+        "Information Architecture": "主要职责位于本领域，相关机制双链引用，导读与地图提供入口",
+        "Visuals": "表格、公式和机制片段足以解释本页关系；不增加装饰图"
+      }
     }
   ]
 }
