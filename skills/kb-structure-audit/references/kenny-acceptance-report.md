@@ -15,6 +15,7 @@
 - C++17样例使用MSVC19.44编译运行，6项断言通过。
 - 隔离批量验收器11类故障检测通过，复读验收器2项测试通过。
 - 自制3张解释图均有来源、用途与哈希登记；现有2张资产保持。
+- HTML桌面与390像素窄屏检查通过，导航、筛选、内嵌图、展开表格无错误；距离图默认填充问题经截图发现并修正。
 
 来源核读涵盖PFNN第4–5节、LMM第4节，以及Epic Lyra、Motion Matching、Distance Matching、Pose Driver和ML Deformer网页。重要断言见 [逐项核验](kenny-claim-review.md)。正文复读范围见 `kenny-page-review.json`，既有历史检查保留原语义。
 

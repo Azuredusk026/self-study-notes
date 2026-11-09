@@ -132,7 +132,7 @@ class Interaction:
 
 
 def rbf_weights(centers, query, sigma):
-    if not centers or not math.isfinite(query) or not math.isfinite(sigma) or sigma <= 0:
+    if not centers or not all(math.isfinite(value) for value in centers) or not math.isfinite(query) or not math.isfinite(sigma) or sigma <= 0:
         raise ValueError("invalid RBF input")
     logs = [-((query - center) / sigma) ** 2 for center in centers]
     maximum = max(logs)
