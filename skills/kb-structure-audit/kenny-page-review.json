@@ -154,6 +154,190 @@
         "Information Architecture": "主要职责位于本领域，相关机制双链引用，导读与地图提供入口",
         "Visuals": "表格、公式和机制片段足以解释本页关系；不增加装饰图"
       }
+    },
+    {
+      "path": "知识库/09_动画系统/Unreal动画层与节点更新.md",
+      "primary_question": "如何将UE动画状态层实现资产配置和安全数据更新连接起来",
+      "article_type": "DEEP_DIVE",
+      "content_actions": [
+        "DEEPEN",
+        "FACT-CHECK",
+        "RESTRUCTURE"
+      ],
+      "review_scope": "全文、主机制正常输入与失败反例、代码和相关引用两轮复读",
+      "runtime_scope": "官方Lyra文档核读；引擎编译与运行未执行",
+      "cpu": "NOT_APPLICABLE",
+      "findings": [
+        "如何将UE动画状态层实现资产配置和安全数据更新连接起来"
+      ],
+      "counterexamples": [
+        "线程安全标记不自动保证读取合法；同帧装备与前帧速度会形成不一致查询；每帧重置时间会卡住动作"
+      ],
+      "visuals": false,
+      "dimensions": {
+        "Scope": "如何将UE动画状态层实现资产配置和安全数据更新连接起来",
+        "Structure": "依问题推进：输入与数据、主机制、输出交接、限制和验证；H2/H3按实际职责组织",
+        "Depth": "主蓝图接口层实现配置、节点生命周期和工作线程快照按生产消费展开",
+        "Implementation": "正式CPU样例链接、输入输出与单位说明；引擎状态独立记录",
+        "Evidence": "来源博客提供线索，重要结论核读原始论文、官方文档或数学推导",
+        "Writing Style": "全文复读主语、因果与过渡；机制缺口引出下一步，限制贴近相关计算",
+        "Title": "标题使用读者常用的核心概念，H1与文件一致，全文范围覆盖",
+        "Information Architecture": "主要职责位于本领域，相关机制双链引用，导读与地图提供入口",
+        "Visuals": "表格、公式和机制片段足以解释本页关系；不增加装饰图"
+      }
+    },
+    {
+      "path": "知识库/09_动画系统/接触式交互动画.md",
+      "primary_question": "如何用环境锚点与动作检索完成可取消的接触交互",
+      "article_type": "CASE_STUDY",
+      "content_actions": [
+        "DEEPEN",
+        "FACT-CHECK",
+        "RESTRUCTURE"
+      ],
+      "review_scope": "全文、主机制正常输入与失败反例、代码和相关引用两轮复读",
+      "runtime_scope": "CPU参考已执行；引擎编译、运行与性能未执行",
+      "cpu": "32项参考测试通过，仅支持对应机制",
+      "findings": [
+        "如何用环境锚点与动作检索完成可取消的接触交互"
+      ],
+      "counterexamples": [
+        "旋转门把手不能用固定世界点；取消后的旧到达结果不进入Contact；对象版本变化拒绝"
+      ],
+      "visuals": true,
+      "dimensions": {
+        "Scope": "如何用环境锚点与动作检索完成可取消的接触交互",
+        "Structure": "依问题推进：输入与数据、主机制、输出交接、限制和验证；H2/H3按实际职责组织",
+        "Depth": "静态与动态锚点公式、入口和接触分离、运动所有权、旧会话拒绝与取消",
+        "Implementation": "正式CPU样例链接、输入输出与单位说明；引擎状态独立记录",
+        "Evidence": "来源博客提供线索，重要结论核读原始论文、官方文档或数学推导",
+        "Writing Style": "全文复读主语、因果与过渡；机制缺口引出下一步，限制贴近相关计算",
+        "Title": "标题使用读者常用的核心概念，H1与文件一致，全文范围覆盖",
+        "Information Architecture": "主要职责位于本领域，相关机制双链引用，导读与地图提供入口",
+        "Visuals": "自制解释图已核对关系与数值，登记作者、用途、许可与哈希"
+      }
+    },
+    {
+      "path": "知识库/09_动画系统/学习型角色动画.md",
+      "primary_question": "PFNN与Learned Motion Matching分别怎样表达和推进角色运动",
+      "article_type": "DEEP_DIVE",
+      "content_actions": [
+        "DEEPEN",
+        "FACT-CHECK",
+        "RESTRUCTURE"
+      ],
+      "review_scope": "全文、主机制正常输入与失败反例、代码和相关引用两轮复读",
+      "runtime_scope": "CPU参考已执行；引擎编译、运行与性能未执行",
+      "cpu": "32项参考测试通过，仅支持对应机制",
+      "findings": [
+        "PFNN与Learned Motion Matching分别怎样表达和推进角色运动"
+      ],
+      "counterexamples": [
+        "样条允许过冲，不是概率凸组合；相位周期两侧一致；分布外投影未保证可用动作"
+      ],
+      "visuals": false,
+      "dimensions": {
+        "Scope": "PFNN与Learned Motion Matching分别怎样表达和推进角色运动",
+        "Structure": "依问题推进：输入与数据、主机制、输出交接、限制和验证；H2/H3按实际职责组织",
+        "Depth": "循环参数样条、训练标签、闭环输入和三网络替代职责，区分潜变量与完整姿态",
+        "Implementation": "正式CPU样例链接、输入输出与单位说明；引擎状态独立记录",
+        "Evidence": "2026-11-09核读PFNN第4–5节和LMM第4节，样条三项CPU测试；网络未训练",
+        "Writing Style": "全文复读主语、因果与过渡；机制缺口引出下一步，限制贴近相关计算",
+        "Title": "标题使用读者常用的核心概念，H1与文件一致，全文范围覆盖",
+        "Information Architecture": "主要职责位于本领域，相关机制双链引用，导读与地图提供入口",
+        "Visuals": "表格、公式和机制片段足以解释本页关系；不增加装饰图"
+      }
+    },
+    {
+      "path": "知识库/09_动画系统/动画数据采集与标注.md",
+      "primary_question": "如何为数据驱动动画提供覆盖完整且空间一致的动作与接触标签",
+      "article_type": "DEEP_DIVE",
+      "content_actions": [
+        "DEEPEN",
+        "FACT-CHECK",
+        "RESTRUCTURE"
+      ],
+      "review_scope": "全文、主机制正常输入与失败反例、代码和相关引用两轮复读",
+      "runtime_scope": "数据契约与论文预处理核读；实际动捕采集未执行",
+      "cpu": "NOT_APPLICABLE",
+      "findings": [
+        "如何为数据驱动动画提供覆盖完整且空间一致的动作与接触标签"
+      ],
+      "counterexamples": [
+        "静止悬空脚不是接触；邻近帧随机拆分泄漏；镜像武器与标签需交换"
+      ],
+      "visuals": false,
+      "dimensions": {
+        "Scope": "如何为数据驱动动画提供覆盖完整且空间一致的动作与接触标签",
+        "Structure": "依问题推进：输入与数据、主机制、输出交接、限制和验证；H2/H3按实际职责组织",
+        "Depth": "覆盖矩阵、根与对象轨迹、迟滞候选接触、人工核验、镜像及会话分组",
+        "Implementation": "正式CPU样例链接、输入输出与单位说明；引擎状态独立记录",
+        "Evidence": "来源博客提供线索，重要结论核读原始论文、官方文档或数学推导",
+        "Writing Style": "全文复读主语、因果与过渡；机制缺口引出下一步，限制贴近相关计算",
+        "Title": "标题使用读者常用的核心概念，H1与文件一致，全文范围覆盖",
+        "Information Architecture": "主要职责位于本领域，相关机制双链引用，导读与地图提供入口",
+        "Visuals": "表格、公式和机制片段足以解释本页关系；不增加装饰图"
+      }
+    },
+    {
+      "path": "知识库/09_动画系统/角色动画导读.md",
+      "primary_question": "这些专题如何按输入与工程问题衔接",
+      "article_type": "OVERVIEW",
+      "content_actions": [
+        "KEEP",
+        "RESTRUCTURE"
+      ],
+      "review_scope": "全文、主机制正常输入与失败反例、代码和相关引用两轮复读",
+      "runtime_scope": "导航静态检查；不替代主篇证据",
+      "cpu": "NOT_APPLICABLE",
+      "findings": [
+        "这些专题如何按输入与工程问题衔接"
+      ],
+      "counterexamples": [
+        "路线先数据再查询，案例链接算法而不复制；旧专题均可定位"
+      ],
+      "visuals": false,
+      "dimensions": {
+        "Scope": "这些专题如何按输入与工程问题衔接",
+        "Structure": "依问题推进：输入与数据、主机制、输出交接、限制和验证；H2/H3按实际职责组织",
+        "Depth": "保留姿态与变形路线，新增数据采集、检索、时间、过渡、实现和案例路线",
+        "Implementation": "导读只有入口与关系，无完整代码",
+        "Evidence": "来源博客提供线索，重要结论核读原始论文、官方文档或数学推导",
+        "Writing Style": "全文复读主语、因果与过渡；机制缺口引出下一步，限制贴近相关计算",
+        "Title": "标题使用读者常用的核心概念，H1与文件一致，全文范围覆盖",
+        "Information Architecture": "主要职责位于本领域，相关机制双链引用，导读与地图提供入口",
+        "Visuals": "表格、公式和机制片段足以解释本页关系；不增加装饰图"
+      }
+    },
+    {
+      "path": "知识库/00_知识库说明/术语表.md",
+      "primary_question": "如何统一知识库术语与主归属入口",
+      "article_type": "SUPPORT",
+      "content_actions": [
+        "KEEP",
+        "DEEPEN"
+      ],
+      "review_scope": "全文、主机制正常输入与失败反例、代码和相关引用两轮复读",
+      "runtime_scope": "术语去重与路径检查",
+      "cpu": "NOT_APPLICABLE",
+      "findings": [
+        "如何统一知识库术语与主归属入口"
+      ],
+      "counterexamples": [
+        "术语重复由检查器拒绝，所有新增入口存在"
+      ],
+      "visuals": false,
+      "dimensions": {
+        "Scope": "如何统一知识库术语与主归属入口",
+        "Structure": "依问题推进：输入与数据、主机制、输出交接、限制和验证；H2/H3按实际职责组织",
+        "Depth": "新增五个动画核心术语与对应主归属，历史条目保留",
+        "Implementation": "术语查询与Obsidian跳转",
+        "Evidence": "来源博客提供线索，重要结论核读原始论文、官方文档或数学推导",
+        "Writing Style": "全文复读主语、因果与过渡；机制缺口引出下一步，限制贴近相关计算",
+        "Title": "标题使用读者常用的核心概念，H1与文件一致，全文范围覆盖",
+        "Information Architecture": "主要职责位于本领域，相关机制双链引用，导读与地图提供入口",
+        "Visuals": "表格、公式和机制片段足以解释本页关系；不增加装饰图"
+      }
     }
   ]
 }

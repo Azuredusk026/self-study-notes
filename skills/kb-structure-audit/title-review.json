@@ -48,7 +48,7 @@
     },
     {
       "path": "知识库/00_知识库说明/术语表.md",
-      "primary_question": "读者如何统一技术叫法",
+      "primary_question": "如何统一知识库术语与主归属入口",
       "article_boundary": "标题对应本页输入、输出与主要机制；导读只保留关系与路线",
       "candidates": [],
       "review_basis": "references/longpage-review-2026-10-24.md",
@@ -61,10 +61,10 @@
       "adoption_status": "已采用",
       "pending_split": false,
       "deferred_title": false,
-      "title_reason": "现有标题准确表达主概念，保留",
+      "title_reason": "标题使用读者常用的核心概念，H1与文件一致，全文范围覆盖",
       "primary_concept": "术语表",
       "boundary_action": "KEEP",
-      "content_sha256": "bed07899029cc25706505b501890b720108842e5d2bbccefdbecccd49809c6da",
+      "content_sha256": "7297bd9502577e92226da5c728040162a5fec4f86adf6224be44075c0d1fb4d8",
       "historical_content_sha256": "e89244c9a204500ce628f2c3b88908e93d49282b1beda90164846b9d73ef665b",
       "current_review_date": "2026-10-23",
       "heading_outline": [
@@ -3425,20 +3425,7 @@
       "path": "知识库/09_动画系统/角色动画导读.md",
       "primary_question": "这些专题如何按输入与工程问题衔接",
       "article_boundary": "标题对应本页输入、输出与主要机制；导读只保留关系与路线",
-      "candidates": [
-        {
-          "title": "角色动画导读",
-          "reason": "准确对应当前主问题"
-        },
-        {
-          "title": "这些专题如何按输入与工程问题衔接",
-          "reason": "问题式检索候选，较长"
-        },
-        {
-          "title": "角色动画导读导读",
-          "reason": "只适合关系路线页，技术专篇保持主概念名"
-        }
-      ],
+      "candidates": [],
       "review_basis": "H1“角色动画导读”与文件名一致，覆盖主问题；全部围栏外标题为客观内容或操作名称。",
       "content_actions": [
         "REWRITE",
@@ -3450,10 +3437,10 @@
       "adoption_status": "已采用",
       "pending_split": false,
       "deferred_title": false,
-      "title_reason": "边界或导读任务保留原标题，不在标题阶段拆分",
+      "title_reason": "标题使用读者常用的核心概念，H1与文件一致，全文范围覆盖",
       "primary_concept": "角色动画导读",
       "boundary_action": "OVERVIEW",
-      "content_sha256": "abd38bca6e939261e4cd9d876481a40d68ac1ec0869450616b33f13258dd09a9",
+      "content_sha256": "531346c8acfe49641591c62bc8931e08076c2d773a92eed2b36660fbdc6ed752",
       "cleanup_reason": "删除空的阅读与选择H2，保留专题路线",
       "historical_content_sha256": "0a8290f15312f178896d29ef11551906f61e99748669fdb99e47ac327b772ad0",
       "current_review_date": "2026-10-23",
@@ -10413,7 +10400,7 @@
       "adoption_status": "已采用",
       "pending_split": false,
       "deferred_title": false,
-      "content_sha256": "f231827e648333d4356e4b2c8ff33af233cd635492b0fff37da71dd46025a22a",
+      "content_sha256": "fd55a4c31f2eabe94aed7fd7b4c529d98923215585ed909c8d7d203d4d21d59f",
       "title_reason": "标题使用读者常用的核心概念，H1与文件一致，全文范围覆盖",
       "candidates": []
     },
@@ -10426,7 +10413,7 @@
       "adoption_status": "已采用",
       "pending_split": false,
       "deferred_title": false,
-      "content_sha256": "0355b9aada13bbabc74113157bd58e923cadd83c8ea0e6a09a3089f271ccfa86",
+      "content_sha256": "0152d5ef71a858ff251f24a2c1e308316f9492fa3f93c2b98ca9759ffd36ddc0",
       "title_reason": "标题使用读者常用的核心概念，H1与文件一致，全文范围覆盖",
       "candidates": []
     },
@@ -10440,6 +10427,58 @@
       "pending_split": false,
       "deferred_title": false,
       "content_sha256": "5efa02a0f9104d22baf637d547db9c0fb9e3bec0143b63cadcf7c10cf2bc4a43",
+      "title_reason": "标题使用读者常用的核心概念，H1与文件一致，全文范围覆盖",
+      "candidates": []
+    },
+    {
+      "path": "知识库/09_动画系统/Unreal动画层与节点更新.md",
+      "primary_question": "如何将UE动画状态层实现资产配置和安全数据更新连接起来",
+      "current_title": "Unreal动画层与节点更新",
+      "suggested_title": "Unreal动画层与节点更新",
+      "title_review": "PASS",
+      "adoption_status": "已采用",
+      "pending_split": false,
+      "deferred_title": false,
+      "content_sha256": "a59e487a8d81591082bb37362bc763f25a1b0c364abd33913ad13611461b2dbd",
+      "title_reason": "标题使用读者常用的核心概念，H1与文件一致，全文范围覆盖",
+      "candidates": []
+    },
+    {
+      "path": "知识库/09_动画系统/接触式交互动画.md",
+      "primary_question": "如何用环境锚点与动作检索完成可取消的接触交互",
+      "current_title": "接触式交互动画",
+      "suggested_title": "接触式交互动画",
+      "title_review": "PASS",
+      "adoption_status": "已采用",
+      "pending_split": false,
+      "deferred_title": false,
+      "content_sha256": "fb4117d3ae0b23a5ea54414525596601c87fcc88d08d19221f6f17d9ca3a8c66",
+      "title_reason": "标题使用读者常用的核心概念，H1与文件一致，全文范围覆盖",
+      "candidates": []
+    },
+    {
+      "path": "知识库/09_动画系统/学习型角色动画.md",
+      "primary_question": "PFNN与Learned Motion Matching分别怎样表达和推进角色运动",
+      "current_title": "学习型角色动画",
+      "suggested_title": "学习型角色动画",
+      "title_review": "PASS",
+      "adoption_status": "已采用",
+      "pending_split": false,
+      "deferred_title": false,
+      "content_sha256": "a31f4d4095cc3d750fc98f39bf523fca0ddbe1d603917d7d549408efc4447a99",
+      "title_reason": "标题使用读者常用的核心概念，H1与文件一致，全文范围覆盖",
+      "candidates": []
+    },
+    {
+      "path": "知识库/09_动画系统/动画数据采集与标注.md",
+      "primary_question": "如何为数据驱动动画提供覆盖完整且空间一致的动作与接触标签",
+      "current_title": "动画数据采集与标注",
+      "suggested_title": "动画数据采集与标注",
+      "title_review": "PASS",
+      "adoption_status": "已采用",
+      "pending_split": false,
+      "deferred_title": false,
+      "content_sha256": "2c17d0e261267c7ad735fc0d116070875c6e7d5eb5e22953a7628cf3396a3644",
       "title_reason": "标题使用读者常用的核心概念，H1与文件一致，全文范围覆盖",
       "candidates": []
     }

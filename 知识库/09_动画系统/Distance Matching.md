@@ -65,6 +65,7 @@ UE的Sequence Evaluator可通过显式时间求值；Sequence Player按播放率
 
 - [[09_动画系统/Motion Matching]]
 - [[09_动画系统/动画姿态混合]]
+- [[09_动画系统/Unreal动画层与节点更新]]
 - [[19_Gameplay与游戏框架/输入与动作状态]]
 
 ## 参考资料

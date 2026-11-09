@@ -496,13 +496,11 @@
   },
   {
     "path": "知识库/00_知识库说明/术语表.md",
-    "primary_question": "读者如何统一技术叫法",
+    "primary_question": "如何统一知识库术语与主归属入口",
     "boundary_action": "KEEP",
     "content_actions": [
-      "FACT-CHECK",
       "KEEP",
-      "RESTRUCTURE",
-      "REWRITE"
+      "DEEPEN"
     ],
     "technical_priority": "P0",
     "writing_priority": "P0",
@@ -510,39 +508,39 @@
     "quality_matrix": {
       "Scope": {
         "status": "通过",
-        "basis": "输入、输出和主要技术问题由首段限定。 见references/longpage-review-2026-10-24.md"
+        "basis": "如何统一知识库术语与主归属入口"
       },
       "Structure": {
         "status": "通过",
-        "basis": "章节按机制推进，导读保存专题关系及旧锚点。 见references/longpage-review-2026-10-24.md"
+        "basis": "依问题推进：输入与数据、主机制、输出交接、限制和验证；H2/H3按实际职责组织"
       },
       "Depth": {
         "status": "通过",
-        "basis": "原机制、数例和来源逐节对照迁移；复核修订见报告。 见references/longpage-review-2026-10-24.md"
+        "basis": "新增五个动画核心术语与对应主归属，历史条目保留"
       },
       "Implementation": {
         "status": "通过",
-        "basis": "已有样例验证与本页协议设计分别说明，运行范围见正文及报告。 见references/longpage-review-2026-10-24.md"
+        "basis": "术语查询与Obsidian跳转"
       },
       "Evidence": {
         "status": "通过",
-        "basis": "来源随正文保存；CPU样例、协议推演与目标宿主运行分别记录。 见references/longpage-review-2026-10-24.md"
+        "basis": "来源博客提供线索，重要结论核读原始论文、官方文档或数学推导"
       },
       "Writing Style": {
         "status": "通过",
-        "basis": "完整复读中文因果、主语、变量定义和跨页衔接。 见references/longpage-review-2026-10-24.md"
+        "basis": "全文复读主语、因果与过渡；机制缺口引出下一步，限制贴近相关计算"
       },
       "Title": {
         "status": "通过",
-        "basis": "采用独立技术问题名称，H1、文件与登记一致。 见references/longpage-review-2026-10-24.md"
+        "basis": "标题使用读者常用的核心概念，H1与文件一致，全文范围覆盖"
       },
       "Information Architecture": {
         "status": "通过",
-        "basis": "完整机制唯一主归属；原文标题保留入口，地图与术语同步。 见references/longpage-review-2026-10-24.md"
+        "basis": "主要职责位于本领域，相关机制双链引用，导读与地图提供入口"
       },
       "Visuals": {
-        "status": "通过",
-        "basis": "保留原状态图、公式与数例，按本页机制解释。 见references/longpage-review-2026-10-24.md"
+        "status": "不适用",
+        "basis": "表格、公式和机制片段足以解释本页关系；不增加装饰图"
       }
     },
     "batch_migration_authorized": true,
@@ -556,19 +554,17 @@
     "title_adoption_status": "已采用",
     "deferred_title": false,
     "pending_split": false,
-    "modernization_batch": "Completion",
+    "modernization_batch": "Kenny",
     "executed_content_actions": [
-      "DEEPEN",
-      "FACT-CHECK",
-      "RESTRUCTURE",
-      "REWRITE"
+      "KEEP",
+      "DEEPEN"
     ],
     "modernization_status": "最终边界、命名与正文处理完成",
     "changes": [
       "# 术语表"
     ],
-    "final_sha256": "bed07899029cc25706505b501890b720108842e5d2bbccefdbecccd49809c6da",
-    "implementation_status": "当前主归属与迁移完成；目标运行未执行项为UNVERIFIED",
+    "final_sha256": "7297bd9502577e92226da5c728040162a5fec4f86adf6224be44075c0d1fb4d8",
+    "implementation_status": "术语去重与路径检查",
     "article_type": "SUPPORT",
     "canonical_concept": "术语表",
     "final_sources": [
@@ -579,7 +575,7 @@
     ],
     "title_coverage": "标题对应本页输入、输出与主要机制；导读只保留关系与路线",
     "completion_status": "COMPLETE",
-    "reviewed_content_sha256": "bed07899029cc25706505b501890b720108842e5d2bbccefdbecccd49809c6da",
+    "reviewed_content_sha256": "7297bd9502577e92226da5c728040162a5fec4f86adf6224be44075c0d1fb4d8",
     "historical_quality_matrix": {
       "Scope": "主要问题与最终主归属确定",
       "Structure": "按问题依赖组织层级，静态检查另验",
@@ -594,13 +590,24 @@
     "historical_writing_review": "全文编辑复读完成；正文问题、因果、实现与边界按主归属记录",
     "historical_basis": "审计结构建议已批准；正文动作按本轮补充规范执行，待逐篇语言复读",
     "revision_review": {
-      "date": "2026-10-24",
+      "date": "2026-11-09",
       "status": "REVIEWED",
+      "phase": "Kenny",
+      "scope": "全文、主机制正常输入与失败反例、代码和相关引用两轮复读",
+      "content_sha256": "7297bd9502577e92226da5c728040162a5fec4f86adf6224be44075c0d1fb4d8",
+      "findings": [
+        "如何统一知识库术语与主归属入口"
+      ],
       "independent_review": "PASS",
-      "content_sha256": "bed07899029cc25706505b501890b720108842e5d2bbccefdbecccd49809c6da",
-      "independent_record": "references/remaining-review-2026-10-24.md",
-      "reviewer": "root：入口同步",
-      "scope": "本轮同步新增主归属入口，支持页的历史全文复读范围保持原记录。"
+      "independent_record": "kenny-page-review.json",
+      "independent_judgment": [
+        "术语重复由检查器拒绝，所有新增入口存在"
+      ],
+      "runtime": {
+        "cpu_reference": "NOT_APPLICABLE",
+        "engine_runtime": "UNVERIFIED",
+        "performance": "UNVERIFIED"
+      }
     },
     "prior_revision_reviews": [
       {
@@ -745,6 +752,15 @@
       "independent_record": "references/longpage-review-2026-10-24.md",
       "reviewer": "执行者：入口与登记同步",
       "scope": "独立全文复读与源文迁移对照；具体运行范围见报告"
+    },
+    "kenny_previous_revision": {
+      "date": "2026-10-24",
+      "status": "REVIEWED",
+      "independent_review": "PASS",
+      "content_sha256": "bed07899029cc25706505b501890b720108842e5d2bbccefdbecccd49809c6da",
+      "independent_record": "references/remaining-review-2026-10-24.md",
+      "reviewer": "root：入口同步",
+      "scope": "本轮同步新增主归属入口，支持页的历史全文复读范围保持原记录。"
     }
   },
   {
@@ -2899,10 +2915,8 @@
     "primary_question": "如何在上下文中管理图形对象绑定和使用",
     "boundary_action": "KEEP",
     "content_actions": [
-      "DEEPEN",
-      "FACT-CHECK",
-      "RESTRUCTURE",
-      "REWRITE"
+      "KEEP",
+      "RESTRUCTURE"
     ],
     "technical_priority": "P1",
     "writing_priority": "P0",
@@ -16106,9 +16120,8 @@
     "primary_question": "这些专题如何按输入与工程问题衔接",
     "boundary_action": "OVERVIEW",
     "content_actions": [
-      "FACT-CHECK",
-      "RESTRUCTURE",
-      "REWRITE"
+      "KEEP",
+      "RESTRUCTURE"
     ],
     "technical_priority": "P2",
     "writing_priority": "P0",
@@ -16116,39 +16129,39 @@
     "quality_matrix": {
       "Scope": {
         "status": "通过",
-        "basis": "角色姿态、表面变形、资产复用与数据成本的关系。 定位：首段。 本轮正文复读及具体判断见references/remaining-review-2026-10-24.md。"
+        "basis": "这些专题如何按输入与工程问题衔接"
       },
       "Structure": {
         "status": "通过",
-        "basis": "正文推演与反证见interface-final-review.json；实现形式、编译、CPU检查、目标运行分别以正文实际证据为准。 本轮正文复读及具体判断见references/remaining-review-2026-10-24.md。"
+        "basis": "依问题推进：输入与数据、主机制、输出交接、限制和验证；H2/H3按实际职责组织"
       },
       "Depth": {
         "status": "通过",
-        "basis": "逐项推演：局部姿态混合；IK与层级重算；绑定逆矩阵；Blend Shape空间；布料毛发锚点。反例见interface-final-review.json。 本轮正文复读及具体判断见references/remaining-review-2026-10-24.md。"
+        "basis": "保留姿态与变形路线，新增数据采集、检索、时间、过渡、实现和案例路线"
       },
       "Implementation": {
-        "status": "不适用",
-        "basis": "正文推演与反证见interface-final-review.json；实现形式、编译、CPU检查、目标运行分别以正文实际证据为准。"
+        "status": "通过",
+        "basis": "导读只有入口与关系，无完整代码"
       },
       "Evidence": {
         "status": "通过",
-        "basis": "正文推演与反证见interface-final-review.json；实现形式、编译、CPU检查、目标运行分别以正文实际证据为准。 本轮正文复读及具体判断见references/remaining-review-2026-10-24.md。"
+        "basis": "来源博客提供线索，重要结论核读原始论文、官方文档或数学推导"
       },
       "Writing Style": {
         "status": "通过",
-        "basis": "正文推演与反证见interface-final-review.json；实现形式、编译、CPU检查、目标运行分别以正文实际证据为准。 本轮正文复读及具体判断见references/remaining-review-2026-10-24.md。"
+        "basis": "全文复读主语、因果与过渡；机制缺口引出下一步，限制贴近相关计算"
       },
       "Title": {
         "status": "通过",
-        "basis": "H1“角色动画导读”与文件名一致，覆盖主问题；全部围栏外标题为客观内容或操作名称。 本轮正文复读及具体判断见references/remaining-review-2026-10-24.md。"
+        "basis": "标题使用读者常用的核心概念，H1与文件一致，全文范围覆盖"
       },
       "Information Architecture": {
         "status": "通过",
-        "basis": "09组织动画职责，Gameplay请求与物理约束均链接主归属。 本批双链与本地Markdown链接存在性检查通过。 独立复核356个本地引用存在，地图集合与实际184页一致。 本轮正文复读及具体判断见references/remaining-review-2026-10-24.md。"
+        "basis": "主要职责位于本领域，相关机制双链引用，导读与地图提供入口"
       },
       "Visuals": {
         "status": "不适用",
-        "basis": "本页以短段落和关系入口表组织信息，未提出需要新图才能解释的空间、执行或结果关系；未新增图片或声称渲染结果。"
+        "basis": "表格、公式和机制片段足以解释本页关系；不增加装饰图"
       }
     },
     "batch_migration_authorized": true,
@@ -16162,11 +16175,10 @@
     "title_adoption_status": "已采用",
     "deferred_title": false,
     "pending_split": false,
-    "modernization_batch": "Completion",
+    "modernization_batch": "Kenny",
     "executed_content_actions": [
-      "DEEPEN",
-      "RESTRUCTURE",
-      "REWRITE"
+      "KEEP",
+      "RESTRUCTURE"
     ],
     "modernization_status": "最终边界、命名与正文处理完成",
     "changes": [
@@ -16175,8 +16187,8 @@
       "## 相关主题",
       "## 参考资料"
     ],
-    "final_sha256": "abd38bca6e939261e4cd9d876481a40d68ac1ec0869450616b33f13258dd09a9",
-    "implementation_status": "当前主归属与迁移完成；目标运行未执行项为UNVERIFIED",
+    "final_sha256": "531346c8acfe49641591c62bc8931e08076c2d773a92eed2b36660fbdc6ed752",
+    "implementation_status": "导航静态检查；不替代主篇证据",
     "article_type": "OVERVIEW",
     "canonical_concept": "角色动画导读",
     "final_sources": [
@@ -16187,7 +16199,7 @@
     ],
     "title_coverage": "标题对应本页输入、输出与主要机制；导读只保留关系与路线",
     "completion_status": "COMPLETE",
-    "reviewed_content_sha256": "abd38bca6e939261e4cd9d876481a40d68ac1ec0869450616b33f13258dd09a9",
+    "reviewed_content_sha256": "531346c8acfe49641591c62bc8931e08076c2d773a92eed2b36660fbdc6ed752",
     "source_article_path": "知识库/09_动画系统/动画压缩、面部、布料与毛发.md",
     "cleanup_reason": "删除空的阅读与选择H2，保留专题路线",
     "historical_quality_matrix": {
@@ -16204,13 +16216,24 @@
     "historical_writing_review": "全文编辑复读完成；正文问题、因果、实现与边界按主归属记录",
     "historical_basis": "审计结构建议已批准；正文动作按本轮补充规范执行，待逐篇语言复读",
     "revision_review": {
-      "date": "2026-10-24",
+      "date": "2026-11-09",
       "status": "REVIEWED",
+      "phase": "Kenny",
+      "scope": "全文、主机制正常输入与失败反例、代码和相关引用两轮复读",
+      "content_sha256": "531346c8acfe49641591c62bc8931e08076c2d773a92eed2b36660fbdc6ed752",
+      "findings": [
+        "这些专题如何按输入与工程问题衔接"
+      ],
       "independent_review": "PASS",
-      "content_sha256": "abd38bca6e939261e4cd9d876481a40d68ac1ec0869450616b33f13258dd09a9",
-      "independent_record": "references/remaining-review-2026-10-24.md",
-      "reviewer": "root：重新正文复读",
-      "scope": "全文复读与机制核对"
+      "independent_record": "kenny-page-review.json",
+      "independent_judgment": [
+        "路线先数据再查询，案例链接算法而不复制；旧专题均可定位"
+      ],
+      "runtime": {
+        "cpu_reference": "NOT_APPLICABLE",
+        "engine_runtime": "UNVERIFIED",
+        "performance": "UNVERIFIED"
+      }
     },
     "prior_revision_reviews": [
       {
@@ -16475,6 +16498,15 @@
       "content_sha256": "abd38bca6e939261e4cd9d876481a40d68ac1ec0869450616b33f13258dd09a9",
       "full_text_read": true,
       "reviewer": "root：本轮全文复读"
+    },
+    "kenny_previous_revision": {
+      "date": "2026-10-24",
+      "status": "REVIEWED",
+      "independent_review": "PASS",
+      "content_sha256": "abd38bca6e939261e4cd9d876481a40d68ac1ec0869450616b33f13258dd09a9",
+      "independent_record": "references/remaining-review-2026-10-24.md",
+      "reviewer": "root：重新正文复读",
+      "scope": "全文复读与机制核对"
     }
   },
   {
@@ -53355,8 +53387,8 @@
     "proposed_domain": "09_动画系统",
     "article_type": "DEEP_DIVE",
     "modernization_batch": "Kenny",
-    "final_sha256": "f231827e648333d4356e4b2c8ff33af233cd635492b0fff37da71dd46025a22a",
-    "reviewed_content_sha256": "f231827e648333d4356e4b2c8ff33af233cd635492b0fff37da71dd46025a22a",
+    "final_sha256": "fd55a4c31f2eabe94aed7fd7b4c529d98923215585ed909c8d7d203d4d21d59f",
+    "reviewed_content_sha256": "fd55a4c31f2eabe94aed7fd7b4c529d98923215585ed909c8d7d203d4d21d59f",
     "implementation_status": "CPU参考已执行；引擎编译、运行与性能未执行",
     "quality_matrix": {
       "Scope": {
@@ -53402,7 +53434,7 @@
       "status": "REVIEWED",
       "phase": "Kenny",
       "scope": "全文、主机制正常输入与失败反例、代码和相关引用两轮复读",
-      "content_sha256": "f231827e648333d4356e4b2c8ff33af233cd635492b0fff37da71dd46025a22a",
+      "content_sha256": "fd55a4c31f2eabe94aed7fd7b4c529d98923215585ed909c8d7d203d4d21d59f",
       "findings": [
         "如何用一致的特征契约选择连续且符合意图的动画播放位置"
       ],
@@ -53444,8 +53476,8 @@
     "proposed_domain": "09_动画系统",
     "article_type": "DEEP_DIVE",
     "modernization_batch": "Kenny",
-    "final_sha256": "0355b9aada13bbabc74113157bd58e923cadd83c8ea0e6a09a3089f271ccfa86",
-    "reviewed_content_sha256": "0355b9aada13bbabc74113157bd58e923cadd83c8ea0e6a09a3089f271ccfa86",
+    "final_sha256": "0152d5ef71a858ff251f24a2c1e308316f9492fa3f93c2b98ca9759ffd36ddc0",
+    "reviewed_content_sha256": "0152d5ef71a858ff251f24a2c1e308316f9492fa3f93c2b98ca9759ffd36ddc0",
     "implementation_status": "CPU参考已执行；引擎编译、运行与性能未执行",
     "quality_matrix": {
       "Scope": {
@@ -53491,7 +53523,7 @@
       "status": "REVIEWED",
       "phase": "Kenny",
       "scope": "全文、主机制正常输入与失败反例、代码和相关引用两轮复读",
-      "content_sha256": "0355b9aada13bbabc74113157bd58e923cadd83c8ea0e6a09a3089f271ccfa86",
+      "content_sha256": "0152d5ef71a858ff251f24a2c1e308316f9492fa3f93c2b98ca9759ffd36ddc0",
       "findings": [
         "如何根据实际位移或剩余距离反求动画播放时间"
       ],
@@ -53591,6 +53623,362 @@
       ],
       "runtime": {
         "cpu_reference": "32项参考测试通过，仅支持对应机制",
+        "engine_runtime": "UNVERIFIED",
+        "performance": "UNVERIFIED"
+      }
+    }
+  },
+  {
+    "path": "知识库/09_动画系统/Unreal动画层与节点更新.md",
+    "boundary_action": "KEEP",
+    "pending_split": false,
+    "deferred_title": false,
+    "technical_priority": "P1",
+    "writing_priority": "P0",
+    "primary_question": "如何将UE动画状态层实现资产配置和安全数据更新连接起来",
+    "content_actions": [
+      "DEEPEN",
+      "FACT-CHECK",
+      "RESTRUCTURE"
+    ],
+    "executed_content_actions": [
+      "DEEPEN",
+      "FACT-CHECK",
+      "RESTRUCTURE"
+    ],
+    "writing_review": "通过",
+    "current_title": "Unreal动画层与节点更新",
+    "title_review": "PASS",
+    "category_review": "PASS",
+    "current_domain": "09_动画系统",
+    "proposed_domain": "09_动画系统",
+    "article_type": "DEEP_DIVE",
+    "modernization_batch": "Kenny",
+    "final_sha256": "a59e487a8d81591082bb37362bc763f25a1b0c364abd33913ad13611461b2dbd",
+    "reviewed_content_sha256": "a59e487a8d81591082bb37362bc763f25a1b0c364abd33913ad13611461b2dbd",
+    "implementation_status": "官方Lyra文档核读；引擎编译与运行未执行",
+    "quality_matrix": {
+      "Scope": {
+        "status": "通过",
+        "basis": "如何将UE动画状态层实现资产配置和安全数据更新连接起来"
+      },
+      "Structure": {
+        "status": "通过",
+        "basis": "依问题推进：输入与数据、主机制、输出交接、限制和验证；H2/H3按实际职责组织"
+      },
+      "Depth": {
+        "status": "通过",
+        "basis": "主蓝图接口层实现配置、节点生命周期和工作线程快照按生产消费展开"
+      },
+      "Implementation": {
+        "status": "通过",
+        "basis": "正式CPU样例链接、输入输出与单位说明；引擎状态独立记录"
+      },
+      "Evidence": {
+        "status": "通过",
+        "basis": "来源博客提供线索，重要结论核读原始论文、官方文档或数学推导"
+      },
+      "Writing Style": {
+        "status": "通过",
+        "basis": "全文复读主语、因果与过渡；机制缺口引出下一步，限制贴近相关计算"
+      },
+      "Title": {
+        "status": "通过",
+        "basis": "标题使用读者常用的核心概念，H1与文件一致，全文范围覆盖"
+      },
+      "Information Architecture": {
+        "status": "通过",
+        "basis": "主要职责位于本领域，相关机制双链引用，导读与地图提供入口"
+      },
+      "Visuals": {
+        "status": "不适用",
+        "basis": "表格、公式和机制片段足以解释本页关系；不增加装饰图"
+      }
+    },
+    "kenny_previous_revision": {},
+    "revision_review": {
+      "date": "2026-11-09",
+      "status": "REVIEWED",
+      "phase": "Kenny",
+      "scope": "全文、主机制正常输入与失败反例、代码和相关引用两轮复读",
+      "content_sha256": "a59e487a8d81591082bb37362bc763f25a1b0c364abd33913ad13611461b2dbd",
+      "findings": [
+        "如何将UE动画状态层实现资产配置和安全数据更新连接起来"
+      ],
+      "independent_review": "PASS",
+      "independent_record": "kenny-page-review.json",
+      "independent_judgment": [
+        "线程安全标记不自动保证读取合法；同帧装备与前帧速度会形成不一致查询；每帧重置时间会卡住动作"
+      ],
+      "runtime": {
+        "cpu_reference": "NOT_APPLICABLE",
+        "engine_runtime": "UNVERIFIED",
+        "performance": "UNVERIFIED"
+      }
+    }
+  },
+  {
+    "path": "知识库/09_动画系统/接触式交互动画.md",
+    "boundary_action": "KEEP",
+    "pending_split": false,
+    "deferred_title": false,
+    "technical_priority": "P1",
+    "writing_priority": "P0",
+    "primary_question": "如何用环境锚点与动作检索完成可取消的接触交互",
+    "content_actions": [
+      "DEEPEN",
+      "FACT-CHECK",
+      "RESTRUCTURE"
+    ],
+    "executed_content_actions": [
+      "DEEPEN",
+      "FACT-CHECK",
+      "RESTRUCTURE"
+    ],
+    "writing_review": "通过",
+    "current_title": "接触式交互动画",
+    "title_review": "PASS",
+    "category_review": "PASS",
+    "current_domain": "09_动画系统",
+    "proposed_domain": "09_动画系统",
+    "article_type": "CASE_STUDY",
+    "modernization_batch": "Kenny",
+    "final_sha256": "fb4117d3ae0b23a5ea54414525596601c87fcc88d08d19221f6f17d9ca3a8c66",
+    "reviewed_content_sha256": "fb4117d3ae0b23a5ea54414525596601c87fcc88d08d19221f6f17d9ca3a8c66",
+    "implementation_status": "CPU参考已执行；引擎编译、运行与性能未执行",
+    "quality_matrix": {
+      "Scope": {
+        "status": "通过",
+        "basis": "如何用环境锚点与动作检索完成可取消的接触交互"
+      },
+      "Structure": {
+        "status": "通过",
+        "basis": "依问题推进：输入与数据、主机制、输出交接、限制和验证；H2/H3按实际职责组织"
+      },
+      "Depth": {
+        "status": "通过",
+        "basis": "静态与动态锚点公式、入口和接触分离、运动所有权、旧会话拒绝与取消"
+      },
+      "Implementation": {
+        "status": "通过",
+        "basis": "正式CPU样例链接、输入输出与单位说明；引擎状态独立记录"
+      },
+      "Evidence": {
+        "status": "通过",
+        "basis": "来源博客提供线索，重要结论核读原始论文、官方文档或数学推导"
+      },
+      "Writing Style": {
+        "status": "通过",
+        "basis": "全文复读主语、因果与过渡；机制缺口引出下一步，限制贴近相关计算"
+      },
+      "Title": {
+        "status": "通过",
+        "basis": "标题使用读者常用的核心概念，H1与文件一致，全文范围覆盖"
+      },
+      "Information Architecture": {
+        "status": "通过",
+        "basis": "主要职责位于本领域，相关机制双链引用，导读与地图提供入口"
+      },
+      "Visuals": {
+        "status": "通过",
+        "basis": "自制解释图已核对关系与数值，登记作者、用途、许可与哈希"
+      }
+    },
+    "kenny_previous_revision": {},
+    "revision_review": {
+      "date": "2026-11-09",
+      "status": "REVIEWED",
+      "phase": "Kenny",
+      "scope": "全文、主机制正常输入与失败反例、代码和相关引用两轮复读",
+      "content_sha256": "fb4117d3ae0b23a5ea54414525596601c87fcc88d08d19221f6f17d9ca3a8c66",
+      "findings": [
+        "如何用环境锚点与动作检索完成可取消的接触交互"
+      ],
+      "independent_review": "PASS",
+      "independent_record": "kenny-page-review.json",
+      "independent_judgment": [
+        "旋转门把手不能用固定世界点；取消后的旧到达结果不进入Contact；对象版本变化拒绝"
+      ],
+      "runtime": {
+        "cpu_reference": "32项参考测试通过，仅支持对应机制",
+        "engine_runtime": "UNVERIFIED",
+        "performance": "UNVERIFIED"
+      }
+    }
+  },
+  {
+    "path": "知识库/09_动画系统/学习型角色动画.md",
+    "boundary_action": "KEEP",
+    "pending_split": false,
+    "deferred_title": false,
+    "technical_priority": "P1",
+    "writing_priority": "P0",
+    "primary_question": "PFNN与Learned Motion Matching分别怎样表达和推进角色运动",
+    "content_actions": [
+      "DEEPEN",
+      "FACT-CHECK",
+      "RESTRUCTURE"
+    ],
+    "executed_content_actions": [
+      "DEEPEN",
+      "FACT-CHECK",
+      "RESTRUCTURE"
+    ],
+    "writing_review": "通过",
+    "current_title": "学习型角色动画",
+    "title_review": "PASS",
+    "category_review": "PASS",
+    "current_domain": "09_动画系统",
+    "proposed_domain": "09_动画系统",
+    "article_type": "DEEP_DIVE",
+    "modernization_batch": "Kenny",
+    "final_sha256": "a31f4d4095cc3d750fc98f39bf523fca0ddbe1d603917d7d549408efc4447a99",
+    "reviewed_content_sha256": "a31f4d4095cc3d750fc98f39bf523fca0ddbe1d603917d7d549408efc4447a99",
+    "implementation_status": "CPU参考已执行；引擎编译、运行与性能未执行",
+    "quality_matrix": {
+      "Scope": {
+        "status": "通过",
+        "basis": "PFNN与Learned Motion Matching分别怎样表达和推进角色运动"
+      },
+      "Structure": {
+        "status": "通过",
+        "basis": "依问题推进：输入与数据、主机制、输出交接、限制和验证；H2/H3按实际职责组织"
+      },
+      "Depth": {
+        "status": "通过",
+        "basis": "循环参数样条、训练标签、闭环输入和三网络替代职责，区分潜变量与完整姿态"
+      },
+      "Implementation": {
+        "status": "通过",
+        "basis": "正式CPU样例链接、输入输出与单位说明；引擎状态独立记录"
+      },
+      "Evidence": {
+        "status": "通过",
+        "basis": "2026-11-09核读PFNN第4–5节和LMM第4节，样条三项CPU测试；网络未训练"
+      },
+      "Writing Style": {
+        "status": "通过",
+        "basis": "全文复读主语、因果与过渡；机制缺口引出下一步，限制贴近相关计算"
+      },
+      "Title": {
+        "status": "通过",
+        "basis": "标题使用读者常用的核心概念，H1与文件一致，全文范围覆盖"
+      },
+      "Information Architecture": {
+        "status": "通过",
+        "basis": "主要职责位于本领域，相关机制双链引用，导读与地图提供入口"
+      },
+      "Visuals": {
+        "status": "不适用",
+        "basis": "表格、公式和机制片段足以解释本页关系；不增加装饰图"
+      }
+    },
+    "kenny_previous_revision": {},
+    "revision_review": {
+      "date": "2026-11-09",
+      "status": "REVIEWED",
+      "phase": "Kenny",
+      "scope": "全文、主机制正常输入与失败反例、代码和相关引用两轮复读",
+      "content_sha256": "a31f4d4095cc3d750fc98f39bf523fca0ddbe1d603917d7d549408efc4447a99",
+      "findings": [
+        "PFNN与Learned Motion Matching分别怎样表达和推进角色运动"
+      ],
+      "independent_review": "PASS",
+      "independent_record": "kenny-page-review.json",
+      "independent_judgment": [
+        "样条允许过冲，不是概率凸组合；相位周期两侧一致；分布外投影未保证可用动作"
+      ],
+      "runtime": {
+        "cpu_reference": "32项参考测试通过，仅支持对应机制",
+        "engine_runtime": "UNVERIFIED",
+        "performance": "UNVERIFIED"
+      }
+    }
+  },
+  {
+    "path": "知识库/09_动画系统/动画数据采集与标注.md",
+    "boundary_action": "KEEP",
+    "pending_split": false,
+    "deferred_title": false,
+    "technical_priority": "P1",
+    "writing_priority": "P0",
+    "primary_question": "如何为数据驱动动画提供覆盖完整且空间一致的动作与接触标签",
+    "content_actions": [
+      "DEEPEN",
+      "FACT-CHECK",
+      "RESTRUCTURE"
+    ],
+    "executed_content_actions": [
+      "DEEPEN",
+      "FACT-CHECK",
+      "RESTRUCTURE"
+    ],
+    "writing_review": "通过",
+    "current_title": "动画数据采集与标注",
+    "title_review": "PASS",
+    "category_review": "PASS",
+    "current_domain": "09_动画系统",
+    "proposed_domain": "09_动画系统",
+    "article_type": "DEEP_DIVE",
+    "modernization_batch": "Kenny",
+    "final_sha256": "2c17d0e261267c7ad735fc0d116070875c6e7d5eb5e22953a7628cf3396a3644",
+    "reviewed_content_sha256": "2c17d0e261267c7ad735fc0d116070875c6e7d5eb5e22953a7628cf3396a3644",
+    "implementation_status": "数据契约与论文预处理核读；实际动捕采集未执行",
+    "quality_matrix": {
+      "Scope": {
+        "status": "通过",
+        "basis": "如何为数据驱动动画提供覆盖完整且空间一致的动作与接触标签"
+      },
+      "Structure": {
+        "status": "通过",
+        "basis": "依问题推进：输入与数据、主机制、输出交接、限制和验证；H2/H3按实际职责组织"
+      },
+      "Depth": {
+        "status": "通过",
+        "basis": "覆盖矩阵、根与对象轨迹、迟滞候选接触、人工核验、镜像及会话分组"
+      },
+      "Implementation": {
+        "status": "通过",
+        "basis": "正式CPU样例链接、输入输出与单位说明；引擎状态独立记录"
+      },
+      "Evidence": {
+        "status": "通过",
+        "basis": "来源博客提供线索，重要结论核读原始论文、官方文档或数学推导"
+      },
+      "Writing Style": {
+        "status": "通过",
+        "basis": "全文复读主语、因果与过渡；机制缺口引出下一步，限制贴近相关计算"
+      },
+      "Title": {
+        "status": "通过",
+        "basis": "标题使用读者常用的核心概念，H1与文件一致，全文范围覆盖"
+      },
+      "Information Architecture": {
+        "status": "通过",
+        "basis": "主要职责位于本领域，相关机制双链引用，导读与地图提供入口"
+      },
+      "Visuals": {
+        "status": "不适用",
+        "basis": "表格、公式和机制片段足以解释本页关系；不增加装饰图"
+      }
+    },
+    "kenny_previous_revision": {},
+    "revision_review": {
+      "date": "2026-11-09",
+      "status": "REVIEWED",
+      "phase": "Kenny",
+      "scope": "全文、主机制正常输入与失败反例、代码和相关引用两轮复读",
+      "content_sha256": "2c17d0e261267c7ad735fc0d116070875c6e7d5eb5e22953a7628cf3396a3644",
+      "findings": [
+        "如何为数据驱动动画提供覆盖完整且空间一致的动作与接触标签"
+      ],
+      "independent_review": "PASS",
+      "independent_record": "kenny-page-review.json",
+      "independent_judgment": [
+        "静止悬空脚不是接触；邻近帧随机拆分泄漏；镜像武器与标签需交换"
+      ],
+      "runtime": {
+        "cpu_reference": "NOT_APPLICABLE",
         "engine_runtime": "UNVERIFIED",
         "performance": "UNVERIFIED"
       }

@@ -3676,7 +3676,7 @@
   "completion": {
     "baseline": "fcf4de0",
     "original_pages": 113,
-    "pages": 224,
+    "pages": 228,
     "articles": [
       {
         "path": "知识库/00_知识库说明/学习与维护方法.md",
@@ -3710,15 +3710,16 @@
         "path": "知识库/00_知识库说明/术语表.md",
         "source": "知识库/00_知识库说明/术语表.md",
         "actions": [
-          "KEEP"
+          "KEEP",
+          "DEEPEN"
         ],
-        "final_sha256": "bed07899029cc25706505b501890b720108842e5d2bbccefdbecccd49809c6da",
+        "final_sha256": "7297bd9502577e92226da5c728040162a5fec4f86adf6224be44075c0d1fb4d8",
         "reason": [
-          "既有PASS页面保持正文；同步必要引用"
+          "如何统一知识库术语与主归属入口"
         ],
-        "primary_question": "读者如何统一技术叫法",
+        "primary_question": "如何统一知识库术语与主归属入口",
         "article_type": "SUPPORT",
-        "review_scope": "最终正文与来源章节复读，输入输出、主归属、标题覆盖、机制和验证检查",
+        "review_scope": "全文、主机制正常输入与失败反例、代码和相关引用两轮复读",
         "remaining_review": "references/remaining-review-2026-10-24.md"
       },
       {
@@ -4812,16 +4813,16 @@
         "path": "知识库/09_动画系统/角色动画导读.md",
         "source": "知识库/09_动画系统/动画压缩、面部、布料与毛发.md",
         "actions": [
-          "REWRITE",
+          "KEEP",
           "RESTRUCTURE"
         ],
-        "final_sha256": "abd38bca6e939261e4cd9d876481a40d68ac1ec0869450616b33f13258dd09a9",
+        "final_sha256": "531346c8acfe49641591c62bc8931e08076c2d773a92eed2b36660fbdc6ed752",
         "reason": [
-          "原量化代码已有动画压缩主归属，导读不再保留完整实现。"
+          "这些专题如何按输入与工程问题衔接"
         ],
         "primary_question": "这些专题如何按输入与工程问题衔接",
         "article_type": "OVERVIEW",
-        "review_scope": "最终正文与来源章节复读，输入输出、主归属、标题覆盖、机制和验证检查",
+        "review_scope": "全文、主机制正常输入与失败反例、代码和相关引用两轮复读",
         "cleanup_reason": "删除空的阅读与选择H2，保留专题路线",
         "remaining_review": "references/remaining-review-2026-10-24.md"
       },
@@ -7245,7 +7246,7 @@
           "RESTRUCTURE"
         ],
         "review_scope": "全文、主机制正常输入与失败反例、代码和相关引用两轮复读",
-        "final_sha256": "f231827e648333d4356e4b2c8ff33af233cd635492b0fff37da71dd46025a22a",
+        "final_sha256": "fd55a4c31f2eabe94aed7fd7b4c529d98923215585ed909c8d7d203d4d21d59f",
         "article_type": "DEEP_DIVE",
         "reason": [
           "如何用一致的特征契约选择连续且符合意图的动画播放位置"
@@ -7260,7 +7261,7 @@
           "RESTRUCTURE"
         ],
         "review_scope": "全文、主机制正常输入与失败反例、代码和相关引用两轮复读",
-        "final_sha256": "0355b9aada13bbabc74113157bd58e923cadd83c8ea0e6a09a3089f271ccfa86",
+        "final_sha256": "0152d5ef71a858ff251f24a2c1e308316f9492fa3f93c2b98ca9759ffd36ddc0",
         "article_type": "DEEP_DIVE",
         "reason": [
           "如何根据实际位移或剩余距离反求动画播放时间"
@@ -7279,6 +7280,66 @@
         "article_type": "DEEP_DIVE",
         "reason": [
           "如何在目标动作立即接管时保持位置与速度的过渡连续"
+        ]
+      },
+      {
+        "path": "知识库/09_动画系统/Unreal动画层与节点更新.md",
+        "primary_question": "如何将UE动画状态层实现资产配置和安全数据更新连接起来",
+        "actions": [
+          "DEEPEN",
+          "FACT-CHECK",
+          "RESTRUCTURE"
+        ],
+        "review_scope": "全文、主机制正常输入与失败反例、代码和相关引用两轮复读",
+        "final_sha256": "a59e487a8d81591082bb37362bc763f25a1b0c364abd33913ad13611461b2dbd",
+        "article_type": "DEEP_DIVE",
+        "reason": [
+          "如何将UE动画状态层实现资产配置和安全数据更新连接起来"
+        ]
+      },
+      {
+        "path": "知识库/09_动画系统/接触式交互动画.md",
+        "primary_question": "如何用环境锚点与动作检索完成可取消的接触交互",
+        "actions": [
+          "DEEPEN",
+          "FACT-CHECK",
+          "RESTRUCTURE"
+        ],
+        "review_scope": "全文、主机制正常输入与失败反例、代码和相关引用两轮复读",
+        "final_sha256": "fb4117d3ae0b23a5ea54414525596601c87fcc88d08d19221f6f17d9ca3a8c66",
+        "article_type": "CASE_STUDY",
+        "reason": [
+          "如何用环境锚点与动作检索完成可取消的接触交互"
+        ]
+      },
+      {
+        "path": "知识库/09_动画系统/学习型角色动画.md",
+        "primary_question": "PFNN与Learned Motion Matching分别怎样表达和推进角色运动",
+        "actions": [
+          "DEEPEN",
+          "FACT-CHECK",
+          "RESTRUCTURE"
+        ],
+        "review_scope": "全文、主机制正常输入与失败反例、代码和相关引用两轮复读",
+        "final_sha256": "a31f4d4095cc3d750fc98f39bf523fca0ddbe1d603917d7d549408efc4447a99",
+        "article_type": "DEEP_DIVE",
+        "reason": [
+          "PFNN与Learned Motion Matching分别怎样表达和推进角色运动"
+        ]
+      },
+      {
+        "path": "知识库/09_动画系统/动画数据采集与标注.md",
+        "primary_question": "如何为数据驱动动画提供覆盖完整且空间一致的动作与接触标签",
+        "actions": [
+          "DEEPEN",
+          "FACT-CHECK",
+          "RESTRUCTURE"
+        ],
+        "review_scope": "全文、主机制正常输入与失败反例、代码和相关引用两轮复读",
+        "final_sha256": "2c17d0e261267c7ad735fc0d116070875c6e7d5eb5e22953a7628cf3396a3644",
+        "article_type": "DEEP_DIVE",
+        "reason": [
+          "如何为数据驱动动画提供覆盖完整且空间一致的动作与接触标签"
         ]
       }
     ],

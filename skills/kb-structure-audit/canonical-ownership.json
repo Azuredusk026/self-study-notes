@@ -18,7 +18,7 @@
       "concept": "术语表",
       "path": "知识库/00_知识库说明/术语表.md",
       "article_type": "SUPPORT",
-      "primary_question": "读者如何统一技术叫法",
+      "primary_question": "如何统一知识库术语与主归属入口",
       "source_sections": [],
       "remaining_review": "references/remaining-review-2026-10-24.md"
     },
@@ -831,12 +831,7 @@
       "path": "知识库/09_动画系统/角色动画导读.md",
       "article_type": "OVERVIEW",
       "primary_question": "这些专题如何按输入与工程问题衔接",
-      "source_sections": [
-        [
-          "知识库/09_动画系统/动画压缩、面部、布料与毛发.md",
-          []
-        ]
-      ],
+      "source_sections": [],
       "cleanup_reason": "删除空的阅读与选择H2，保留专题路线",
       "remaining_review": "references/remaining-review-2026-10-24.md"
     },
@@ -2949,6 +2944,34 @@
       "path": "知识库/09_动画系统/动画惯性化.md",
       "primary_question": "如何在目标动作立即接管时保持位置与速度的过渡连续",
       "concept": "动画惯性化",
+      "article_type": "DEEP_DIVE",
+      "source_sections": []
+    },
+    {
+      "path": "知识库/09_动画系统/Unreal动画层与节点更新.md",
+      "primary_question": "如何将UE动画状态层实现资产配置和安全数据更新连接起来",
+      "concept": "Unreal动画层与节点更新",
+      "article_type": "DEEP_DIVE",
+      "source_sections": []
+    },
+    {
+      "path": "知识库/09_动画系统/接触式交互动画.md",
+      "primary_question": "如何用环境锚点与动作检索完成可取消的接触交互",
+      "concept": "接触式交互动画",
+      "article_type": "CASE_STUDY",
+      "source_sections": []
+    },
+    {
+      "path": "知识库/09_动画系统/学习型角色动画.md",
+      "primary_question": "PFNN与Learned Motion Matching分别怎样表达和推进角色运动",
+      "concept": "学习型角色动画",
+      "article_type": "DEEP_DIVE",
+      "source_sections": []
+    },
+    {
+      "path": "知识库/09_动画系统/动画数据采集与标注.md",
+      "primary_question": "如何为数据驱动动画提供覆盖完整且空间一致的动作与接触标签",
+      "concept": "动画数据采集与标注",
       "article_type": "DEEP_DIVE",
       "source_sections": []
     }

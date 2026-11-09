@@ -13,7 +13,7 @@
       "core_questions": [
         "作者如何组织、验证和维护文章",
         "技术中文写作规范",
-        "读者如何统一技术叫法",
+        "如何统一知识库术语与主归属入口",
         "如何按领域与任务找到前置知识、机制和实现入口",
         "知识库实施规范"
       ],
@@ -357,7 +357,7 @@
     {
       "domain": "09_动画系统",
       "domain_mission": "从姿态与模拟代理生成可控的角色和资产运动",
-      "article_count": 13,
+      "article_count": 17,
       "category_review": "PASS",
       "core_questions": [
         "如何在骨长约束下让关节链末端到达目标",
@@ -372,7 +372,11 @@
         "如何从局部姿态得到蒙皮顶点",
         "如何用一致的特征契约选择连续且符合意图的动画播放位置",
         "如何根据实际位移或剩余距离反求动画播放时间",
-        "如何在目标动作立即接管时保持位置与速度的过渡连续"
+        "如何在目标动作立即接管时保持位置与速度的过渡连续",
+        "如何将UE动画状态层实现资产配置和安全数据更新连接起来",
+        "如何用环境锚点与动作检索完成可取消的接触交互",
+        "PFNN与Learned Motion Matching分别怎样表达和推进角色运动",
+        "如何为数据驱动动画提供覆盖完整且空间一致的动作与接触标签"
       ],
       "affected_articles": [
         "知识库/09_动画系统/IK.md",
@@ -387,7 +391,11 @@
         "知识库/09_动画系统/骨骼动画与蒙皮.md",
         "知识库/09_动画系统/Motion Matching.md",
         "知识库/09_动画系统/Distance Matching.md",
-        "知识库/09_动画系统/动画惯性化.md"
+        "知识库/09_动画系统/动画惯性化.md",
+        "知识库/09_动画系统/Unreal动画层与节点更新.md",
+        "知识库/09_动画系统/接触式交互动画.md",
+        "知识库/09_动画系统/学习型角色动画.md",
+        "知识库/09_动画系统/动画数据采集与标注.md"
       ],
       "adoption_status": "方案B已采用",
       "historical_affected_articles": [
@@ -1134,13 +1142,13 @@
     {
       "path": "知识库/00_知识库说明/术语表.md",
       "current_title": "术语表",
-      "primary_question": "读者如何统一技术叫法",
+      "primary_question": "如何统一知识库术语与主归属入口",
       "current_domain": "00_知识库说明",
       "proposed_domain": "00_知识库说明",
       "category_review": "PASS",
-      "adoption_status": "最终归属已采用",
-      "reason": "00索引只保存术语摘要；通过02、05、08、10、13、14、20、21、23的主归属承接机制。 本批双链与本地Markdown链接存在性检查通过。 独立复核356个本地引用存在，地图集合与实际184页一致。",
-      "content_sha256": "bed07899029cc25706505b501890b720108842e5d2bbccefdbecccd49809c6da",
+      "adoption_status": "已采用",
+      "reason": "主要职责位于本领域，相关机制双链引用，导读与地图提供入口",
+      "content_sha256": "7297bd9502577e92226da5c728040162a5fec4f86adf6224be44075c0d1fb4d8",
       "related_topics": [
         "02_GPU与光栅化管线/深度缓冲与位置重建",
         "02_GPU与光栅化管线/抗锯齿与时域重建",
@@ -2886,9 +2894,9 @@
       "current_domain": "09_动画系统",
       "proposed_domain": "09_动画系统",
       "category_review": "PASS",
-      "adoption_status": "最终归属已采用",
-      "reason": "09组织动画职责，Gameplay请求与物理约束均链接主归属。 本批双链与本地Markdown链接存在性检查通过。 独立复核356个本地引用存在，地图集合与实际184页一致。",
-      "content_sha256": "abd38bca6e939261e4cd9d876481a40d68ac1ec0869450616b33f13258dd09a9",
+      "adoption_status": "已采用",
+      "reason": "主要职责位于本领域，相关机制双链引用，导读与地图提供入口",
+      "content_sha256": "531346c8acfe49641591c62bc8931e08076c2d773a92eed2b36660fbdc6ed752",
       "related_topics": [
         "09_动画系统/骨骼动画与蒙皮",
         "09_动画系统/动画姿态混合",
@@ -6307,7 +6315,7 @@
       "current_domain": "09_动画系统",
       "proposed_domain": "09_动画系统",
       "category_review": "PASS",
-      "content_sha256": "f231827e648333d4356e4b2c8ff33af233cd635492b0fff37da71dd46025a22a",
+      "content_sha256": "fd55a4c31f2eabe94aed7fd7b4c529d98923215585ed909c8d7d203d4d21d59f",
       "reason": "主要职责位于本领域，相关机制双链引用，导读与地图提供入口",
       "adoption_status": "已采用"
     },
@@ -6318,7 +6326,7 @@
       "current_domain": "09_动画系统",
       "proposed_domain": "09_动画系统",
       "category_review": "PASS",
-      "content_sha256": "0355b9aada13bbabc74113157bd58e923cadd83c8ea0e6a09a3089f271ccfa86",
+      "content_sha256": "0152d5ef71a858ff251f24a2c1e308316f9492fa3f93c2b98ca9759ffd36ddc0",
       "reason": "主要职责位于本领域，相关机制双链引用，导读与地图提供入口",
       "adoption_status": "已采用"
     },
@@ -6330,6 +6338,50 @@
       "proposed_domain": "09_动画系统",
       "category_review": "PASS",
       "content_sha256": "5efa02a0f9104d22baf637d547db9c0fb9e3bec0143b63cadcf7c10cf2bc4a43",
+      "reason": "主要职责位于本领域，相关机制双链引用，导读与地图提供入口",
+      "adoption_status": "已采用"
+    },
+    {
+      "path": "知识库/09_动画系统/Unreal动画层与节点更新.md",
+      "primary_question": "如何将UE动画状态层实现资产配置和安全数据更新连接起来",
+      "current_title": "Unreal动画层与节点更新",
+      "current_domain": "09_动画系统",
+      "proposed_domain": "09_动画系统",
+      "category_review": "PASS",
+      "content_sha256": "a59e487a8d81591082bb37362bc763f25a1b0c364abd33913ad13611461b2dbd",
+      "reason": "主要职责位于本领域，相关机制双链引用，导读与地图提供入口",
+      "adoption_status": "已采用"
+    },
+    {
+      "path": "知识库/09_动画系统/接触式交互动画.md",
+      "primary_question": "如何用环境锚点与动作检索完成可取消的接触交互",
+      "current_title": "接触式交互动画",
+      "current_domain": "09_动画系统",
+      "proposed_domain": "09_动画系统",
+      "category_review": "PASS",
+      "content_sha256": "fb4117d3ae0b23a5ea54414525596601c87fcc88d08d19221f6f17d9ca3a8c66",
+      "reason": "主要职责位于本领域，相关机制双链引用，导读与地图提供入口",
+      "adoption_status": "已采用"
+    },
+    {
+      "path": "知识库/09_动画系统/学习型角色动画.md",
+      "primary_question": "PFNN与Learned Motion Matching分别怎样表达和推进角色运动",
+      "current_title": "学习型角色动画",
+      "current_domain": "09_动画系统",
+      "proposed_domain": "09_动画系统",
+      "category_review": "PASS",
+      "content_sha256": "a31f4d4095cc3d750fc98f39bf523fca0ddbe1d603917d7d549408efc4447a99",
+      "reason": "主要职责位于本领域，相关机制双链引用，导读与地图提供入口",
+      "adoption_status": "已采用"
+    },
+    {
+      "path": "知识库/09_动画系统/动画数据采集与标注.md",
+      "primary_question": "如何为数据驱动动画提供覆盖完整且空间一致的动作与接触标签",
+      "current_title": "动画数据采集与标注",
+      "current_domain": "09_动画系统",
+      "proposed_domain": "09_动画系统",
+      "category_review": "PASS",
+      "content_sha256": "2c17d0e261267c7ad735fc0d116070875c6e7d5eb5e22953a7628cf3396a3644",
       "reason": "主要职责位于本领域，相关机制双链引用，导读与地图提供入口",
       "adoption_status": "已采用"
     }
