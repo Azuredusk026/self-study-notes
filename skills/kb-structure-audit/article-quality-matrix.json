@@ -867,7 +867,7 @@
       "### 25_UI与文本",
       "### 26_GPU驱动与虚拟几何"
     ],
-    "final_sha256": "87e11090e1ae54a9ded814b49392101e8d59bdf173c2b5aa38da2a821cfb2220",
+    "final_sha256": "73fa455d8aec973c0d00fdf41e79b2929f443b7858d0bd8ee0ec44402faa8512",
     "implementation_status": "导航与链接静态检查；不提升专题引擎运行证据",
     "article_type": "SUPPORT",
     "canonical_concept": "知识地图",
@@ -879,7 +879,7 @@
     ],
     "title_coverage": "标题对应本页输入、输出与主要机制；导读只保留关系与路线",
     "completion_status": "COMPLETE",
-    "reviewed_content_sha256": "87e11090e1ae54a9ded814b49392101e8d59bdf173c2b5aa38da2a821cfb2220",
+    "reviewed_content_sha256": "73fa455d8aec973c0d00fdf41e79b2929f443b7858d0bd8ee0ec44402faa8512",
     "historical_quality_matrix": {
       "Scope": "主要问题与最终主归属确定",
       "Structure": "按问题依赖组织层级，静态检查另验",
@@ -898,7 +898,7 @@
       "status": "REVIEWED",
       "phase": "Kenny",
       "scope": "全文、主机制正常输入与失败反例、代码和相关引用两轮复读",
-      "content_sha256": "87e11090e1ae54a9ded814b49392101e8d59bdf173c2b5aa38da2a821cfb2220",
+      "content_sha256": "73fa455d8aec973c0d00fdf41e79b2929f443b7858d0bd8ee0ec44402faa8512",
       "findings": [
         "如何按领域与任务找到前置知识、机制和实现入口"
       ],
@@ -5565,10 +5565,8 @@
     "primary_question": "如何让GPU完成图像进入扫描输出并控制排队延迟",
     "boundary_action": "KEEP",
     "content_actions": [
-      "DEEPEN",
-      "FACT-CHECK",
-      "RESTRUCTURE",
-      "REWRITE"
+      "KEEP",
+      "RESTRUCTURE"
     ],
     "technical_priority": "P1",
     "writing_priority": "P0",
