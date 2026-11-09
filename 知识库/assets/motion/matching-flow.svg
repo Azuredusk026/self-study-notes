@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="420" viewBox="0 0 1000 420" role="img" aria-labelledby="title description">
+<title id="title">Motion Matching的数据生产与消费</title><desc id="description">动画资源离线产生特征数据库，实际姿态和期望轨迹产生查询，搜索得到片段及时间，再采样过渡，角色控制器消费位移。</desc>
+<defs><marker id="arrow" markerWidth="10" markerHeight="8" refX="9" refY="4" orient="auto"><path d="M0 0L10 4L0 8" fill="#275b76"/></marker></defs>
+<rect width="1000" height="420" fill="#fafcfd"/>
+<g font-family="Microsoft YaHei, sans-serif" fill="#163b50" font-size="18" text-anchor="middle">
+<g stroke="#7595aa" fill="#eaf2f8"><rect x="35" y="50" width="200" height="65" rx="10"/><rect x="315" y="50" width="250" height="65" rx="10"/><rect x="670" y="50" width="260" height="65" rx="10"/><rect x="35" y="230" width="230" height="75" rx="10"/><rect x="350" y="230" width="220" height="75" rx="10"/><rect x="700" y="230" width="240" height="75" rx="10"/></g>
+<text x="135" y="89">动画与标签</text><text x="440" y="89">离线特征与统计量</text><text x="800" y="89">合法候选数据库</text>
+<text x="150" y="263">实际姿态与期望轨迹</text><text x="150" y="288" font-size="15">相同空间、单位、采样偏移</text><text x="460" y="263">查询与代价分项</text><text x="460" y="288" font-size="15">筛选、检索、连续播放</text><text x="820" y="263">片段ID与时间</text><text x="820" y="288" font-size="15">采样、过渡、接触修正</text>
+<text x="820" y="379">位移交给明确的运动所有者</text></g>
+<g stroke="#275b76" stroke-width="3" fill="none" marker-end="url(#arrow)"><path d="M235 82H315"/><path d="M565 82H670"/><path d="M265 267H350"/><path d="M570 267H700"/><path d="M800 115V174H460V230"/><path d="M820 305V347"/></g>
+</svg>

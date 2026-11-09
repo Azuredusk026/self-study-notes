@@ -26,7 +26,7 @@
       "concept": "知识地图",
       "path": "知识库/00_知识库说明/知识地图.md",
       "article_type": "SUPPORT",
-      "primary_question": "读者如何按问题找到学习路线",
+      "primary_question": "如何按领域与任务找到前置知识、机制和实现入口",
       "source_sections": [],
       "remaining_review": "references/remaining-review-2026-10-24.md"
     },
@@ -787,23 +787,9 @@
     {
       "concept": "动画姿态混合",
       "path": "知识库/09_动画系统/动画姿态混合.md",
-      "article_type": "ARTICLE",
+      "article_type": "DEEP_DIVE",
       "primary_question": "如何从动作状态与层权重生成连续局部姿态",
-      "source_sections": [
-        [
-          "知识库/09_动画系统/动画状态、混合与IK.md",
-          [
-            "怎样生成基础姿态",
-            "Crossfade",
-            "Blend Tree",
-            "Motion Matching",
-            "Additive Animation",
-            "Layer 与 Bone Mask",
-            "Root Motion",
-            "Crossfade 的局部姿态混合"
-          ]
-        ]
-      ]
+      "source_sections": []
     },
     {
       "concept": "动画重定向",
@@ -2944,6 +2930,27 @@
           ]
         ]
       ]
+    },
+    {
+      "path": "知识库/09_动画系统/Motion Matching.md",
+      "primary_question": "如何用一致的特征契约选择连续且符合意图的动画播放位置",
+      "concept": "Motion Matching",
+      "article_type": "DEEP_DIVE",
+      "source_sections": []
+    },
+    {
+      "path": "知识库/09_动画系统/Distance Matching.md",
+      "primary_question": "如何根据实际位移或剩余距离反求动画播放时间",
+      "concept": "Distance Matching",
+      "article_type": "DEEP_DIVE",
+      "source_sections": []
+    },
+    {
+      "path": "知识库/09_动画系统/动画惯性化.md",
+      "primary_question": "如何在目标动作立即接管时保持位置与速度的过渡连续",
+      "concept": "动画惯性化",
+      "article_type": "DEEP_DIVE",
+      "source_sections": []
     }
   ],
   "policy": "完整机制在唯一专篇或明确主归属章节维护，导读只连接关系"

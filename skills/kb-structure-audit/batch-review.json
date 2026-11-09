@@ -3676,7 +3676,7 @@
   "completion": {
     "baseline": "fcf4de0",
     "original_pages": 113,
-    "pages": 221,
+    "pages": 224,
     "articles": [
       {
         "path": "知识库/00_知识库说明/学习与维护方法.md",
@@ -3725,15 +3725,16 @@
         "path": "知识库/00_知识库说明/知识地图.md",
         "source": "知识库/00_知识库说明/知识地图.md",
         "actions": [
-          "REWRITE"
+          "KEEP",
+          "RESTRUCTURE"
         ],
-        "final_sha256": "caa60a91f7cec063e8ac7c6486374e56c0d12f9971f1a12c63d59f74b16639ab",
+        "final_sha256": "87e11090e1ae54a9ded814b49392101e8d59bdf173c2b5aa38da2a821cfb2220",
         "reason": [
-          "既有PASS页面保持正文；同步必要引用"
+          "如何按领域与任务找到前置知识、机制和实现入口"
         ],
-        "primary_question": "读者如何按问题找到学习路线",
+        "primary_question": "如何按领域与任务找到前置知识、机制和实现入口",
         "article_type": "SUPPORT",
-        "review_scope": "最终正文与来源章节复读，输入输出、主归属、标题覆盖、机制和验证检查",
+        "review_scope": "全文、主机制正常输入与失败反例、代码和相关引用两轮复读",
         "remaining_review": "references/remaining-review-2026-10-24.md"
       },
       {
@@ -4746,17 +4747,16 @@
         "path": "知识库/09_动画系统/动画姿态混合.md",
         "source": "知识库/09_动画系统/动画状态、混合与IK.md",
         "actions": [
-          "REWRITE",
-          "RESTRUCTURE",
-          "DEEPEN"
+          "KEEP",
+          "RESTRUCTURE"
         ],
-        "final_sha256": "594a5e7019ebdc9b831f4b800303e5cfe7f58858c1c63337e98ab7b95e041660",
+        "final_sha256": "7ed9af12df7e59e3d9a3bc0e54b462791f712cbc3435394eb2cdc32448bf1c5d",
         "reason": [
-          "姿态合成、末端反求与跨骨架映射是独立输入和求解。"
+          "如何从动作状态与层权重生成连续局部姿态"
         ],
         "primary_question": "如何从动作状态与层权重生成连续局部姿态",
-        "article_type": "ARTICLE",
-        "review_scope": "最终正文与来源章节复读，输入输出、主归属、标题覆盖、机制和验证检查",
+        "article_type": "DEEP_DIVE",
+        "review_scope": "全文、主机制正常输入与失败反例、代码和相关引用两轮复读",
         "fullread_review": "references/fullread-batch-03-2026-10-24.md"
       },
       {
@@ -7235,6 +7235,51 @@
         "article_type": "ARTICLE",
         "review_scope": "源章对照与目标全文复读",
         "fullread_review": "references/fullread-batch-03-2026-10-24.md"
+      },
+      {
+        "path": "知识库/09_动画系统/Motion Matching.md",
+        "primary_question": "如何用一致的特征契约选择连续且符合意图的动画播放位置",
+        "actions": [
+          "DEEPEN",
+          "FACT-CHECK",
+          "RESTRUCTURE"
+        ],
+        "review_scope": "全文、主机制正常输入与失败反例、代码和相关引用两轮复读",
+        "final_sha256": "f231827e648333d4356e4b2c8ff33af233cd635492b0fff37da71dd46025a22a",
+        "article_type": "DEEP_DIVE",
+        "reason": [
+          "如何用一致的特征契约选择连续且符合意图的动画播放位置"
+        ]
+      },
+      {
+        "path": "知识库/09_动画系统/Distance Matching.md",
+        "primary_question": "如何根据实际位移或剩余距离反求动画播放时间",
+        "actions": [
+          "DEEPEN",
+          "FACT-CHECK",
+          "RESTRUCTURE"
+        ],
+        "review_scope": "全文、主机制正常输入与失败反例、代码和相关引用两轮复读",
+        "final_sha256": "0355b9aada13bbabc74113157bd58e923cadd83c8ea0e6a09a3089f271ccfa86",
+        "article_type": "DEEP_DIVE",
+        "reason": [
+          "如何根据实际位移或剩余距离反求动画播放时间"
+        ]
+      },
+      {
+        "path": "知识库/09_动画系统/动画惯性化.md",
+        "primary_question": "如何在目标动作立即接管时保持位置与速度的过渡连续",
+        "actions": [
+          "DEEPEN",
+          "FACT-CHECK",
+          "RESTRUCTURE"
+        ],
+        "review_scope": "全文、主机制正常输入与失败反例、代码和相关引用两轮复读",
+        "final_sha256": "5efa02a0f9104d22baf637d547db9c0fb9e3bec0143b63cadcf7c10cf2bc4a43",
+        "article_type": "DEEP_DIVE",
+        "reason": [
+          "如何在目标动作立即接管时保持位置与速度的过渡连续"
+        ]
       }
     ],
     "status": "COMPLETE",

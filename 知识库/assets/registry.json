@@ -34,6 +34,40 @@
       "caption": "CPU参考二值膨胀与差值24像素结果",
       "reusable": true,
       "verification_status": "关系与数值核对；非GPU截图"
+    },
+    {
+      "asset_id": "motion-matching-flow",
+      "kind": "deterministic-diagram",
+      "local_path": "motion/matching-flow.svg",
+      "sha256": "93f0fa988f453e91dfb7362b1e8892cdd8207948d68104a0e545f8f1b59f973e",
+      "author": "本知识库",
+      "source_url": null,
+      "license": "本仓库自制解释图，未单独声明许可证",
+      "publication_status": "adopted",
+      "article_usage": [
+        "09_动画系统/Motion Matching"
+      ],
+      "section_usage": "可观察的诊断",
+      "caption": "离线与运行时数据生产消费关系",
+      "reusable": true,
+      "verification_status": "关系与CPU数值核对；非引擎截图"
+    },
+    {
+      "asset_id": "motion-distance-curve",
+      "kind": "deterministic-diagram",
+      "local_path": "motion/distance-curve.svg",
+      "sha256": "39af7d9499a467a6afe30ea1503ac609488c2b0fa651f3438ef76bb987886083",
+      "author": "本知识库",
+      "source_url": null,
+      "license": "本仓库自制解释图，未单独声明许可证",
+      "publication_status": "adopted",
+      "article_usage": [
+        "09_动画系统/Distance Matching"
+      ],
+      "section_usage": "引擎数据与图示",
+      "caption": "0.6米距离求逆对应0.75秒",
+      "reusable": true,
+      "verification_status": "关系与CPU数值核对；非引擎截图"
     }
   ],
   "source_candidates": [

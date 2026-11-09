@@ -749,11 +749,11 @@
   },
   {
     "path": "知识库/00_知识库说明/知识地图.md",
-    "primary_question": "读者如何按问题找到学习路线",
+    "primary_question": "如何按领域与任务找到前置知识、机制和实现入口",
     "boundary_action": "KEEP",
     "content_actions": [
-      "FACT-CHECK",
-      "REWRITE"
+      "KEEP",
+      "RESTRUCTURE"
     ],
     "technical_priority": "P0",
     "writing_priority": "P0",
@@ -761,39 +761,39 @@
     "quality_matrix": {
       "Scope": {
         "status": "通过",
-        "basis": "输入、输出和主要技术问题由首段限定。 见references/longpage-review-2026-10-24.md"
+        "basis": "如何按领域与任务找到前置知识、机制和实现入口"
       },
       "Structure": {
         "status": "通过",
-        "basis": "章节按机制推进，导读保存专题关系及旧锚点。 见references/longpage-review-2026-10-24.md"
+        "basis": "依问题推进：输入与数据、主机制、输出交接、限制和验证；H2/H3按实际职责组织"
       },
       "Depth": {
         "status": "通过",
-        "basis": "原机制、数例和来源逐节对照迁移；复核修订见报告。 见references/longpage-review-2026-10-24.md"
+        "basis": "主问题为检索导航，新增动画原理、实现、案例入口；历史路线保持"
       },
       "Implementation": {
         "status": "通过",
-        "basis": "已有样例验证与本页协议设计分别说明，运行范围见正文及报告。 见references/longpage-review-2026-10-24.md"
+        "basis": "Obsidian双链与领域索引可以直接使用"
       },
       "Evidence": {
         "status": "通过",
-        "basis": "来源随正文保存；CPU样例、协议推演与目标宿主运行分别记录。 见references/longpage-review-2026-10-24.md"
+        "basis": "读取全部新旧路径并核对归属，静态验收确认链接"
       },
       "Writing Style": {
         "status": "通过",
-        "basis": "完整复读中文因果、主语、变量定义和跨页衔接。 见references/longpage-review-2026-10-24.md"
+        "basis": "全文复读主语、因果与过渡；机制缺口引出下一步，限制贴近相关计算"
       },
       "Title": {
         "status": "通过",
-        "basis": "采用独立技术问题名称，H1、文件与登记一致。 见references/longpage-review-2026-10-24.md"
+        "basis": "标题使用读者常用的核心概念，H1与文件一致，全文范围覆盖"
       },
       "Information Architecture": {
         "status": "通过",
-        "basis": "完整机制唯一主归属；原文标题保留入口，地图与术语同步。 见references/longpage-review-2026-10-24.md"
+        "basis": "主要职责位于本领域，相关机制双链引用，导读与地图提供入口"
       },
       "Visuals": {
-        "status": "通过",
-        "basis": "保留原状态图、公式与数例，按本页机制解释。 见references/longpage-review-2026-10-24.md"
+        "status": "不适用",
+        "basis": "表格、公式和机制片段足以解释本页关系；不增加装饰图"
       }
     },
     "batch_migration_authorized": true,
@@ -807,11 +807,10 @@
     "title_adoption_status": "已采用",
     "deferred_title": false,
     "pending_split": false,
-    "modernization_batch": "Completion",
+    "modernization_batch": "Kenny",
     "executed_content_actions": [
-      "FACT-CHECK",
-      "RESTRUCTURE",
-      "REWRITE"
+      "KEEP",
+      "RESTRUCTURE"
     ],
     "modernization_status": "最终边界、命名与正文处理完成",
     "changes": [
@@ -852,8 +851,8 @@
       "### 25_UI与文本",
       "### 26_GPU驱动与虚拟几何"
     ],
-    "final_sha256": "caa60a91f7cec063e8ac7c6486374e56c0d12f9971f1a12c63d59f74b16639ab",
-    "implementation_status": "当前主归属与迁移完成；目标运行未执行项为UNVERIFIED",
+    "final_sha256": "87e11090e1ae54a9ded814b49392101e8d59bdf173c2b5aa38da2a821cfb2220",
+    "implementation_status": "导航与链接静态检查；不提升专题引擎运行证据",
     "article_type": "SUPPORT",
     "canonical_concept": "知识地图",
     "final_sources": [
@@ -864,7 +863,7 @@
     ],
     "title_coverage": "标题对应本页输入、输出与主要机制；导读只保留关系与路线",
     "completion_status": "COMPLETE",
-    "reviewed_content_sha256": "caa60a91f7cec063e8ac7c6486374e56c0d12f9971f1a12c63d59f74b16639ab",
+    "reviewed_content_sha256": "87e11090e1ae54a9ded814b49392101e8d59bdf173c2b5aa38da2a821cfb2220",
     "historical_quality_matrix": {
       "Scope": "主要问题与最终主归属确定",
       "Structure": "按问题依赖组织层级，静态检查另验",
@@ -879,13 +878,24 @@
     "historical_writing_review": "全文编辑复读完成；正文问题、因果、实现与边界按主归属记录",
     "historical_basis": "审计结构建议已批准；正文动作按本轮补充规范执行，待逐篇语言复读",
     "revision_review": {
-      "date": "2026-10-24",
+      "date": "2026-11-09",
       "status": "REVIEWED",
+      "phase": "Kenny",
+      "scope": "全文、主机制正常输入与失败反例、代码和相关引用两轮复读",
+      "content_sha256": "87e11090e1ae54a9ded814b49392101e8d59bdf173c2b5aa38da2a821cfb2220",
+      "findings": [
+        "如何按领域与任务找到前置知识、机制和实现入口"
+      ],
       "independent_review": "PASS",
-      "content_sha256": "caa60a91f7cec063e8ac7c6486374e56c0d12f9971f1a12c63d59f74b16639ab",
-      "independent_record": "references/remaining-review-2026-10-24.md",
-      "reviewer": "root：入口同步",
-      "scope": "本轮同步新增主归属入口，支持页的历史全文复读范围保持原记录。"
+      "independent_record": "kenny-page-review.json",
+      "independent_judgment": [
+        "新文章缺索引由地图集合检查拒绝；旧链接仍可定位"
+      ],
+      "runtime": {
+        "cpu_reference": "NOT_APPLICABLE",
+        "engine_runtime": "UNVERIFIED",
+        "performance": "UNVERIFIED"
+      }
     },
     "prior_revision_reviews": [
       {
@@ -1133,6 +1143,15 @@
       "independent_record": "references/longpage-review-2026-10-24.md",
       "reviewer": "执行者：入口与登记同步",
       "scope": "独立全文复读与源文迁移对照；具体运行范围见报告"
+    },
+    "kenny_previous_revision": {
+      "date": "2026-10-24",
+      "status": "REVIEWED",
+      "independent_review": "PASS",
+      "content_sha256": "caa60a91f7cec063e8ac7c6486374e56c0d12f9971f1a12c63d59f74b16639ab",
+      "independent_record": "references/remaining-review-2026-10-24.md",
+      "reviewer": "root：入口同步",
+      "scope": "本轮同步新增主归属入口，支持页的历史全文复读范围保持原记录。"
     }
   },
   {
@@ -1905,10 +1924,8 @@
     "primary_question": "如何生成可重复且具有空间结构的标量场",
     "boundary_action": "KEEP",
     "content_actions": [
-      "DEEPEN",
-      "FACT-CHECK",
-      "RESTRUCTURE",
-      "REWRITE"
+      "KEEP",
+      "RESTRUCTURE"
     ],
     "technical_priority": "P1",
     "writing_priority": "P0",
@@ -2328,10 +2345,8 @@
     "primary_question": "为什么离散采样会丢失或伪造信号细节",
     "boundary_action": "KEEP",
     "content_actions": [
-      "DEEPEN",
-      "FACT-CHECK",
-      "RESTRUCTURE",
-      "REWRITE"
+      "KEEP",
+      "RESTRUCTURE"
     ],
     "technical_priority": "P1",
     "writing_priority": "P0",
@@ -15245,39 +15260,39 @@
     "quality_matrix": {
       "Scope": {
         "status": "通过",
-        "basis": "全文复核主问题“动画姿态混合”；定位“交叉淡入淡出”。 本批全文复读：复算脚位±0.3相消、二维权重0.5/0.2/0.3和局部加法旋转右乘；相位、根运动、事件归属和模型层级一次累积连贯，选择与混合按统一姿态生成问题保留。 见references/fullread-batch-03-2026-10-24.md。"
+        "basis": "如何从动作状态与层权重生成连续局部姿态"
       },
       "Structure": {
         "status": "通过",
-        "basis": "当前标题与章节：基础姿态生成；动画片段采样；状态机；连续姿态组合；交叉淡入淡出；Blend Tree；运动匹配；加法动画；分层与骨骼遮罩；根运动；局部姿态求值；验证方法；相关主题；参考资料。独立全文判断见depth-independent-09-15.json 本批全文复读：复算脚位±0.3相消、二维权重0.5/0.2/0.3和局部加法旋转右乘；相位、根运动、事件归属和模型层级一次累积连贯，选择与混合按统一姿态生成问题保留。 见references/fullread-batch-03-2026-10-24.md。"
+        "basis": "依问题推进：输入与数据、主机制、输出交接、限制和验证；H2/H3按实际职责组织"
       },
       "Depth": {
         "status": "通过",
-        "basis": "作者具体机制：脚+0.3/-0.3半权重回零；参数(0.2,0.3)对应权重(0.5,0.2,0.3)；把打断列表改为阈值往复因果；补相位抵消和二维重心数例；求值标题去重复。独立全文复读：相位脚步抵消、二维重心、加法局部顺序有明确输入。把后置相位解释归回交叉淡入，把局部旋转顺序归回加法。运动匹配仍属关联概述，非完整搜索实现。。定位与操作见depth-independent-09-15.json 本批全文复读：复算脚位±0.3相消、二维权重0.5/0.2/0.3和局部加法旋转右乘；相位、根运动、事件归属和模型层级一次累积连贯，选择与混合按统一姿态生成问题保留。 见references/fullread-batch-03-2026-10-24.md。"
+        "basis": "完整TRS、加法与层混合正文保留，运动匹配引用新主篇"
       },
       "Implementation": {
         "status": "通过",
-        "basis": "正文机制、输入输出与失效条件已复核；执行证据只覆盖下列CPU/Git模型或HLSL编译，宿主、GPU、捕获与性能仍UNVERIFIED。 限定固定平移和单位缩放下的骨长保持；重心插值在共享边上连续但梯度可能变化；改正动作连续性与根运动的混合用语。"
+        "basis": "原有片段和CPU验证入口保留，本轮调整职责引用"
       },
       "Evidence": {
         "status": "通过",
-        "basis": "“参考资料”的断言范围与作者核读记录逐项对照；本轮另核读来源在independent_source_checks记录，继承来源不冒称二次联网核读。 本批全文复读：复算脚位±0.3相消、二维权重0.5/0.2/0.3和局部加法旋转右乘；相位、根运动、事件归属和模型层级一次累积连贯，选择与混合按统一姿态生成问题保留。 见references/fullread-batch-03-2026-10-24.md。"
+        "basis": "来源博客提供线索，重要结论核读原始论文、官方文档或数学推导"
       },
       "Writing Style": {
         "status": "通过",
-        "basis": "作者具体机制：脚+0.3/-0.3半权重回零；参数(0.2,0.3)对应权重(0.5,0.2,0.3)；把打断列表改为阈值往复因果；补相位抵消和二维重心数例；求值标题去重复。独立全文复读：相位脚步抵消、二维重心、加法局部顺序有明确输入。把后置相位解释归回交叉淡入，把局部旋转顺序归回加法。运动匹配仍属关联概述，非完整搜索实现。。定位与操作见depth-independent-09-15.json 本批全文复读：复算脚位±0.3相消、二维权重0.5/0.2/0.3和局部加法旋转右乘；相位、根运动、事件归属和模型层级一次累积连贯，选择与混合按统一姿态生成问题保留。 见references/fullread-batch-03-2026-10-24.md。"
+        "basis": "全文复读主语、因果与过渡；机制缺口引出下一步，限制贴近相关计算"
       },
       "Title": {
         "status": "通过",
-        "basis": "H1“动画姿态混合”与文件一致，全文H2—H6无疑问标题；作者更名及本轮新增章节分别登记。 本批全文复读：复算脚位±0.3相消、二维权重0.5/0.2/0.3和局部加法旋转右乘；相位、根运动、事件归属和模型层级一次累积连贯，选择与混合按统一姿态生成问题保留。 见references/fullread-batch-03-2026-10-24.md。"
+        "basis": "标题使用读者常用的核心概念，H1与文件一致，全文范围覆盖"
       },
       "Information Architecture": {
         "status": "通过",
-        "basis": "主归属09_动画系统；全58篇双链存在性检查无缺失；外部反链由父任务集成。 本批全文复读：复算脚位±0.3相消、二维权重0.5/0.2/0.3和局部加法旋转右乘；相位、根运动、事件归属和模型层级一次累积连贯，选择与混合按统一姿态生成问题保留。 见references/fullread-batch-03-2026-10-24.md。"
+        "basis": "主要职责位于本领域，相关机制双链引用，导读与地图提供入口"
       },
       "Visuals": {
         "status": "不适用",
-        "basis": "复核现有公式、代码、表格与图的位置；本轮未新增图像。“交叉淡入淡出的局部姿态混合”以公式、步骤、代码或选择表表达关系；未新增图片，未声称画面证据"
+        "basis": "表格、公式和机制片段足以解释本页关系；不增加装饰图"
       }
     },
     "batch_migration_authorized": true,
@@ -15291,12 +15306,10 @@
     "title_adoption_status": "已采用",
     "deferred_title": false,
     "pending_split": false,
-    "modernization_batch": "Completion",
+    "modernization_batch": "Kenny",
     "executed_content_actions": [
-      "DEEPEN",
-      "FACT-CHECK",
-      "RESTRUCTURE",
-      "REWRITE"
+      "KEEP",
+      "RESTRUCTURE"
     ],
     "modernization_status": "最终边界、命名与正文处理完成",
     "changes": [
@@ -15316,9 +15329,9 @@
       "## 相关主题",
       "## 参考资料"
     ],
-    "final_sha256": "594a5e7019ebdc9b831f4b800303e5cfe7f58858c1c63337e98ab7b95e041660",
-    "implementation_status": "当前主归属与迁移完成；目标运行未执行项为UNVERIFIED",
-    "article_type": "ARTICLE",
+    "final_sha256": "7ed9af12df7e59e3d9a3bc0e54b462791f712cbc3435394eb2cdc32448bf1c5d",
+    "implementation_status": "既有CPU证据保留；本轮归属衔接复读；引擎运行未执行",
+    "article_type": "DEEP_DIVE",
     "canonical_concept": "动画姿态混合",
     "final_sources": [
       "知识库/09_动画系统/动画状态、混合与IK.md"
@@ -15328,7 +15341,7 @@
     ],
     "title_coverage": "标题对应本页输入、输出与主要机制；导读只保留关系与路线",
     "completion_status": "COMPLETE",
-    "reviewed_content_sha256": "594a5e7019ebdc9b831f4b800303e5cfe7f58858c1c63337e98ab7b95e041660",
+    "reviewed_content_sha256": "7ed9af12df7e59e3d9a3bc0e54b462791f712cbc3435394eb2cdc32448bf1c5d",
     "source_article_path": "知识库/09_动画系统/动画状态、混合与IK.md",
     "historical_quality_matrix": {
       "Scope": "主要问题与最终主归属确定",
@@ -15344,14 +15357,24 @@
     "historical_writing_review": "全文编辑复读完成；正文问题、因果、实现与边界按主归属记录",
     "historical_basis": "审计结构建议已批准；正文动作按本轮补充规范执行，待逐篇语言复读",
     "revision_review": {
-      "date": "2026-10-24",
+      "date": "2026-11-09",
       "status": "REVIEWED",
+      "phase": "Kenny",
+      "scope": "全文、主机制正常输入与失败反例、代码和相关引用两轮复读",
+      "content_sha256": "7ed9af12df7e59e3d9a3bc0e54b462791f712cbc3435394eb2cdc32448bf1c5d",
+      "findings": [
+        "如何从动作状态与层权重生成连续局部姿态"
+      ],
       "independent_review": "PASS",
-      "content_sha256": "594a5e7019ebdc9b831f4b800303e5cfe7f58858c1c63337e98ab7b95e041660",
-      "independent_record": "references/fullread-batch-03-2026-10-24.md",
-      "reviewer": "root：全文复读与修法核对",
-      "scope": "复算脚位±0.3相消、二维权重0.5/0.2/0.3和局部加法旋转右乘；相位、根运动、事件归属和模型层级一次累积连贯，选择与混合按统一姿态生成问题保留。",
-      "runtime": "实际命令见本批验证记录；未扩大为GPU或完整引擎运行"
+      "independent_record": "kenny-page-review.json",
+      "independent_judgment": [
+        "片段时间、姿态输出和实体根位移分别核对，主算法未因抽取引用丢失"
+      ],
+      "runtime": {
+        "cpu_reference": "既有运行证据保留",
+        "engine_runtime": "UNVERIFIED",
+        "performance": "UNVERIFIED"
+      }
     },
     "historical_reviewed_content_sha256": "90769f90385d4788880a1d626a087efce82395be3d476afd278cb4efe546285f",
     "historical_content_commit": "4e626da",
@@ -15442,6 +15465,16 @@
       "full_text_read": true,
       "reviewer": "root",
       "basis": "复算脚位±0.3相消、二维权重0.5/0.2/0.3和局部加法旋转右乘；相位、根运动、事件归属和模型层级一次累积连贯，选择与混合按统一姿态生成问题保留。"
+    },
+    "kenny_previous_revision": {
+      "date": "2026-10-24",
+      "status": "REVIEWED",
+      "independent_review": "PASS",
+      "content_sha256": "594a5e7019ebdc9b831f4b800303e5cfe7f58858c1c63337e98ab7b95e041660",
+      "independent_record": "references/fullread-batch-03-2026-10-24.md",
+      "reviewer": "root：全文复读与修法核对",
+      "scope": "复算脚位±0.3相消、二维权重0.5/0.2/0.3和局部加法旋转右乘；相位、根运动、事件归属和模型层级一次累积连贯，选择与混合按统一姿态生成问题保留。",
+      "runtime": "实际命令见本批验证记录；未扩大为GPU或完整引擎运行"
     }
   },
   {
@@ -53295,5 +53328,272 @@
     "final_sha256": "9b914f65997d431be17a8258fd559a3ed3b11ebaedf8d6c752a58da1298e2370",
     "reviewed_content_sha256": "9b914f65997d431be17a8258fd559a3ed3b11ebaedf8d6c752a58da1298e2370",
     "modernization_batch": "fullread-batch-03-2026-10-24"
+  },
+  {
+    "path": "知识库/09_动画系统/Motion Matching.md",
+    "boundary_action": "KEEP",
+    "pending_split": false,
+    "deferred_title": false,
+    "technical_priority": "P1",
+    "writing_priority": "P0",
+    "primary_question": "如何用一致的特征契约选择连续且符合意图的动画播放位置",
+    "content_actions": [
+      "DEEPEN",
+      "FACT-CHECK",
+      "RESTRUCTURE"
+    ],
+    "executed_content_actions": [
+      "DEEPEN",
+      "FACT-CHECK",
+      "RESTRUCTURE"
+    ],
+    "writing_review": "通过",
+    "current_title": "Motion Matching",
+    "title_review": "PASS",
+    "category_review": "PASS",
+    "current_domain": "09_动画系统",
+    "proposed_domain": "09_动画系统",
+    "article_type": "DEEP_DIVE",
+    "modernization_batch": "Kenny",
+    "final_sha256": "f231827e648333d4356e4b2c8ff33af233cd635492b0fff37da71dd46025a22a",
+    "reviewed_content_sha256": "f231827e648333d4356e4b2c8ff33af233cd635492b0fff37da71dd46025a22a",
+    "implementation_status": "CPU参考已执行；引擎编译、运行与性能未执行",
+    "quality_matrix": {
+      "Scope": {
+        "status": "通过",
+        "basis": "如何用一致的特征契约选择连续且符合意图的动画播放位置"
+      },
+      "Structure": {
+        "status": "通过",
+        "basis": "依问题推进：输入与数据、主机制、输出交接、限制和验证；H2/H3按实际职责组织"
+      },
+      "Depth": {
+        "status": "通过",
+        "basis": "展开相对根轨迹、标准差距离、权重数例、合法集合、继续播放与近似搜索对照"
+      },
+      "Implementation": {
+        "status": "通过",
+        "basis": "正式CPU样例链接、输入输出与单位说明；引擎状态独立记录"
+      },
+      "Evidence": {
+        "status": "通过",
+        "basis": "来源博客提供线索，重要结论核读原始论文、官方文档或数学推导"
+      },
+      "Writing Style": {
+        "status": "通过",
+        "basis": "全文复读主语、因果与过渡；机制缺口引出下一步，限制贴近相关计算"
+      },
+      "Title": {
+        "status": "通过",
+        "basis": "标题使用读者常用的核心概念，H1与文件一致，全文范围覆盖"
+      },
+      "Information Architecture": {
+        "status": "通过",
+        "basis": "主要职责位于本领域，相关机制双链引用，导读与地图提供入口"
+      },
+      "Visuals": {
+        "status": "通过",
+        "basis": "自制解释图已核对关系与数值，登记作者、用途、许可与哈希"
+      }
+    },
+    "kenny_previous_revision": {},
+    "revision_review": {
+      "date": "2026-11-09",
+      "status": "REVIEWED",
+      "phase": "Kenny",
+      "scope": "全文、主机制正常输入与失败反例、代码和相关引用两轮复读",
+      "content_sha256": "f231827e648333d4356e4b2c8ff33af233cd635492b0fff37da71dd46025a22a",
+      "findings": [
+        "如何用一致的特征契约选择连续且符合意图的动画播放位置"
+      ],
+      "independent_review": "PASS",
+      "independent_record": "kenny-page-review.json",
+      "independent_judgment": [
+        "改变米到厘米并同步尺度，代价保持；筛选为空返回无候选；近似搜索需与线性参考比较"
+      ],
+      "runtime": {
+        "cpu_reference": "32项参考测试通过，仅支持对应机制",
+        "engine_runtime": "UNVERIFIED",
+        "performance": "UNVERIFIED"
+      }
+    }
+  },
+  {
+    "path": "知识库/09_动画系统/Distance Matching.md",
+    "boundary_action": "KEEP",
+    "pending_split": false,
+    "deferred_title": false,
+    "technical_priority": "P1",
+    "writing_priority": "P0",
+    "primary_question": "如何根据实际位移或剩余距离反求动画播放时间",
+    "content_actions": [
+      "DEEPEN",
+      "FACT-CHECK",
+      "RESTRUCTURE"
+    ],
+    "executed_content_actions": [
+      "DEEPEN",
+      "FACT-CHECK",
+      "RESTRUCTURE"
+    ],
+    "writing_review": "通过",
+    "current_title": "Distance Matching",
+    "title_review": "PASS",
+    "category_review": "PASS",
+    "current_domain": "09_动画系统",
+    "proposed_domain": "09_动画系统",
+    "article_type": "DEEP_DIVE",
+    "modernization_batch": "Kenny",
+    "final_sha256": "0355b9aada13bbabc74113157bd58e923cadd83c8ea0e6a09a3089f271ccfa86",
+    "reviewed_content_sha256": "0355b9aada13bbabc74113157bd58e923cadd83c8ea0e6a09a3089f271ccfa86",
+    "implementation_status": "CPU参考已执行；引擎编译、运行与性能未执行",
+    "quality_matrix": {
+      "Scope": {
+        "status": "通过",
+        "basis": "如何根据实际位移或剩余距离反求动画播放时间"
+      },
+      "Structure": {
+        "status": "通过",
+        "basis": "依问题推进：输入与数据、主机制、输出交接、限制和验证；H2/H3按实际职责组织"
+      },
+      "Depth": {
+        "status": "通过",
+        "basis": "展开分段求逆、平台选择、非单调区间、循环距离和限幅误差"
+      },
+      "Implementation": {
+        "status": "通过",
+        "basis": "正式CPU样例链接、输入输出与单位说明；引擎状态独立记录"
+      },
+      "Evidence": {
+        "status": "通过",
+        "basis": "来源博客提供线索，重要结论核读原始论文、官方文档或数学推导"
+      },
+      "Writing Style": {
+        "status": "通过",
+        "basis": "全文复读主语、因果与过渡；机制缺口引出下一步，限制贴近相关计算"
+      },
+      "Title": {
+        "status": "通过",
+        "basis": "标题使用读者常用的核心概念，H1与文件一致，全文范围覆盖"
+      },
+      "Information Architecture": {
+        "status": "通过",
+        "basis": "主要职责位于本领域，相关机制双链引用，导读与地图提供入口"
+      },
+      "Visuals": {
+        "status": "通过",
+        "basis": "自制解释图已核对关系与数值，登记作者、用途、许可与哈希"
+      }
+    },
+    "kenny_previous_revision": {},
+    "revision_review": {
+      "date": "2026-11-09",
+      "status": "REVIEWED",
+      "phase": "Kenny",
+      "scope": "全文、主机制正常输入与失败反例、代码和相关引用两轮复读",
+      "content_sha256": "0355b9aada13bbabc74113157bd58e923cadd83c8ea0e6a09a3089f271ccfa86",
+      "findings": [
+        "如何根据实际位移或剩余距离反求动画播放时间"
+      ],
+      "independent_review": "PASS",
+      "independent_record": "kenny-page-review.json",
+      "independent_judgment": [
+        "0.6米对应0.75秒；平台无唯一逆值采用最早时间；反向曲线需分段"
+      ],
+      "runtime": {
+        "cpu_reference": "32项参考测试通过，仅支持对应机制",
+        "engine_runtime": "UNVERIFIED",
+        "performance": "UNVERIFIED"
+      }
+    }
+  },
+  {
+    "path": "知识库/09_动画系统/动画惯性化.md",
+    "boundary_action": "KEEP",
+    "pending_split": false,
+    "deferred_title": false,
+    "technical_priority": "P1",
+    "writing_priority": "P0",
+    "primary_question": "如何在目标动作立即接管时保持位置与速度的过渡连续",
+    "content_actions": [
+      "DEEPEN",
+      "FACT-CHECK",
+      "RESTRUCTURE"
+    ],
+    "executed_content_actions": [
+      "DEEPEN",
+      "FACT-CHECK",
+      "RESTRUCTURE"
+    ],
+    "writing_review": "通过",
+    "current_title": "动画惯性化",
+    "title_review": "PASS",
+    "category_review": "PASS",
+    "current_domain": "09_动画系统",
+    "proposed_domain": "09_动画系统",
+    "article_type": "DEEP_DIVE",
+    "modernization_batch": "Kenny",
+    "final_sha256": "5efa02a0f9104d22baf637d547db9c0fb9e3bec0143b63cadcf7c10cf2bc4a43",
+    "reviewed_content_sha256": "5efa02a0f9104d22baf637d547db9c0fb9e3bec0143b63cadcf7c10cf2bc4a43",
+    "implementation_status": "CPU参考已执行；引擎编译、运行与性能未执行",
+    "quality_matrix": {
+      "Scope": {
+        "status": "通过",
+        "basis": "如何在目标动作立即接管时保持位置与速度的过渡连续"
+      },
+      "Structure": {
+        "status": "通过",
+        "basis": "依问题推进：输入与数据、主机制、输出交接、限制和验证；H2/H3按实际职责组织"
+      },
+      "Depth": {
+        "status": "通过",
+        "basis": "推导临界阻尼误差与速度，明确旋转、连续切换和接触限制"
+      },
+      "Implementation": {
+        "status": "通过",
+        "basis": "正式CPU样例链接、输入输出与单位说明；引擎状态独立记录"
+      },
+      "Evidence": {
+        "status": "通过",
+        "basis": "来源博客提供线索，重要结论核读原始论文、官方文档或数学推导"
+      },
+      "Writing Style": {
+        "status": "通过",
+        "basis": "全文复读主语、因果与过渡；机制缺口引出下一步，限制贴近相关计算"
+      },
+      "Title": {
+        "status": "通过",
+        "basis": "标题使用读者常用的核心概念，H1与文件一致，全文范围覆盖"
+      },
+      "Information Architecture": {
+        "status": "通过",
+        "basis": "主要职责位于本领域，相关机制双链引用，导读与地图提供入口"
+      },
+      "Visuals": {
+        "status": "不适用",
+        "basis": "表格、公式和机制片段足以解释本页关系；不增加装饰图"
+      }
+    },
+    "kenny_previous_revision": {},
+    "revision_review": {
+      "date": "2026-11-09",
+      "status": "REVIEWED",
+      "phase": "Kenny",
+      "scope": "全文、主机制正常输入与失败反例、代码和相关引用两轮复读",
+      "content_sha256": "5efa02a0f9104d22baf637d547db9c0fb9e3bec0143b63cadcf7c10cf2bc4a43",
+      "findings": [
+        "如何在目标动作立即接管时保持位置与速度的过渡连续"
+      ],
+      "independent_review": "PASS",
+      "independent_record": "kenny-page-review.json",
+      "independent_judgment": [
+        "分步0.1+0.2秒与0.3秒一致；正初速度可能先增误差；二次切换重建误差"
+      ],
+      "runtime": {
+        "cpu_reference": "32项参考测试通过，仅支持对应机制",
+        "engine_runtime": "UNVERIFIED",
+        "performance": "UNVERIFIED"
+      }
+    }
   }
 ]

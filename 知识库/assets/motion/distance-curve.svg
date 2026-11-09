@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="880" height="470" viewBox="0 0 880 470" role="img" aria-labelledby="title description">
+<title id="title">距离匹配反求播放时间</title><desc id="description">距离曲线在0.5秒为0.2米，1秒为1米。目标0.6米与曲线交于0.75秒。</desc>
+<rect width="880" height="470" fill="#fafcfd"/>
+<g stroke="#d3dce2" stroke-width="1"><path d="M100 360H720M100 300H720M100 240H720M100 180H720M100 120H720M100 60H720M255 60V360M410 60V360M565 60V360M720 60V360"/></g>
+<g stroke="#344d60" stroke-width="2"><path d="M100 45V360H755"/></g>
+<polyline points="100,360 410,300 720,60" fill="none" stroke="#1c7190" stroke-width="4"/>
+<path d="M100 180H565V360" fill="none" stroke="#b7523c" stroke-width="3" stroke-dasharray="8 6"/>
+<circle cx="565" cy="180" r="7" fill="#b7523c"/>
+<g font-family="Microsoft YaHei, sans-serif" font-size="18" fill="#263e50"><text x="38" y="30">距离（米）</text><text x="745" y="405">时间（秒）</text><text x="69" y="366">0</text><text x="52" y="305">0.2</text><text x="52" y="185">0.6</text><text x="69" y="65">1</text><text x="396" y="390">0.5</text><text x="546" y="390">0.75</text><text x="713" y="390">1</text><text x="585" y="167" fill="#b7523c">目标距离求得播放时间</text><text x="100" y="442">分段线性教学曲线；真实曲线需定义单调区间与平台处理。</text></g>
+</svg>
