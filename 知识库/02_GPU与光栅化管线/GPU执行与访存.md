@@ -4,11 +4,46 @@
 
 ## Wave、延迟隐藏与占用率
 
-一个 wave/warp 内的线程按硬件执行模型处理指令，分支可能屏蔽部分 lane。较高占用率提供更多候选 wave，帮助隐藏内存等待，但占用率最高不保证耗时最低。寄存器、共享内存、线程组大小和执行单元共同限制驻留。
+一个 wave/warp 内的线程按硬件执行模型处理指令，分支可能屏蔽部分 lane。较高占用率能提供更多候选 wave 来隐藏内存等待，而最优耗时取决于延迟隐藏与单线程执行效率的综合平衡；寄存器、共享内存、线程组大小和执行单元共同限制驻留。
 
-GPU 计数器的单位和归一化方法由工具决定。“百分比低”不能单独证明资源闲置；需要检查它的分母、采样窗口和同时发生的限制。
+GPU 计数器的单位和归一化方法由工具决定。解读“百分比低”时须结合分母定义、采样窗口以及同期并存的限制条件，仅凭单一百分比难以判定资源闲置。
 
 延迟隐藏可以用一条简化时间线理解：wave A在时刻0发出访存，结果要到时刻100才就绪；若它下一条指令依赖该值，A会等待。wave B此时有独立算术指令，调度器可以执行B，随后再选C。足够多的就绪工作可以填满这段空隙，但若A、B、C都等待同一类带宽饱和的请求，增加驻留wave不能增加总线吞吐。这里的100是教学时间单位，调度粒度与实际延迟由目标硬件决定。
+
+以下是根据计算单元离散硬件资源上限估算理论 Wave 占用率与受限资源的 C++ 参考实现：输入计算单元总寄存器数、共享内存容量（单位：字节）、最大驻留 Wave/线程组上限与内核单线程配置，输出理论最大驻留 Wave 数、占用率比例及主要限制维度。
+
+```cpp
+struct CuHardwareLimits {
+    uint32_t waveSize;            // 单 Wave 的 lane 数 (如 32 或 64)
+    uint32_t maxWavesPerCu;       // 单计算单元最大驻留 Wave 数
+    uint32_t maxGroupsPerCu;      // 单计算单元最大驻留线程组数
+    uint32_t totalRegs32PerCu;    // 32 位寄存器总数
+    uint32_t regAllocGranularity; // 寄存器分配对齐粒度
+    uint32_t sharedMemBytesPerCu; // 片上共享内存容量 (字节)
+};
+
+struct OccupancyEstimate { uint32_t residentWaves; float occupancyRatio; const char* limiter; };
+
+OccupancyEstimate EstimateCuOccupancy(
+    const CuHardwareLimits& hw, uint32_t threadsPerGroup,
+    uint32_t regsPerThread, uint32_t sharedBytesPerGroup)
+{
+    uint32_t wavesPerGroup = (threadsPerGroup + hw.waveSize - 1u) / hw.waveSize;
+    uint32_t gran = std::max(hw.regAllocGranularity, 1u);
+    uint32_t alignedRegs = ((regsPerThread + gran - 1u) / gran) * gran;
+    uint32_t regsPerGroup = alignedRegs * wavesPerGroup * hw.waveSize;
+
+    uint32_t byGroup = hw.maxGroupsPerCu;
+    uint32_t byWave  = (wavesPerGroup > 0u) ? (hw.maxWavesPerCu / wavesPerGroup) : 0u;
+    uint32_t byReg   = (regsPerGroup > 0u) ? (hw.totalRegs32PerCu / regsPerGroup) : byGroup;
+    uint32_t byLds   = (sharedBytesPerGroup > 0u) ? (hw.sharedMemBytesPerCu / sharedBytesPerGroup) : byGroup;
+
+    uint32_t groups = std::min({ byGroup, byWave, byReg, byLds });
+    const char* lim = (groups == byReg) ? "registers" : (groups == byLds ? "shared_memory" : "wave_or_group_slots");
+    uint32_t waves = groups * wavesPerGroup;
+    return { waves, (float)waves / (float)std::max(hw.maxWavesPerCu, 1u), lim };
+}
+```
 
 ## 缓存与访问模式
 
@@ -18,13 +53,56 @@ GPU 计数器的单位和归一化方法由工具决定。“百分比低”不�
 
 占用率也受离散资源分配限制。假设某计算单元有65536个32位寄存器，每线程用64个、每wave32线程，仅按寄存器上限可驻留32个wave；增加到65个后，上界降为31，实际分配粒度还可能进一步降低。减少寄存器若造成溢出访存，总耗时反而可能增加，因此观察编译统计后还需测关键路径。
 
-统一内存设备减少部分复制路径，CPU/GPU 的可见性、缓存和执行同步仍然存在。回读等待的主要代价可能是整条流水线停顿，不能只按字节数估算。
+统一内存设备减少部分复制路径，CPU/GPU 的可见性、缓存和执行同步仍然存在。回读等待的主要代价往往来自整条流水线的停顿，评估开销时需计入同步等待时间，单按字节数估算会低估实际成本。
+
+以下 HLSL 机制片段以世界空间位置缓冲（单位：m）、速度缓冲（单位：m/s）与步长 `g_Dt`（单位：s）为输入，展示连续 lane 合并读取并借 `groupshared` 光环槽复用邻域数据的访存组织方式：
+
+```hlsl
+// 连续线程按合并地址加载到片上 groupshared，再在共享内存内完成邻域读取
+cbuffer DispatchParams : register(b0) { uint g_Count; float g_Dt; };
+StructuredBuffer<float4>   g_PosIn  : register(t0); // SoA: 连续 float4 位置(世界空间, m)
+StructuredBuffer<float4>   g_VelIn  : register(t1); // SoA: 连续 float4 速度(m/s)
+RWStructuredBuffer<float4> g_PosOut : register(u0);
+
+groupshared float4 s_PosTile[64 + 2]; // 64 线程主段 + 左右各 1 个光环槽
+
+[numthreads(64, 1, 1)]
+void IntegrateCoalescedCS(uint3 tid : SV_DispatchThreadID, uint gtid : SV_GroupIndex)
+{
+    if (g_Count == 0) return;
+    uint last = g_Count - 1;
+    s_PosTile[gtid + 1] = g_PosIn[min(tid.x, last)]; // 连续 lane 命中连续地址，利于事务合并
+    if (gtid == 0)
+        s_PosTile[0] = g_PosIn[tid.x > 0 ? tid.x - 1 : 0];
+    if (gtid == 63)
+        s_PosTile[65] = g_PosIn[min(tid.x + 1, last)];
+    GroupMemoryBarrierWithGroupSync();
+
+    if (tid.x >= g_Count) return;
+    float3 avgNeighbor = 0.5f * (s_PosTile[gtid].xyz + s_PosTile[gtid + 2].xyz);
+    float3 vel = g_VelIn[tid.x].xyz;
+    float3 nextPos = lerp(s_PosTile[gtid + 1].xyz, avgNeighbor, 0.1f) + vel * g_Dt;
+    g_PosOut[tid.x] = float4(nextPos, s_PosTile[gtid + 1].w);
+}
+```
 
 ## 直接与分块渲染
 
 立即模式 GPU 和分块 GPU 的前端、遮挡处理、附件驻留不同。Tile GPU 常在片上处理颜色、深度与 MSAA，减少附件主存访问。过多 MRT、大格式或样本数会增加片上压力，切换通道或采样完整图像可能产生存储与加载。
 
-API render pass 有助于表达附件使用范围，但是否保留片上、如何合并由实现决定。不要把某一厂商的隐面消除能力写成所有移动 GPU 的规则。
+API render pass 有助于表达附件使用范围，但是否保留片上、如何合并由实现决定。某一厂商的隐面消除能力属于特定微架构特性，跨平台分析时需按具体移动 GPU 手册核对。
+
+```mermaid
+flowchart TD
+    Res["硬件资源上限\n(寄存器 / 共享内存 / 线程组规模)"] -->|"限定驻留上限"| Pool["计算单元驻留 Wave 池\n(Wave A / Wave B / Wave C)"]
+    Pool -->|"Wave A 发射访存并等待"| Mem["访存事务与缓存层\n(连续地址合并 vs 跨步分散)"]
+    Pool -->|"调度器切换至就绪 Wave B/C"| ALU["ALU 算术单元执行\n(覆盖访存延迟窗口)"]
+    Mem -->|"数据返回唤醒挂起 Wave"| Pool
+    Mem -->|"附件读写通路"| Arch{"GPU 渲染架构"}
+    Arch -->|"立即模式 (IMR)"| DRAM["直接读写外部显存附件"]
+    Arch -->|"分块渲染 (TBR)"| Tile["片上 Tile Memory 驻留\n(颜色 / 深度 / MSAA)"]
+    Tile -->|"通道结束或中途切换时"| DRAM
+```
 
 ## 逻辑流量估算
 
@@ -41,7 +119,7 @@ print(traffic_per_frame / 1_000_000)
 print(traffic_per_second / 1_000_000_000)
 ```
 
-理论完整读写约33.18MB/帧、1.99GB/s，这不是外部总线流量下限。实际流量需计数器确认；片上复用和压缩可能降低外部流量，多次采样或存储转换可能增加它。该算式用于建立量级与实验假设。
+理论完整读写约 33.18 MB/帧、1.99 GB/s，该数值表示附件逻辑读写量，实际外部总线流量需以硬件计数器确认；片上复用和压缩可能降低外部流量，多次采样或存储转换可能增加它。该算式用于建立量级与实验假设。
 
 ## 控制变量实验
 

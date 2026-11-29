@@ -6,13 +6,13 @@
 
 典型过程：
 
-```text
-Shader 源码
-  → 预处理和宏展开
-  → 引擎生成 Pass / 平台代码
-  → 前端编译到中间表示
-  → 平台后端或驱动生成 GPU 指令
-  → 创建 Pipeline State
+```mermaid
+flowchart LR
+    Src["Shader 源码"] --> Pre["预处理与宏展开"]
+    Pre --> Gen["引擎生成 Pass / 平台代码"]
+    Gen --> IR["前端编译至中间表示"]
+    IR --> ISA["平台后端或驱动\n生成 GPU 指令"]
+    ISA --> PSO["创建 Pipeline State"]
 ```
 
 Unity/Unreal 可能在构建时完成大部分编译，但驱动仍可能在运行时创建或缓存平台程序和 Pipeline State。不同平台的缓存边界不同。
@@ -21,7 +21,7 @@ Unity/Unreal 可能在构建时完成大部分编译，但驱动仍可能在运�
 
 假设有 $n$ 个互相独立的二元 Feature，理论组合数是 $2^n$。如果每组 Keyword 有不同选项，组合数是各组数量的乘积。
 
-并不是源码中写了十个 `if` 就一定有 $2^{10}$ 个变体。只有参与编译期 Keyword/Permutation 的条件才会展开组合。
+变体组合仅由参与编译期 Keyword/Permutation 的条件展开；源码中普通的运行时 `if` 分支保留在同一程序内部，十个运行时 `if` 只对应单个编译变体。
 
 变体数量还会乘上：
 
@@ -33,7 +33,7 @@ Unity/Unreal 可能在构建时完成大部分编译，但驱动仍可能在运�
 
 ## Unity 中的 `multi_compile`
 
-`multi_compile` 用于运行时可能出现的 Keyword 组合。构建时通常先生成声明的全部组合，再由构建剥离规则删除确认不需要的部分。
+`multi_compile` 用于运行时可能出现的 Keyword 组合。构建时通常先生成声明的全部组合，再由构建剥离规则删除确认未使用的组合。
 
 适合：
 
@@ -51,6 +51,30 @@ Unity/Unreal 可能在构建时完成大部分编译，但驱动仍可能在运�
 
 不同 Unity 版本还区分 Local/Global Keyword、`shader_feature_local` 等形式。使用前应按项目版本核对官方文档。
 
+以下是 Unity ShaderLab/HLSL 中区分全局多编译、材质局部特性与运行时位标志开关的机制片段：全局光照状态声明为 `multi_compile`，材质静态特性声明为 `shader_feature_local` 限定于局部关键字空间，轻量动态开关交由 `cbuffer` 位掩码处理以控制变体乘积。
+
+```hlsl
+// 全局引擎状态：运行时按场景灯光切换，构建阶段保留对应组合
+#pragma multi_compile _ _MAIN_LIGHT_SHADOWS _MAIN_LIGHT_SHADOWS_CASCADE
+// 材质静态特性：按材质实际引用剥离，并限制在 Shader 本地关键字空间
+#pragma shader_feature_local _NORMALMAP
+#pragma shader_feature_local_fragment _ALPHATEST_ON
+
+cbuffer UnityPerMaterial
+{
+    float4 _BaseColor;
+    float  _Cutoff;
+    uint   _MaterialFlags; // 位 0: 细节法线，位 1: 自发光（规避变体数翻倍）
+};
+
+float3 ApplyOptionalSurfaceFlags(float3 color, float3 emission)
+{
+    if ((_MaterialFlags & 2u) != 0u)
+        color += emission;
+    return color;
+}
+```
+
 ## 动态分支与编译变体
 
 | 选择 | 优点 | 代价 |
@@ -61,11 +85,11 @@ Unity/Unreal 可能在构建时完成大部分编译，但驱动仍可能在运�
 
 决定时要看条件是否在 Draw 内一致、两边代码多重、切换频率和平台瓶颈。没有一种方案永远更快。
 
-Ubershader通常指承载大量材质功能的统一Shader设计，具体实现既可生成静态变体，也可用Uniform控制动态路径。统一源码不等于只有一个编译程序，更不能据此断言包体最小。应分别统计程序数量、单程序大小、寄存器和运行成本。
+Ubershader通常指承载大量材质功能的统一Shader设计，具体实现既可生成静态变体，也可用Uniform控制动态路径。统一源码经宏展开后仍可能生成大量独立编译程序，包体与运行开销须分别统计程序数量、单程序大小、寄存器占用与执行成本。
 
 ## Unreal 的变体构成
 
-Unreal 不用 Keyword 字符串描述变体，而是把它拆成几个正交维度的乘积。理解这个乘法结构才能判断从哪里削减。
+Unreal 将材质变体建模为若干正交编译维度的乘积，区别于以扁平 Keyword 字符串集合组织变体的方式。理解这个乘法结构才能判断从哪里削减。
 
 ```text
 材质相关候选组合上界 =
@@ -137,7 +161,7 @@ Unreal 不用 Keyword 字符串描述变体，而是把它拆成几个正交维�
 6. 在真机构建中覆盖关键场景。
 7. 对缺失变体、粉色材质和首次出现卡顿做自动检查。
 
-剥离规则不能只写“删除没见过的组合”。它还要能解释为什么一个组合在目标版本中不可能出现。
+每条剥离规则须写明静态不可达依据，解释该组合为何在目标版本中无法触达，以可证明的约束替代“未采集到即删除”的经验做法。
 
 ## ShaderVariantCollection 和 Warmup
 
@@ -147,12 +171,46 @@ Warmup 的作用是提前触发部分 Shader/平台对象准备，减少第一�
 
 - 收集内容不完整仍会漏变体；
 - 预热太多会增加启动时间和内存；
-- 驱动 Pipeline Cache 和引擎 Shader 缓存不是同一个层次；
+- 驱动层 Pipeline Cache 与引擎层 Shader 缓存分属两个独立层次；
 - 不同 API、驱动和 Unity 版本的实际编译时机不同。
 
 因此需要在目标设备上测量启动、场景进入和首次特效出现的帧时间。
 
-第三条值得展开：引擎层面的 Shader 预热与驱动层面的 Pipeline State 编译是两件事。预热了变体不代表 PSO 已就绪，反之亦然。首次出现卡顿到底来自哪一层，需要分别验证。
+引擎层面的 Shader 变体预热与驱动层面的 Pipeline State 编译覆盖不同阶段：完成变体预热只说明引擎字节码已就绪，对应渲染状态下的驱动 PSO 仍需单独准备；首次出现卡顿来自哪一层，需分开统计耗时并逐层验证。
+
+以下 C# 机制片段展示分帧预热 `ShaderVariantCollection` 与分阶段耗时采集逻辑：每帧按预算上限 `variantsPerFrame` 推进预热并单独累计引擎侧变体准备耗时（毫秒），以便与场景首次绘制时的驱动 PSO 创建耗时拆开定位。
+
+```csharp
+using System.Diagnostics;
+using UnityEngine;
+
+struct WarmupTelemetry
+{
+    public int    warmedCount;
+    public int    frameSteps;
+    public double shaderWarmupMs;
+    public bool   completed;
+}
+
+void StepVariantWarmup(
+    ShaderVariantCollection collection,
+    int variantsPerFrame,
+    ref WarmupTelemetry telemetry)
+{
+    if (collection == null || telemetry.completed)
+        return;
+
+    long startTick = Stopwatch.GetTimestamp();
+    // 按单帧变体上限分批预热，控制加载阶段的单帧尖峰
+    bool done = collection.WarmUpProgressively(Mathf.Max(1, variantsPerFrame));
+    double elapsedMs = (Stopwatch.GetTimestamp() - startTick) * 1000.0 / Stopwatch.Frequency;
+
+    telemetry.shaderWarmupMs += elapsedMs;
+    telemetry.warmedCount = collection.warmedUpVariantCount;
+    telemetry.frameSteps++;
+    telemetry.completed = done;
+}
+```
 
 ### 剥离规则的实现位置
 
@@ -178,11 +236,11 @@ class VariantStripper : IPreprocessShaders
 }
 ```
 
-`targetFeatureDisabled`由构建配置提供，含义是本次目标内容的全部运行路径均禁用此功能，不能只用“移动平台”作为删除理由。关键字构造须匹配Shader本地或全局声明；本例采用Shader本地关键字。
+`targetFeatureDisabled`由构建配置提供，含义是本次目标内容的全部运行路径均禁用此功能，剥离依据应落实到明确的功能开关配置。关键字构造须匹配Shader本地或全局声明；本例采用Shader本地关键字。
 
 回调按 Shader 与 Pass 分批调用，`data` 是可变列表，移除即代表该变体不进入构建。倒序删除可以避免索引移动导致漏检；正序实现则必须相应调整索引。
 
-剥离必须给出理由而非“没见过就删”。安全的判据是平台能力、质量档位、功能开关的互斥关系这类可静态证明的约束。删错的表现是运行时找不到变体，可能回退到相似变体而显示错误，也可能出现错误Shader或不绘制，而且往往只在特定机型的特定场景复现。
+安全的剥离判据必须建立在平台能力、质量档位、功能开关互斥关系等可静态证明的约束之上，避免按“未见过即删除”的经验直接裁剪。删错的表现是运行时找不到变体，可能回退到相似变体而显示错误，也可能出现错误Shader或不绘制，而且往往只在特定机型的特定场景复现。
 
 验证方法是记录剥离前后的数量与每条规则的命中数，并在真机构建中跑一遍关键场景，检查是否出现粉色材质与首次加载卡顿。
 
@@ -192,11 +250,47 @@ class VariantStripper : IPreprocessShaders
 
 实际键还要包含Shader、Pass、阶段、平台、质量档位和规范化关键字集合。将缺失集合 $R-S$ 作为构建失败项，将多余集合 $S-R$ 作为可继续分析的体积项。后者可能包含未被采集覆盖的合法路径，应先核查来源。
 
+以下 Python 参考实现展示构建后变体集合覆盖校验逻辑：每条键由着色器名、Pass、平台、质量档位与排序后的关键字元组组成，函数将缺失集合 $R - S$ 标为阻断失败项，并将多余集合 $S - R$ 归类为待核查的体积候选。
+
+```python
+from dataclasses import dataclass
+
+@dataclass(frozen=True)
+class VariantKey:
+    shader: str
+    pass_name: str
+    platform: str
+    quality: str
+    keywords: tuple[str, ...]
+
+def normalize_key(shader: str, pass_name: str, platform: str,
+                  quality: str, keywords: set[str]) -> VariantKey:
+    # 规范化关键字顺序，消除集合顺序差异造成的假阴性
+    return VariantKey(shader, pass_name, platform, quality, tuple(sorted(keywords)))
+
+def verify_variant_coverage(
+    required: dict[VariantKey, str],
+    shipped: set[VariantKey],
+) -> tuple[list[tuple[VariantKey, str]], set[VariantKey]]:
+    missing = [(key, owner) for key, owner in required.items() if key not in shipped]
+    extra = shipped - set(required.keys())
+    return missing, extra
+
+def assert_build_variants(required: dict[VariantKey, str], shipped: set[VariantKey]) -> dict:
+    missing, extra = verify_variant_coverage(required, shipped)
+    return {
+        "passed": len(missing) == 0,
+        "missing_count": len(missing),
+        "missing_owners": [owner for _, owner in missing],
+        "extra_candidates": len(extra),
+    }
+```
+
 ### 一个运行时开关的完整去向
 
 设角色材质默认关闭`_EXPENSIVE_FEATURE`，进入剧情时脚本才开启。只收集场景当前材质会得到关闭态；若构建据此剥掉开启态，编辑器测试正常也不能证明包内有对应程序。功能清单应登记两态都可到达，候选键同时包含Shader、Pass、平台、质量与关键字集合。
 
-构建剥离把允许集合与保留集合求差，开启态缺失时立即报出该键和剧情路径。集合完整以后，首次剧情卡顿还需查驱动PSO是否已经准备：保留字节码只证明程序进入包，并不证明目标设备的管线对象已经创建。由此把功能可达、程序保留、平台对象创建分成可定位的三个状态。
+构建剥离把允许集合与保留集合求差，开启态缺失时立即报出该键和剧情路径。集合完整以后，首次剧情卡顿还需查驱动PSO是否已经准备：保留字节码仅确保程序已进入构建产物，目标设备的驱动管线对象仍需在预热或首次绘制前完成创建。由此把功能可达、程序保留、平台对象创建分成可定位的三个状态。
 
 ## 变体预算和报表
 
@@ -218,9 +312,9 @@ class VariantStripper : IPreprocessShaders
 ## 验证方法
 
 - 构建后用变体报表确认总数在预算内，按Shader和Keyword定位超出预算的组合。
-- 对启用剥离规则的构建在真机跑核心场景，确认没有粉色材质或运行时编译卡顿；同时检查实际选中的关键字和变体，Unity可能选择相似变体，不能只以无粉色为通过。
+- 对启用剥离规则的构建在真机跑核心场景，确认没有粉色材质或运行时编译卡顿；同时核对实际选中的关键字和变体，由于 Unity 缺失精确变体时可能静默回退到相似变体，验收需以实际命中变体清单为准。
 - 用 ShaderVariantCollection 预热后在首场景计时，分别观察变体准备与PSO创建的耗时；变体集合本身要用真实玩法路径采集，只扫当前场景会漏。
-- 修改剥离逻辑后跑全量构建并对日志做 diff，确认被剥掉的都是目标变体而非误伤。
+- 修改剥离逻辑后跑全量构建并对日志做 diff，确认被剥离集合完全落在预期目标范围内，无合法变体被误删。
 - 切换 Keyword 的材质在编辑器与真机各跑一次，确认两端状态一致；常见错误是编辑器用全局开关而构建端走材质本地关键字。
 
 ## 相关主题

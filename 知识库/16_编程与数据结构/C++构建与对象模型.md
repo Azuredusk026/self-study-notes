@@ -10,24 +10,24 @@
 
 插件的asset.cpp和宿主的editor.cpp分别编译，二者通过公共头约定CreateAsset。每个文件先经过下面的构建链：
 
-```text
-Source
- -> Preprocess
- -> Compile
- -> Object File
-    ├─ Link -> Executable / Dynamic Library
-    └─ Archive -> Static Library -> 后续消费方的Link
+```mermaid
+flowchart LR
+    Src["Source"] --> Pre["Preprocess"]
+    Pre --> Comp["Compile"]
+    Comp --> Obj["Object File"]
+    Obj --> LinkStep["Link"] --> Out["Executable / Dynamic Library"]
+    Obj --> Arch["Archive"] --> SLib["Static Library"] --> Consumer["后续消费方的 Link"]
 ```
 
 预处理器展开 `#include`、宏和条件编译。编译器对每个翻译单元生成目标文件。链接器解析跨文件符号、库依赖和最终地址。静态库由归档工具汇集目标文件，符号解析留到消费它的最终链接。
 
 若editor.cpp看不到参数类型，编译阶段就失败。声明可见而链接器找不到CreateAsset定义，会产生Unresolved External；两个目标文件都提供同一强符号则可能产生Multiple Definition。生成程序后找不到插件或导出入口，属于运行加载问题。入口存在但双方解释参数不同，则已经进入ABI不匹配，错误可能直到调用时才暴露。
 
-排错先判断阶段，不要看到“编译失败”就反复改代码。
+排错应先按构建阶段定位故障环节，区分编译、链接、动态加载与 ABI 问题后再着手修改。
 
 ### 头文件与翻译单元
 
-资产接口头同时被宿主和插件包含，通常保存声明、必要类型以及需要在调用侧实例化的内联与模板。实现放在`.cpp`，修改解码算法便不必让所有调用方重新编译；公共头改变则使包含它的翻译单元重新构建。
+资产接口头同时被宿主和插件包含，通常保存声明、必要类型以及需要在调用侧实例化的内联与模板。实现放在`.cpp`，修改解码算法时仅需重编该翻译单元；公共头改变则使包含它的翻译单元重新构建。
 
 减少不必要的头文件包含：
 
@@ -36,9 +36,38 @@ Source
 - 稳定公共接口与高频变化实现分开；
 - 隐式实例化通常需要模板定义可见；对支持的具体类型显式实例化后，可以把相应定义放在 `.cpp`，并用 `extern template` 抑制调用侧的重复实例化。
 
-包含保护/`#pragma once` 防止同一翻译单元重复包含，但不解决跨翻译单元的单一定义规则。
+包含保护/`#pragma once` 作用域限于单个翻译单元内的重复包含；跨翻译单元的单一定义规则（ODR）仍需依靠声明与定义分离来满足。
 
 例如a.cpp与b.cpp都包含定义了普通全局变量的公共头，各自编译都能成功，链接时却可能产生重复定义。包含保护只在单个翻译单元内起作用，不能合并这两份定义。让头只声明`extern int counter`，并在一个.cpp提供定义，才使两个调用方引用同一实体；C++17的内联变量则遵循另一套允许多处定义的契约。
+
+以下公共头隔离与显式实例化机制片段（参考实现）以资产解码器对外声明为输入，通过前置声明、PImpl 句柄与 `extern template` 抑制调用侧重复实例化，将实现依赖收口到单一翻译单元：
+
+```cpp
+// asset_decoder.h —— 稳定公共头，仅暴露前置声明与不透明实现指针
+#pragma once
+#include <cstddef>
+#include <cstdint>
+#include <memory>
+
+extern int g_decoder_instance_count; // 仅声明，唯一定义位于 asset_decoder.cpp
+
+template <typename PixelT>
+class PixelConverter {
+public:
+    void convert(const PixelT* src, uint8_t* dst, std::size_t count);
+};
+extern template class PixelConverter<uint16_t>; // 抑制调用侧重复隐式实例化
+
+class AssetDecoder {
+public:
+    AssetDecoder();
+    ~AssetDecoder(); // 在 .cpp 中定义，确保 Impl 为完整类型
+    int32_t decode(const uint8_t* bytes, std::size_t byte_len);
+private:
+    struct Impl;     // 隐藏内部 STL 容器与第三方解码器头依赖
+    std::unique_ptr<Impl> impl_;
+};
+```
 
 ### 静态与动态库
 
@@ -50,9 +79,16 @@ Source
 
 ### ABI 与 C接口
 
-若直接让CreateAsset返回std::string或C++对象，宿主就同时依赖插件的类布局、标准库实现和异常约定。这里用C ABI导出入口：整数规定宽度，字节缓冲配长度，对象以不透明句柄返回。接口头提供版本和结构大小，失败返回错误码；消息写入调用方缓冲，或由插件提供对应释放函数。这样宿主消费的是明确的接口字段，而不是猜测插件私有对象的布局。
+若直接让CreateAsset返回std::string或C++对象，宿主就同时依赖插件的类布局、标准库实现和异常约定。这里用C ABI导出入口：整数规定宽度，字节缓冲配长度，对象以不透明句柄返回。接口头提供版本和结构大小，失败返回错误码；消息写入调用方缓冲，或由插件提供对应释放函数。宿主由此直接消费明确的接口字段，与插件内部对象布局解耦。
 
-不要跨边界直接传 `std::string`、`std::vector` 或编译器私有对象，除非所有模块严格锁定同一工具链。
+除非所有模块严格锁定同一工具链，跨边界接口统一采用 C ABI 结构体与不透明句柄传递数据，避免暴露 `std::string`、`std::vector` 或编译器私有对象。
+
+| 构建与边界环节 | 决议时机与产物 | 典型故障现象 | 工程隔离与排查手段 |
+|---|---|---|---|
+| 头文件与翻译单元 | 编译期生成 `.obj` / `.o` | 类型未定义、包含链放大导致全量重编 | 前置声明、PImpl、`extern template` 显式实例化 |
+| 静态库归档与链接 | 最终链接期合并符号 | Unresolved External、Multiple Definition | 严格分离声明与定义，单处提供强符号定义 |
+| 动态库加载与解析 | 运行期按搜索路径加载 | 缺依赖 DLL、找不到导出符号、跨堆释放崩溃 | 受控搜索路径、成对 `Create/Destroy` 归属分配方 |
+| C ABI 字节契约 | 运行期跨模块调用 | 参数解释错位、静默内存破坏或调用时崩溃 | 固定宽度整数、`struct_size` 与版本号校验、`sizeof`/`offsetof` 断言 |
 
 ## 类型布局与资源语义
 
@@ -60,35 +96,108 @@ Source
 
 ### C++ 类型与布局
 
-插件内部仍可用STL容器、迭代器和算法保存资产。模板在编译期生成具体类型代码，内部选择不必暴露为公共接口。继承与虚函数支持运行时多态，但会引入对象布局、间接调用和 ABI 约束；数据导向热路径更常用显式数据与批处理。
+插件内部仍可用STL容器、迭代器和算法保存资产。模板在编译期生成具体类型代码，实现细节限定在插件内部，对外保持稳定的公共接口。继承与虚函数支持运行时多态，但会引入对象布局、间接调用和 ABI 约束；数据导向热路径更常用显式数据与批处理。
 
-结构体的填充字节由成员对齐要求决定，成员顺序会改变 `sizeof`。联合体让多个成员共享同一段存储，必须记录当前有效成员；现代 C++ 更适合用 `std::variant` 表达带标签联合。任何跨文件、网络、GPU 或插件边界的数据结构都应固定宽度、布局和版本，不能直接依赖编译器默认内存表示。
+结构体的填充字节由成员对齐要求决定，成员顺序会改变 `sizeof`。联合体让多个成员共享同一段存储，必须记录当前有效成员；现代 C++ 更适合用 `std::variant` 表达带标签联合。任何跨文件、网络、GPU 或插件边界的数据结构都必须显式固定宽度、对齐布局和版本号，以显式契约定义内存表示。
 
 ### C++ 对象模型与虚函数
 
 资产插件内部可以用基类管理不同解码器。普通非虚成员函数不存放在每个对象内。对象主要保存非静态数据成员和编译器需要的隐藏信息。含虚函数的对象通常带一个虚表指针，指向该动态类型的虚函数表。通过基类指针或引用调用虚函数时，程序根据动态类型查表完成运行时分派。
 
-标准规定的是多态行为，不规定虚表的具体内存布局。常见实现可以帮助理解成本，但不能作为跨编译器 ABI 契约。
+C++ 标准规定了多态行为，虚表的具体内存布局属于各编译器自身实现。常见实现模型有助于估算调用成本，跨编译器模块边界仍需以显式 ABI 契约通信。
 
-解码器的派生实现用`override`让编译器核对重写签名，稳定终点可用`final`限制扩展；接口中的纯虚函数`=0`要求具体解码器提供实现。宿主若通过普通基类指针delete解码器，基类必须提供虚析构，派生资源才能按正确类型释放。
+解码器的派生实现与虚调用边界需遵守四条核心约束：
 
-构造和析构期间，虚调用只到当前构造层级。基类构造函数因此不能调用虚函数来初始化尚未构造的派生缓冲。解码器也以指针或引用传递；把派生对象按值赋给基类会切掉派生部分，后续再调用已经无法恢复原解码器状态。
+- **签名与析构**：派生类用 `override` 让编译器核对重写签名，稳定终点用 `final` 限制扩展，纯虚函数 `=0` 要求具体解码器提供实现；宿主若通过普通基类指针 `delete` 解码器，基类必须提供虚析构，派生资源才能按正确类型释放。
+- **构造与析构层级**：构造和析构期间，虚调用只到当前构造层级；基类构造函数不能调用虚函数来初始化尚未构造的派生缓冲。
+- **对象切片防范**：解码器以指针或引用传递；把派生对象按值赋给基类会切掉派生部分，后续再调用已经无法恢复原解码器状态。
+- **开销与选型**：虚调用的主要代价是一次间接调用，并可能限制内联，真正风险通常是对象分散、指针追逐和所有权不清；稳定扩展点适合接口多态，海量同构对象的热循环更适合连续数据与显式类型分组。
 
-虚调用的主要代价是一次间接调用，并可能限制内联。真正风险通常是对象分散、指针追逐和所有权不清。稳定扩展点适合接口多态，海量同构对象的热循环更适合连续数据与显式类型分组。
+以下解码器虚接口与防切片机制片段（参考实现）以只读字节缓冲和长度（单位为字节）为输入，通过虚析构、`override`/`final` 约束与独立 `init()` 两段初始化规避构造期虚分派与对象切片问题：
+
+```cpp
+#include <cstddef>
+#include <cstdint>
+#include <memory>
+#include <vector>
+
+class IAssetDecoder {
+public:
+    virtual ~IAssetDecoder() = default; // 基类指针 delete 时按动态类型析构派生资源
+    virtual bool init(std::size_t reserve_bytes) = 0;
+    virtual int32_t decode_block(const uint8_t* data, std::size_t len) = 0;
+protected:
+    IAssetDecoder() = default;
+    IAssetDecoder(const IAssetDecoder&) = delete;            // 阻止按值复制引发对象切片
+    IAssetDecoder& operator=(const IAssetDecoder&) = delete;
+};
+
+class PngDecoder final : public IAssetDecoder {
+public:
+    bool init(std::size_t reserve_bytes) override {
+        scratch_.resize(reserve_bytes);
+        return !scratch_.empty();
+    }
+    int32_t decode_block(const uint8_t* data, std::size_t len) override {
+        return (data && len > 0) ? 0 : -1;
+    }
+private:
+    std::vector<uint8_t> scratch_;
+};
+```
 
 ### 复制、移动与异常安全
 
-解码器获得文件和输出缓冲后，失败路径也必须释放它们。资源类型应优先遵守 Rule of Zero：让标准容器和智能指针管理资源，类型本身不手写析构、复制和移动。直接持有资源的 C++ 类型，需要一起设计析构、复制构造、复制赋值、移动构造和移动赋值。这是五法则（Rule of Five）。优先用标准资源包装类型承担所有权，减少手写这些操作的需要。
+解码器获得文件和输出缓冲后，失败路径也必须释放它们。资源类型应优先遵守 Rule of Zero：交由标准容器和智能指针管理资源，类型自身免于手写析构、复制和移动。直接持有资源的 C++ 类型，需要一起设计析构、复制构造、复制赋值、移动构造和移动赋值。这是五法则（Rule of Five）。优先用标准资源包装类型承担所有权，减少手写这些操作的需要。
 
-移动操作按类型契约转移或重建资源。标准库类型的移后对象通常处于有效但未指定的状态，具体可执行哪些操作仍取决于操作前提；自定义资源类型也要明确移后状态与允许的操作。`std::move` 只是把表达式转换为右值引用，不会自动搬运；是否移动取决于目标类型是否实现移动操作。
+移动操作按类型契约转移或重建资源。标准库类型的移后对象通常处于有效但未指定的状态，具体可执行哪些操作仍取决于操作前提；自定义资源类型也要明确移后状态与允许的操作。`std::move` 仅将表达式转换为右值引用；实际是否执行资源搬运，取决于目标类型是否实现了移动构造或移动赋值操作。
 
 容器和工具代码常讨论三种异常保证：基本保证要求失败后没有资源泄漏且对象不变量成立，值可以变化；强保证要求因异常失败时状态不变；不抛异常保证要求异常不会离开函数。RAII、先构造临时结果再交换，以及不抛异常的移动能帮助实现更强保证。
 
 例如赋值要同时更新缓冲与长度，先释放旧缓冲再分配新缓冲，分配失败就无法保持旧值。先用RAII临时对象分配并复制全部数据，成功后以不抛异常的交换提交，失败则临时对象释放自身，原对象保持不变。强保证依赖提交动作不失败；若交换还要分配，这条推理便不成立。
 
+以下最小参考实现展示了 C++17 跨边界结构体布局静态校验（单位为字节，显式消除隐式填充）与基于 RAII Copy-and-Swap 的强异常安全缓冲赋值机制：
+
+```cpp
+#include <cstddef>
+#include <cstdint>
+#include <cstring>
+#include <memory>
+#include <utility>
+
+struct alignas(4) AssetHeaderABI {
+    uint8_t  format_tag;
+    uint8_t  pad[3];          // 显式补齐 3 字节，固定后续字段偏移
+    uint32_t payload_bytes;
+};
+static_assert(sizeof(AssetHeaderABI) == 8, "ABI header size mismatch");
+static_assert(offsetof(AssetHeaderABI, payload_bytes) == 4, "offset mismatch");
+
+class ByteBuffer {
+public:
+    ByteBuffer(const uint8_t* src, std::size_t n)
+        : data_(n ? std::make_unique<uint8_t[]>(n) : nullptr), size_(n) {
+        if (n) std::memcpy(data_.get(), src, n);
+    }
+    ByteBuffer& operator=(const ByteBuffer& rhs) {
+        if (this == &rhs) return *this;
+        ByteBuffer tmp(rhs.data_.get(), rhs.size_); // 分配失败时原对象状态保持不变
+        swap(tmp);
+        return *this;
+    }
+    void swap(ByteBuffer& other) noexcept {
+        std::swap(data_, other.data_);
+        std::swap(size_, other.size_);
+    }
+private:
+    std::unique_ptr<uint8_t[]> data_;
+    std::size_t size_ = 0;
+};
+```
+
 ### 布局与边界字节
 
-固定宽度不自动固定布局。例如uint8_t后接uint32_t，在第二字段按4字节对齐的常见ABI下，中间会插入3字节填充。调用双方对结构尺寸、字段偏移、对齐和调用约定使用同一契约，并在各自构建中检查sizeof与offsetof。extern "C"约束语言链接，不会取消填充、统一大小端或把无效指针变成安全输入。文件和网络因此逐字段编码；同进程插件才在已锁定的ABI下共享结构内存。
+固定字段宽度仅约束单字段所占字节，结构体整体布局还受成员对齐与填充字节影响。例如uint8_t后接uint32_t，在第二字段按4字节对齐的常见ABI下，中间会插入3字节填充。调用双方对结构尺寸、字段偏移、对齐和调用约定使用同一契约，并在各自构建中检查sizeof与offsetof。`extern "C"` 仅约束符号的语言链接规则，结构填充、字节序与指针有效性仍须由接口协议显式约定。文件和网络因此逐字段编码；同进程插件才在已锁定的ABI下共享结构内存。
 
 ## Win32 与 COM 边界
 
@@ -96,7 +205,44 @@ Source
 
 COM用接口与二进制契约连接组件。对象通过`QueryInterface`查询接口，用`AddRef/Release`管理引用计数，接口以GUID标识。资产解码器持有的COM接口也属于关闭资源；智能指针只管理引用释放，还需遵守接口的Apartment、线程模型与封送要求。STA中的直接调用限定于所属线程；同一MTA允许多个线程按对象的同步契约直接调用。
 
-COM引用也按交接点计数。成功的`QueryInterface`给调用者一份需要Release的接口引用；借用指针只在原所有者保证寿命期间使用，要留到异步任务就取得独立引用。Release降到零后对象可立即销毁，不能继续通过该指针查询状态。线程先初始化所需Apartment，释放自己持有的接口后再结束对应COM初始化；跨Apartment按接口契约封送，复制一个裸指针不会把线程访问权限一并转移。
+COM引用也按交接点计数。成功的`QueryInterface`给调用者一份需要Release的接口引用；借用指针只在原所有者保证寿命期间使用，要留到异步任务就取得独立引用。Release降到零后对象可立即销毁，不能继续通过该指针查询状态。线程先初始化所需Apartment，释放自己持有的接口后再结束对应COM初始化；跨Apartment传递接口须按契约封送，由代理维护目标线程访问权限，直接复制裸指针仅复制地址值。
+
+以下 COM 引用计数封装与 STA 线程亲和校验机制片段（参考实现）以接口指针与所属线程标识 `sta_tid_` 为输入，在同线程内配对调用 `AddRef`/`Release`，并支持显式转移独立引用：
+
+```cpp
+#include <cassert>
+#include <thread>
+#include <utility>
+
+struct IUnknownLite {
+    virtual unsigned long AddRef() = 0;
+    virtual unsigned long Release() = 0;
+};
+
+template <typename T>
+class StaComPtr {
+    T* ptr_ = nullptr;
+    std::thread::id sta_tid_;
+public:
+    explicit StaComPtr(T* ptr = nullptr)
+        : ptr_(ptr), sta_tid_(std::this_thread::get_id()) {}
+    StaComPtr(const StaComPtr& rhs) : ptr_(rhs.ptr_), sta_tid_(rhs.sta_tid_) {
+        assert(std::this_thread::get_id() == sta_tid_);
+        if (ptr_) ptr_->AddRef();
+    }
+    StaComPtr(StaComPtr&& rhs) noexcept
+        : ptr_(std::exchange(rhs.ptr_, nullptr)), sta_tid_(rhs.sta_tid_) {}
+    StaComPtr& operator=(const StaComPtr&) = delete;
+    ~StaComPtr() { reset(); }
+    void reset(T* next = nullptr) {
+        if (ptr_) {
+            assert(std::this_thread::get_id() == sta_tid_); // STA 释放须在所属线程执行
+            ptr_->Release();
+        }
+        ptr_ = next;
+    }
+};
+```
 
 ## 实现与证据
 

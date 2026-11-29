@@ -30,11 +30,86 @@ $$h_x=\frac{h_{i+1,j}-h_{i-1,j}}{2dx},\quad h_z=\frac{h_{i,j+1}-h_{i,j-1}}{2dz},
 
 相邻Tile共享边高度必须一致，边界法线还需要邻Tile的一圈高度；只对各块自身Clamp会得到不同的边缘导数。缺邻居时采用明确的单边差分或粗层回退，待邻块到达后更新接缝法线。
 
+下面是一段 HLSL 最小参考实现，输入网格参数坐标 `gridUV`（`[0,1]`）、高度图尺寸 `texSize`（纹素数）、世界采样间距 `spacingWS`（米）与高度跨度 `heightRange`（米），先对齐到纹素中心再以中心差分求世界空间法线：
+
+```hlsl
+float3 EvaluateHeightfieldNormalWS(
+    Texture2D<float> heightTex,
+    SamplerState linearClampSampler,
+    float2 gridUV,
+    float2 texSize,
+    float2 spacingWS,
+    float heightRange,
+    out float heightMeters)
+{
+    float2 texelStep = 1.0 / texSize;
+    // 将 [0,1] 网格端点映射到纹素中心 [(0.5)/N, (N-0.5)/N]
+    float2 sampleUV = (gridUV * (texSize - 1.0) + 0.5) * texelStep;
+
+    float hC = heightTex.SampleLevel(linearClampSampler, sampleUV, 0).r * heightRange;
+    float hL = heightTex.SampleLevel(linearClampSampler, sampleUV - float2(texelStep.x, 0.0), 0).r * heightRange;
+    float hR = heightTex.SampleLevel(linearClampSampler, sampleUV + float2(texelStep.x, 0.0), 0).r * heightRange;
+    float hD = heightTex.SampleLevel(linearClampSampler, sampleUV - float2(0.0, texelStep.y), 0).r * heightRange;
+    float hU = heightTex.SampleLevel(linearClampSampler, sampleUV + float2(0.0, texelStep.y), 0).r * heightRange;
+
+    float hx = (hR - hL) / max(2.0 * spacingWS.x, 1e-6);
+    float hz = (hU - hD) / max(2.0 * spacingWS.y, 1e-6);
+
+    heightMeters = hC;
+    return normalize(float3(-hx, 1.0, -hz));
+}
+```
+
 ### 相邻层级的边界
 
 粗块一条边只有端点A与B，细块还有中点M。即使两块共享A/B，若细块的M来自原始高度而不在粗边线段上，便形成T形裂缝。Stitching可以让细侧连接关系在边界匹配粗侧，或把M约束到粗边插值高度；后者暂时牺牲边缘细节。相邻层级差限制为一级，会使需要处理的边界模式保持有限。
 
 Skirt则沿块边缘向下延伸一圈几何，遮住裂口。它没有让两份表面真正重合，侧视、洞口或阴影中仍可能露出裙边，因此裙长应覆盖已知高度差并纳入Bounds。相邻块高度源不一致属于数据错误，不能只靠无限加深裙边掩盖。
+
+| 接缝处理方案 | 核心机制 | 几何与视觉特性 | 适用场景与边界约束 |
+|---|---|---|---|
+| 索引缝合 (Stitching) | 细侧边界按粗侧连接关系重连拓扑 | 消除 T 形裂缝且保持真实曲面闭合 | 限制相邻块层级差 ≤ 1，控制边界拓扑模板数 |
+| 中点插值约束 | 将细侧中点 M 高度约束到粗边 AB 线段 | 边上高度严格对齐，简化索引切换 | 局部削弱边缘高频起伏，适合平滑过渡区 |
+| 裙边 (Skirt) | 沿块边缘向下延伸一圈遮挡面片 | 实现简单，兼容跨 Tile 流送缺块 | 侧视、洞口或阴影中可能露边，需将裙长纳入 Bounds |
+| 共享边细分因子 | 仅凭共享边两端点计算 Hull 边因子与统一 mip | 连续调节网格密度，支持 Fractional 过渡 | 两侧求值顺序、UV 与高度 mip 必须完全一致 |
+
+下面是一段 C++ 机制片段，输入细块边界顶点网格索引 `(ix, iz)`（范围 `[0, patchQuads]`）、四邻块粗层级位掩码 `coarserMask`（相邻层级差限制为 1）、本地高度采样数组（单位：米）及裙边深度 `skirtDepthMeters`，对处于粗邻块边界上的奇数中点执行线性插值约束并计算包含裙边的保守包围盒高度范围：
+
+```cpp
+struct TerrainChunkSeamDesc
+{
+    int     patchQuads;       // 每边偶数网格段数，如 16 或 32
+    uint8_t coarserMask;      // bit0:-X, bit1:+X, bit2:-Z, bit3:+Z 邻居粗一级
+    float   skirtDepthMeters; // 向下延伸裙边深度(米)
+};
+
+float EvaluateSeamConstrainedHeight(
+    const TerrainChunkSeamDesc& desc, const float* gridH, int ix, int iz)
+{
+    int stride = desc.patchQuads + 1;
+    auto sample = [&](int x, int z) { return gridH[z * stride + x]; };
+    int N = desc.patchQuads;
+
+    // 细块边界奇数顶点位于粗邻块边 AB 中点，约束到两偶数端点线性高度消除 T 缝
+    if (ix == 0 && (desc.coarserMask & 1u) && (iz & 1))
+        return 0.5f * (sample(0, iz - 1) + sample(0, iz + 1));
+    if (ix == N && (desc.coarserMask & 2u) && (iz & 1))
+        return 0.5f * (sample(N, iz - 1) + sample(N, iz + 1));
+    if (iz == 0 && (desc.coarserMask & 4u) && (ix & 1))
+        return 0.5f * (sample(ix - 1, 0) + sample(ix + 1, 0));
+    if (iz == N && (desc.coarserMask & 8u) && (ix & 1))
+        return 0.5f * (sample(ix - 1, N) + sample(ix + 1, N));
+    return sample(ix, iz);
+}
+
+void ExpandChunkBoundsForSkirt(
+    float rawMinY, float rawMaxY, float skirtDepthMeters,
+    float& outBoundsMinY, float& outBoundsMaxY)
+{
+    outBoundsMinY = rawMinY - std::max(skirtDepthMeters, 0.0f);
+    outBoundsMaxY = rawMaxY;
+}
+```
 
 ## GPU 细分地形
 
@@ -48,6 +123,41 @@ GPU Tessellation 可以让每个地形 Patch 根据屏幕贡献生成不同密�
 - 最终边界增加 Skirt 处理地形 Tile 接缝。
 
 细分增加的是当前帧生成和处理的图元，不会自动降低高度纹理带宽，实际采样量还取决于生成点数、mip和缓存复用。因子过高会把瓶颈推到 Tessellator、Vertex/Domain Shader 或光栅化。近处需要真实轮廓时细分有效；远处地形仍应依赖 Chunk LOD、Mipmap 和流送。
+
+下面是一段 HLSL 机制片段，输入四边形 Patch 四个世界空间角点 `cpWS[4]`（米）、相机世界位置 `cameraPosWS`（米）、每三角形目标像素边长 `targetTriPixels` 与投影缩放系数 `projScaleY`（`viewportHeight / (2 * tan(fovY / 2))`），仅凭每条共享边的两个端点对称求取边细分因子，使相邻 Patch 共享边因子严格一致：
+
+```hlsl
+struct TerrainTessFactors
+{
+    float edge[4]   : SV_TessFactor;
+    float inside[2] : SV_InsideTessFactor;
+};
+
+float ComputeSharedEdgeFactor(
+    float3 p0WS, float3 p1WS, float3 cameraPosWS,
+    float projScaleY, float targetTriPixels, float maxTessFactor)
+{
+    float3 midWS = 0.5 * (p0WS + p1WS);
+    float edgeLen = length(p1WS - p0WS);
+    float dist = max(distance(midWS, cameraPosWS), 0.1);
+    float projectedPixels = (edgeLen * projScaleY) / dist;
+    return clamp(projectedPixels / max(targetTriPixels, 1.0), 1.0, maxTessFactor);
+}
+
+TerrainTessFactors EvaluateTerrainPatchFactors(
+    float3 cpWS[4], float3 cameraPosWS,
+    float projScaleY, float targetTriPixels, float maxTessFactor)
+{
+    TerrainTessFactors tf;
+    tf.edge[0] = ComputeSharedEdgeFactor(cpWS[0], cpWS[2], cameraPosWS, projScaleY, targetTriPixels, maxTessFactor);
+    tf.edge[1] = ComputeSharedEdgeFactor(cpWS[0], cpWS[1], cameraPosWS, projScaleY, targetTriPixels, maxTessFactor);
+    tf.edge[2] = ComputeSharedEdgeFactor(cpWS[1], cpWS[3], cameraPosWS, projScaleY, targetTriPixels, maxTessFactor);
+    tf.edge[3] = ComputeSharedEdgeFactor(cpWS[2], cpWS[3], cameraPosWS, projScaleY, targetTriPixels, maxTessFactor);
+    tf.inside[0] = 0.5 * (tf.edge[1] + tf.edge[3]);
+    tf.inside[1] = 0.5 * (tf.edge[0] + tf.edge[2]);
+    return tf;
+}
+```
 
 ## 地形材质分层
 
@@ -63,7 +173,43 @@ $$
 
 每层同时采样 Base Color、Normal、Mask 会很快增加纹理读取。Triplanar 能缓解陡坡 UV 拉伸，但每层会从单方向采样变为三个方向。大地形通常需要按距离减少层数、烘焙远景颜色或使用 Virtual Texture。
 
+下面是一段 HLSL 最小参考实现，输入四通道非负原始 Splat 遮罩 `rawSplat`（通道 `w` 优先级最高、`x` 为底层）与世界空间单位法线 `normalWS`，先按优先级顺序扣除上层覆盖并处理零权重回退，再计算陡坡 Triplanar 三向混合权重：
+
+```hlsl
+void EvaluateTerrainSplatAndTriplanar(
+    float4 rawSplat, float3 normalWS, float triplanarSharpness,
+    out float4 outLayerWeights, out float3 outTriWeights)
+{
+    float4 s = saturate(rawSplat);
+    // 按优先级自顶向下扣减剩余可用覆盖率 (w > z > y > x)
+    float w3 = s.w;
+    float rem = saturate(1.0 - w3);
+    float w2 = min(s.z, rem);
+    rem = saturate(rem - w2);
+    float w1 = min(s.y, rem);
+    rem = saturate(rem - w1);
+    float w0 = min(s.x, rem);
+
+    float4 w = float4(w0, w1, w2, w3);
+    float sumW = dot(w, float4(1.0, 1.0, 1.0, 1.0));
+    outLayerWeights = (sumW > 1e-5) ? (w / sumW) : float4(1.0, 0.0, 0.0, 0.0);
+
+    float3 nAbs = pow(max(abs(normalWS), 1e-4), max(triplanarSharpness, 1.0));
+    outTriWeights = nAbs / max(nAbs.x + nAbs.y + nAbs.z, 1e-5);
+}
+```
+
 ## Houdini HeightField 流程
+
+```mermaid
+flowchart TD
+    Gen["1. 基础地形生成\n噪声与宏观形态"] --> Erode["2. 侵蚀迭代 (Erode)\n输出 Flow / Debris / Sediment"]
+    Erode --> Mask["3. 材质遮罩\n按坡度、高度与侵蚀层提取"]
+    Mask --> Norm["4. 层级优先级与归一化\n扣除上层遮罩后 Σw = 1"]
+    Norm --> Export["5. 分 Tile 导出与 Manifest\n含共享边与一圈邻域高度"]
+    Export --> Runtime["6. 运行时地形装配\nChunk / Quadtree + 碰撞与植被"]
+    Runtime --> Seam["7. 边界与着色求解\n中心差分法线 + 接缝处理 + Splat / VT 混合"]
+```
 
 一条可维护的地形流程可以是：
 

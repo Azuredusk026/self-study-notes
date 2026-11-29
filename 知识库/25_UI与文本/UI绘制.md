@@ -1,6 +1,6 @@
 # UI绘制
 
-滚动一个列表，不必重建所有静态控件。UI绘制从布局失效范围生成矩形、裁剪和绘制命令，再按层级与兼容状态合批。输入命中使用同一布局，避免画面位置和可点击区域分离。
+滚动列表时仅更新受影响区域，保留静态控件的布局与网格缓存。UI绘制从布局失效范围生成矩形、裁剪和绘制命令，再按层级与兼容状态合批。输入命中使用同一布局，避免画面位置和可点击区域分离。
 
 ## 控件树与绘制列表
 
@@ -16,15 +16,57 @@
 
 布局和渲染可以分开更新。文本或尺寸不变时，缓存布局和网格能减少 CPU 工作；父级尺寸、字体回退或本地化内容变化时，需要让相关子树失效并重新排版。
 
+```mermaid
+flowchart LR
+    U1["控件树局部失效\n尺寸 / 字体 / 本地化变更"] --> U2["布局阶段\nAnchor / Padding / 换行计算矩形"]
+    U2 --> U3["单次 DPI 缩放\n布局单位转帧缓冲像素"]
+    U3 --> U4["父子裁剪矩形求交\n生成有效区域 [L, T, R, B)"]
+    U4 -->|"共用有效区域与局部变换"| U5["输入命中测试\n避免被裁控件响应点击"]
+    U4 -->|"按画家顺序生成图元"| U6["相邻合批检查\n状态键一致且缓冲有余量"]
+    U6 --> U7["动态顶点/索引环形缓冲\n按批次提交 GPU 绘制"]
+```
+
 ## 控件提交与裁剪
 
 ### 裁剪、遮罩和九宫格
 
-矩形裁剪适合使用Scissor，限制附件中允许产生覆盖的像素范围；它不减少已经提交的顶点工作。复杂圆角或任意形状可以使用 Stencil、Mask Texture 或 Shader Clip。
+矩形裁剪适合使用Scissor，在光栅化输出阶段限制附件的像素覆盖范围，同时已提交顶点的着色工作仍正常执行。复杂圆角或任意形状可以使用 Stencil、Mask Texture 或 Shader Clip。
 
 嵌套 Mask 需要维护层级和 Stencil 值。Stencil 位数有限，深层嵌套需要回退策略。频繁改变 Scissor、Stencil 和材质也会打断批次。
 
 九宫格把矩形分成四角、四边和中心。设源图宽100、左右边框各20，目标宽160，横向位置为`[0,20,140,160]`，对应源图UV为`[0,0.2,0.8,1]`；纵轴同样分四个位置，再生成九个矩形。角的像素尺寸保持20，中心由60拉伸成120。若目标宽只有30，边框总宽40已经放不下：一种明确策略是按30/40等比收缩左右边框到15，中心宽度归零。直接继续使用20会产生倒置的中心四边形。选择保持角尺寸并允许溢出也是另一种布局策略，必须与裁剪及命中范围一致。
+
+以下最小参考实现演示九宫格单轴切分坐标与 UV 的计算机制片段；尺寸单位为像素，当目标长度小于两侧边框之和时按比例收缩边框，使中心段归零并避免生成倒置四边形：
+
+```cpp
+struct SliceAxis {
+    float pos[4]; // 目标控件单轴 4 个切分点 (像素)
+    float uv[4];  // 对应源纹理单轴 4 个归一化 UV [0, 1]
+};
+
+SliceAxis ComputeNineSliceAxis(float origin, float targetSize,
+                               float srcSize, float borderStart, float borderEnd) {
+    SliceAxis out{};
+    float safeSrc = (srcSize > 1e-6f) ? srcSize : 1.0f;
+    float borderSum = borderStart + borderEnd;
+    float scale = (borderSum > targetSize && borderSum > 1e-6f)
+        ? (targetSize / borderSum)
+        : 1.0f; // 目标不足以容纳双边框时等比收缩，中心段归零
+
+    float b0 = borderStart * scale;
+    float b1 = borderEnd * scale;
+    out.pos[0] = origin;
+    out.pos[1] = origin + b0;
+    out.pos[2] = origin + targetSize - b1;
+    out.pos[3] = origin + targetSize;
+
+    out.uv[0] = 0.0f;
+    out.uv[1] = borderStart / safeSrc;
+    out.uv[2] = (safeSrc - borderEnd) / safeSrc;
+    out.uv[3] = 1.0f;
+    return out;
+}
+```
 
 ### 有效裁剪与命中
 
@@ -40,6 +82,37 @@ if clip.left >= clip.right or clip.top >= clip.bottom: skip
 
 输入命中也使用这个有效区域。否则滚出窗口的按钮虽然被Scissor挡住，仍可能收到点击。旋转控件先把输入点变换到局部空间，矩形Scissor只负责屏幕上的保守范围，精确形状由局部命中与遮罩判定。
 
+以下 C++ 参考实现演示左闭右开有效裁剪区求交、共用有效区的指针命中判断，以及在布局到帧缓冲边界执行单次 DPI 缩放并转换为 OpenGL 左下原点 Scissor 矩形：
+
+```cpp
+struct RectF { float left, top, right, bottom; }; // 布局坐标，左闭右开 [L, T, R, B)
+struct ScissorGL { int x, y, w, h; };
+
+bool IntersectClip(RectF parent, RectF child, RectF& outClip) {
+    outClip.left = std::max(parent.left, child.left);
+    outClip.top = std::max(parent.top, child.top);
+    outClip.right = std::min(parent.right, child.right);
+    outClip.bottom = std::min(parent.bottom, child.bottom);
+    return outClip.left < outClip.right && outClip.top < outClip.bottom;
+}
+
+bool HitTestClipped(float px, float py, RectF effectiveClip) {
+    return px >= effectiveClip.left && px < effectiveClip.right
+        && py >= effectiveClip.top && py < effectiveClip.bottom;
+}
+
+bool ToOpenGLScissor(RectF clipLayout, float viewportOriginX, float viewportOriginY,
+                     float dpiScale, int fbWidth, int fbHeight, ScissorGL& out) {
+    int l = std::clamp(int(std::floor((clipLayout.left - viewportOriginX) * dpiScale)), 0, fbWidth);
+    int r = std::clamp(int(std::ceil((clipLayout.right - viewportOriginX) * dpiScale)), 0, fbWidth);
+    int t = std::clamp(int(std::floor((clipLayout.top - viewportOriginY) * dpiScale)), 0, fbHeight);
+    int b = std::clamp(int(std::ceil((clipLayout.bottom - viewportOriginY) * dpiScale)), 0, fbHeight);
+    if (l >= r || t >= b) return false;
+    out = {l, fbHeight - b, r - l, b - t};
+    return true;
+}
+```
+
 ### 批处理和网格生成
 
 普通字形可以用四个顶点、六个索引表示。CPU 先把同一图集页、材质、裁剪状态和层级范围内的 Quad 写入动态 Buffer，再成批提交。
@@ -54,7 +127,7 @@ if clip.left >= clip.right or clip.top >= clip.bottom: skip
 
 使用一个超大动态网格也有更新和上传成本。实践中按失效区域、Canvas 或绘制层级拆分，使静态部分能够缓存，动态数字和滚动列表只更新必要 Buffer。
 
-绘制列表按画家顺序生成后，仅合并相邻且状态兼容的命令。状态键包括纹理页、Shader与材质参数、混合状态、裁剪区域、模板引用及深度状态。半透明A、B、A三条命令，即使两条A使用同一纹理，也不能跨过B直接合为一批，否则重叠处颜色会改变。
+绘制列表按画家顺序生成后，仅合并相邻且状态兼容的命令。状态键包括纹理页、Shader与材质参数、混合状态、裁剪区域、模板引用及深度状态。半透明A、B、A三条命令即使两条A共用同一纹理，仍须严格保持画家顺序分批提交，防止跨过B合批导致重叠处混合结果错误。
 
 ```text
 for command in paintOrder:
@@ -68,9 +141,52 @@ for command in paintOrder:
 flush currentBatch
 ```
 
-动态索引还要叠加当前批次顶点基址。16位索引接近上限时拆批，或者使用受后端支持的32位索引；仅检查状态相同不能保证缓冲合法。临时顶点和索引区间在GPU完成读取之前保持有效，下一帧上传使用环形区间与完成值控制复用。
+动态索引还要叠加当前批次顶点基址。16位索引接近上限时主动拆批，或者使用受后端支持的32位索引；合批条件须同时满足状态兼容与缓冲区容量约束。临时顶点和索引区间在GPU完成读取之前保持有效，下一帧上传使用环形区间与完成值控制复用。
+
+以下 C++ 机制片段按画家顺序合并相邻且 `BatchKey` 完全一致的 Quad 绘制命令，在 16 位索引接近 65535 上限时主动拆批，并按当前批次顶点基址重定位索引：
+
+```cpp
+struct UiVertex { float x, y, u, v; uint32_t rgba; };
+struct BatchKey {
+    uint32_t textureId, materialId, blendMode, stencilRef, depthState;
+    int scissor[4];
+    bool operator==(const BatchKey& o) const = default;
+};
+struct UiDrawBatch {
+    BatchKey key;
+    uint32_t vertexOffset, vertexCount, indexOffset, indexCount;
+};
+
+void AppendQuadPainterOrder(const BatchKey& key, const UiVertex quad[4],
+                            std::vector<UiVertex>& vtxBuf, std::vector<uint16_t>& idxBuf,
+                            std::vector<UiDrawBatch>& batches) {
+    constexpr uint32_t kMaxVertices16 = 65535;
+    bool canMerge = !batches.empty()
+        && batches.back().key == key
+        && (batches.back().vertexCount + 4u) <= kMaxVertices16;
+    if (!canMerge) {
+        batches.push_back({key, static_cast<uint32_t>(vtxBuf.size()), 0u,
+                           static_cast<uint32_t>(idxBuf.size()), 0u});
+    }
+    UiDrawBatch& b = batches.back();
+    uint16_t base = static_cast<uint16_t>(b.vertexCount); // 配合 DrawIndexed 的 baseVertex=b.vertexOffset
+    vtxBuf.insert(vtxBuf.end(), quad, quad + 4);
+    const uint16_t localIdx[6] = {0, 1, 2, 0, 2, 3};
+    for (uint16_t idx : localIdx) idxBuf.push_back(static_cast<uint16_t>(base + idx));
+    b.vertexCount += 4u;
+    b.indexCount += 6u;
+}
+```
 
 DPI缩放在布局单位到帧缓冲像素的转换处执行一次。OpenGL常见Scissor原点在左下，需要用`framebufferHeight-bottom`转换y；其他后端按自身约定设置。缩放两次会让裁剪随着DPI偏移，漏减窗口原点则会在多视口时出错。
+
+| 绘制机制或合批打断项 | 硬件与管线行为 | 对批次与开销的影响 | 工程约束与处理策略 |
+| --- | --- | --- | --- |
+| 矩形 Scissor 裁剪 | 光栅化输出阶段限制像素覆盖，顶点着色仍执行 | 裁剪矩形变化立刻触发拆批 | 父子裁剪在 CPU 求交；空交集直接跳过提交；OpenGL 转换左下原点 Y |
+| Stencil / Mask 遮罩 | 借助模板缓冲或遮罩纹理实现圆角与异形裁剪 | 改变 Stencil 引用值或 Shader 变体并打断合批 | 控制嵌套层级与模板位宽上限，深层嵌套准备回退策略 |
+| 半透明画家序 (A/B/A) | 严格按绘制顺序执行透明混合 | 两段 A 共用材质时仍须分批，防止越过 B 错混 | 仅合并相邻且状态键完全兼容的绘制命令，严守画家顺序 |
+| 动态顶点与索引缓冲 | CPU 每帧写入 Quad 并上传至 GPU 环形区间 | 超大单一网格上传昂贵；16 位索引满额强制拆批 | 按 Canvas 或失效子树拆分静态缓存，索引叠加基址或启用 32 位索引 |
+| DPI 与多视口坐标转换 | 布局单位向物理帧缓冲像素单次映射 | 重复缩放或漏减视口原点造成裁剪与点击偏移 | 在布局转像素边界执行一次缩放，命中测试与绘制共用有效裁剪区 |
 
 ### 高 DPI、本地化和输入
 
@@ -101,5 +217,5 @@ DPI 缩放应作用于布局单位，再映射到物理像素。文字基线和�
 
 ## 参考资料
 
-- Dear ImGui [v1.91.9b OpenGL后端](https://github.com/ocornut/imgui/blob/v1.91.9b/backends/imgui_impl_opengl3.cpp)，`ImGui_ImplOpenGL3_RenderDrawData`中的裁剪坐标转换、空矩形检查、纹理绑定与索引偏移；2026-10-22核读。该源码说明一种真实后端，不代表所有UI框架使用相同布局模型。
+- Dear ImGui [v1.91.9b OpenGL后端](https://github.com/ocornut/imgui/blob/v1.91.9b/backends/imgui_impl_opengl3.cpp)，`ImGui_ImplOpenGL3_RenderDrawData`中的裁剪坐标转换、空矩形检查、纹理绑定与索引偏移；2026-10-22核读。该源码展示了一种真实渲染后端的实现方式，不同UI框架的布局模型各自独立。
 - 本页半透明保序与状态兼容关系见[[13_渲染架构/Draw Call与合批]]，字形塑形与图集见[[25_UI与文本/文字渲染]]。

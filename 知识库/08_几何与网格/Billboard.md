@@ -12,6 +12,24 @@ $$\mathbf p=\mathbf c+x\mathbf r+y\mathbf u$$
 
 若要求每张面片的法线指向相机位置，需要分别用相机到锚点的方向重建坐标架；透视画面边缘处，它与共用相机Right/Up的屏幕对齐方案不同。轴约束Billboard保持世界Up，只绕这个轴转向相机，适合树木和站立角色。相机方向投影到水平面后归一化，再用叉积得到Right。相机几乎在正上方时投影趋近零，需要稳定的备用方向，避免坐标架突然翻转。
 
+```mermaid
+flowchart TD
+    In["输入: 锚点 anchorWS、相机位置、对象旋转"] --> Mode{"朝向模式"}
+    Mode -->|"屏幕对齐"| CamBasis["直接采用相机 Right / Up"]
+    Mode -->|"球面朝向"| PointBasis["以相机到锚点向量重建坐标架"]
+    Mode -->|"轴约束 (保留世界 Up)"| Proj["相机向量投影到水平面"]
+    Proj --> Degen{"水平投影模长² ≤ 1e-8"}
+    Degen -->|"是 (正上方退化)"| Fallback["启用正交化备用方向或滞回保持"]
+    Degen -->|"否"| Cross["Right = normalize(cross(upWS, forward))"]
+    CamBasis --> Expand["从锚点展开顶点: anchor + x*Right + y*Up"]
+    PointBasis --> Expand
+    Fallback --> Expand
+    Cross --> Expand
+    Expand --> Depth{"深度与多视角路径"}
+    Depth -->|"单面片"| Planar["平面深度 + 统一脚底排序与阴影"]
+    Depth -->|"多视角 Impostor"| Impostor["按相对方位插值邻近视角与视差深度"]
+```
+
 下面是HLSL机制片段，`anchorWS`为脚底，`localX`为左右距离，`localY`为向上距离；输入相机位置和单位Up都在世界空间。`fallbackRightWS`来自稳定对象朝向，要求其在Up垂直平面的投影非零。代码将它投影并归一化，以免备用方向带有竖直分量而拉斜面片。所有位置和localX/localY使用同一世界长度单位。
 
 ```hlsl
@@ -31,6 +49,42 @@ float3 positionWS = anchorWS + localX * right + localY * upWS;
 
 少量面片可由CPU构造，大量实例可在顶点Shader中用共享四边形与实例数据生成。几何Shader也能把点扩张为面片，但平台支持与输出成本需按设备判断。实例化的关键是共享几何和材质，同时传入每个锚点、尺度和相位。
 
+下面是一段 HLSL 机制片段，输入世界空间实例缓冲 `gInstances`（包含脚底锚点 `anchorWS`、世界尺寸 `sizeWS` 与水平备用右向量 `fallbackRightWS`）及共享四边形顶点索引 `vertexId`（`0..3`），在顶点阶段展开单张轴约束面片：
+
+```hlsl
+struct BillboardInstance
+{
+    float3 anchorWS;
+    float  windPhase;
+    float2 sizeWS;          // x: 宽(米), y: 高(米)
+    float2 fallbackRightXZ; // 水平面稳定备用右向量
+};
+
+StructuredBuffer<BillboardInstance> gInstances : register(t0);
+
+void ExpandInstancedBillboardVS(
+    uint vertexId, uint instanceId,
+    float3 cameraPosWS, float3 worldUpWS,
+    out float3 outPosWS, out float2 outUV)
+{
+    static const float2 kCorners[4] = {
+        float2(-0.5, 0.0), float2(0.5, 0.0),
+        float2(-0.5, 1.0), float2(0.5, 1.0)
+    };
+    BillboardInstance inst = gInstances[instanceId];
+    float2 c = kCorners[vertexId & 3u];
+    float3 toCam = cameraPosWS - inst.anchorWS;
+    float3 fwd = toCam - worldUpWS * dot(toCam, worldUpWS);
+    float3 fallback = float3(inst.fallbackRightXZ.x, 0.0, inst.fallbackRightXZ.y);
+    float3 right = normalize(fallback - worldUpWS * dot(fallback, worldUpWS));
+    if (dot(fwd, fwd) > 1e-8)
+        right = normalize(cross(worldUpWS, normalize(fwd)));
+
+    outPosWS = inst.anchorWS + (c.x * inst.sizeWS.x) * right + (c.y * inst.sizeWS.y) * worldUpWS;
+    outUV = float2(c.x + 0.5, 1.0 - c.y);
+}
+```
+
 ## 锚点与场景深度
 
 ### 脚底保持固定
@@ -43,13 +97,59 @@ float3 positionWS = anchorWS + localX * right + localY * upWS;
 
 植被远景可烘焙多个方向的颜色、法线和深度。运行时根据相机方位选择邻近视角，必要时重建视差与像素深度。颜色混合与深度重建要使用同一视角权重，避免颜色属于一个角度而深度属于另一个角度。
 
-Mesh切换到Impostor时，检查Bounds、树高、锚点、曝光、法线、Alpha覆盖、阴影和风相位。蒙皮和复杂几何不能只靠一张正面图恢复，烘焙覆盖与运行表现需要匹配。
+Mesh切换到Impostor时，检查Bounds、树高、锚点、曝光、法线、Alpha覆盖、阴影和风相位。蒙皮和复杂几何单靠一张正面图难以还原完整立体结构，烘焙覆盖与运行表现需要匹配。
 
 ### 离散视角的选择
 
 若只覆盖水平环，烘焙8个等间距方位，间隔45°。当前相对物体方位60°对应连续索引60/45=1.333，取视图1和2，权重为2/3与1/3；接近360°时后一索引按8取模回到0。相机方位必须先减去对象旋转，才能选择物体局部视角。
 
-颜色直接混合会在轮廓不同处出现双影，因为两张图的同一UV未必代表同一表面。深度视差方案需要按各烘焙相机的逆投影恢复表面位置，转换到当前视角，再确定有效覆盖与深度。只平均两张深度数值不能补出这种对应关系；没有深度重建时应把它视为颜色交叉淡化，并接受轮廓误差。
+颜色直接混合会在轮廓不同处出现双影，因为不同视角下两张图的同一UV可能对应物体上不同的表面点。深度视差方案需要按各烘焙相机的逆投影恢复表面位置，转换到当前视角，再确定有效覆盖与深度。仅对两张深度数值求平均无法建立这种跨视角对应关系；在缺少深度重建路径时，应将其作为颜色交叉淡化处理并接受轮廓误差。
+
+下面是一段 HLSL 最小参考实现，输入相机相对锚点的对象局部方向 `viewDirOS`（已扣除对象旋转）与水平环烘焙视角数 `viewCount`，输出相邻两个视角索引及对应混合权重，并在俯视极点附近回退到默认索引 `0`：
+
+```hlsl
+struct ImpostorBlendViews
+{
+    uint  viewIdx0;
+    uint  viewIdx1;
+    float weight0;
+    float weight1;
+};
+
+ImpostorBlendViews SelectHorizontalImpostorViews(float3 viewDirOS, uint viewCount)
+{
+    const float kTwoPi = 6.28318530718;
+    float2 horiz = viewDirOS.xz;
+    ImpostorBlendViews res;
+    if (dot(horiz, horiz) <= 1e-8 || viewCount == 0u)
+    {
+        res.viewIdx0 = 0u;
+        res.viewIdx1 = 0u;
+        res.weight0 = 1.0;
+        res.weight1 = 0.0;
+        return res;
+    }
+    float angle = atan2(horiz.x, horiz.y);
+    float normAngle = frac(angle / kTwoPi + 1.0);
+    float continuousIdx = normAngle * (float)viewCount;
+    uint idx0 = (uint)floor(continuousIdx) % viewCount;
+    float fracPart = frac(continuousIdx);
+    res.viewIdx0 = idx0;
+    res.viewIdx1 = (idx0 + 1u) % viewCount;
+    res.weight0 = 1.0 - fracPart;
+    res.weight1 = fracPart;
+    return res;
+}
+```
+
+### 常见方案选型对比
+
+| 方案 | 坐标架与锚点规则 | 典型适用场景 | 核心退化与视觉边界 |
+|---|---|---|---|
+| 屏幕对齐 Billboard | 共享相机 Right / Up，中心锚点展开 | 烟雾、火花等无朝向粒子 | 画面边缘存在透视偏角，平面深度易与几何穿插 |
+| 球面朝向 Billboard | 逐面片以相机到锚点重建正交基 | 发光球体、远景光晕 | 俯视正上方存在极点翻转，需稳定备用轴 |
+| 轴约束 Billboard | 固定世界 Up，水平投影求 Right，脚底锚点 | 树木、草丛、站立角色 | 正上方投影趋近零；需滞回状态维持跨顶连续 |
+| 多视角 Impostor | 扣除对象旋转后选邻近烘焙视角并重建视差 | 大规模远景植被与静态建筑 | 轮廓差异处纯色混合易双影；切换 LOD 需对齐曝光与风相位 |
 
 ## 验证与代价
 

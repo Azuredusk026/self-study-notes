@@ -1,6 +1,6 @@
 # Monte Carlo采样
 
-半球上有无数入射方向，有限预算只能取一部分。样本出现得更频繁，不代表那一块应被重复计算；Monte Carlo用采样密度修正贡献，再通过重要性分布降低方差。
+半球上有无数入射方向，有限预算只能抽取其中一部分。高密度区域的样本会被更频繁地抽到，Monte Carlo 通过除以采样密度 $p(x)$ 校正权重以保持积分无偏，再通过重要性分布降低方差。
 
 ## 积分估计
 
@@ -32,9 +32,22 @@ $$
 p(x)\ge 0,\qquad \int_Dp(x)\,dx=1
 $$
 
-在半球方向采样中，还要注意使用的是立体角概率密度，而不是普通二维面积密度。
+在半球方向采样中，积分测度为立体角，对应的概率密度需采用立体角密度（与二维平面积分使用的面积密度相区别）。
 
 ## 采样分布
+
+```mermaid
+flowchart LR
+    U["均匀随机数 u, v ∈ [0, 1)"] --> S1["均匀半球\np = 1/(2π)"]
+    U --> S2["余弦加权半球\np = cos(θ)/π"]
+    U --> S3["离散 CDF 逆映射\nUpperBound 查表"]
+    S1 --> E1["单策略估计\nf(x) / p(x)"]
+    S2 --> E1
+    S3 --> E2["测度统一\n面积密度 → 立体角密度"]
+    E1 --> MIS["多重重要性采样 (MIS)\nΣ w_k(x) · f(x) / p_k(x)"]
+    E2 --> MIS
+    MIS --> Out["无偏积分均值\n标准差按 O(1/√N) 下降"]
+```
 
 ### 重要性采样
 
@@ -42,7 +55,7 @@ $$
 
 在材质采样中，可以让方向分布接近 BRDF 高光瓣；在环境光采样中，可以让样本更多落在亮区域。
 
-重要性采样不会凭空减少工作。它减少的是估计方差。采样分布与被积函数不匹配时，收益会下降，甚至产生极端权重和亮点噪声。
+重要性采样直接针对估计方差进行优化，单样本仍需完整求值；采样分布与被积函数失配时，收益会下降，甚至产生极端权重和亮点噪声。
 
 ### 均匀半球与余弦加权采样
 
@@ -51,6 +64,40 @@ $$
 余弦半球则令`r=sqrt(u)、phi=2πv、z=sqrt(1-u)`。单位圆盘面积元为`r dr dphi`，平方根把均匀u转换成均匀圆盘面积；投影到半球后，密度变为`z/π`。两种生成式都先在局部+Z半球工作，再用以表面法线为第三轴的正交基变到世界空间。基底的构造与退化处理见 [[07_颜色与后处理/屏幕空间AO]]。
 
 假设常量环境辐亮度为2、Lambert反照率为0.6。被积函数是`f(L)=0.6/π * 2 * NoL`，解析出射值为1.2。均匀半球的单样本贡献是`2.4*NoL`，随方向变化；余弦半球除以`NoL/π`后，每个有效样本恰好贡献1.2。方差降低来自密度消掉了方向变化，不能在除PDF后再次乘NoL。u严格小于1避免生成密度为零的地平线端点；更一般的采样器仍需明确处理零贡献和退化输入。
+
+以下是局部 `+Z` 半球采样与世界空间基底映射的 HLSL 机制片段：输入两路独立均匀随机数 `u`（严格限制在 `[0, 1)`）与世界空间单位法线 `normalWS`，输出世界空间采样方向及对应立体角密度 `pdf`（单位 `1/sr`）。
+
+```hlsl
+struct DirectionSample
+{
+    float3 dirWS;
+    float  pdf; // 单位: 1/sr
+};
+
+void BuildOrthonormalBasis(float3 n, out float3 t, out float3 b)
+{
+    float s = (n.z >= 0.0f) ? 1.0f : -1.0f;
+    float a = -1.0f / (s + n.z);
+    float c = n.x * n.y * a;
+    t = float3(1.0f + s * n.x * n.x * a, s * c, -s * n.x);
+    b = float3(c, s + n.y * n.y * a, -n.y);
+}
+
+DirectionSample SampleCosineHemisphere(float2 u, float3 normalWS)
+{
+    float u0 = min(u.x, 0.99999994f);
+    float r = sqrt(u0);
+    float phi = 6.2831853f * u.y;
+    float3 localDir = float3(r * cos(phi), r * sin(phi), sqrt(max(0.0f, 1.0f - u0)));
+
+    float3 tangent, bitangent;
+    BuildOrthonormalBasis(normalWS, tangent, bitangent);
+    DirectionSample s;
+    s.dirWS = normalize(tangent * localDir.x + bitangent * localDir.y + normalWS * localDir.z);
+    s.pdf = localDir.z * 0.31830989f; // cos(theta) / pi
+    return s;
+}
+```
 
 ### 多重重要性采样
 
@@ -61,6 +108,44 @@ $$
 若某方向`pA=0.8/sr、pB=0.2/sr`，两份权重为0.8和0.2；两个加权项中的系数分别为`0.8/0.8=1`和`0.2/0.2=1`。其期望乘回各自密度后，合计仍是`(0.8+0.2)*f`。这个局部计算说明权重分区如何保持积分，不能把恰好取到相同方向的两份数值当成一般输出。
 
 每个策略需要能评估另一策略在当前方向上的密度，而且使用同一测度。面积光的面积密度必须先乘`distance²/abs(lightNormal·(-L))`转换为立体角密度。把`1/m²`与`1/sr`直接相加，MIS权重就失去含义。某策略密度为零时另一策略可以负责覆盖；两者都为零的非零贡献区域仍会被漏掉。
+
+以下是面积测度转立体角测度与双策略 MIS 权重累加的 HLSL 机制片段：输入着色点到光源的距离 `dist`（单位：米）、光源面法线 `lightNormalWS`、出射方向 `dirWS` 与各策略立体角密度（单位 `1/sr`），输出统一测度后的平衡启发式估计值。
+
+```hlsl
+float AreaPdfToSolidAnglePdf(float pdfArea, float dist, float3 lightNormalWS, float3 dirWS)
+{
+    float cosLight = abs(dot(lightNormalWS, -dirWS));
+    if (cosLight <= 1e-6f || dist <= 1e-6f)
+        return 0.0f;
+    return pdfArea * (dist * dist) / cosLight;
+}
+
+float BalanceHeuristic(float nA, float pdfA, float nB, float pdfB)
+{
+    float denom = nA * pdfA + nB * pdfB;
+    return (denom > 0.0f) ? (nA * pdfA) / denom : 0.0f;
+}
+
+float3 AccumulateMisPair(
+    float3 fA, float pdfA_A, float pdfB_A,
+    float3 fB, float pdfA_B, float pdfB_B)
+{
+    float3 est = 0.0f;
+    if (pdfA_A > 0.0f)
+        est += BalanceHeuristic(1.0f, pdfA_A, 1.0f, pdfB_A) * (fA / pdfA_A);
+    if (pdfB_B > 0.0f)
+        est += BalanceHeuristic(1.0f, pdfB_B, 1.0f, pdfA_B) * (fB / pdfB_B);
+    return est;
+}
+```
+
+| 采样策略 | 概率密度与测度 | 适用被积特征 | 工程约束与常见陷阱 |
+| :--- | :--- | :--- | :--- |
+| 均匀半球 | $p(\omega)=1/(2\pi)$，立体角密度 (`1/sr`) | 方向先验未知的半球积分 | 高频区域方差大；直接均匀采样极角 $\theta$ 会在极点聚集 |
+| 余弦加权半球 | $p(\omega)=\cos\theta/\pi$，立体角密度 (`1/sr`) | 含 $\max(0,\mathbf N\cdot\mathbf L)$ 的漫反射积分 | 除以 PDF 后直接消去 `NoL`；`u` 保持严格小于 1 避开地平线零密度 |
+| 离散 CDF 逆映射 | $P(i)=w_i/\sum w$，离散概率质量 | 环境图纹素、多光源权重表 | 需用严格大于查找跳过零权重；大动态范围下 32 位浮点累加可能吞项 |
+| 多重重要性采样 (MIS) | $w_A=n_Ap_A/(n_Ap_A+n_Bp_B)$，统一立体角测度 | 小面积亮光源与窄高光 BRDF 并存 | 面积密度须乘 $d^2/|\mathbf N_L\cdot(-\mathbf L)|$ 转立体角；各策略加权估计直接相加 |
+| 低差异序列 | 确定性准随机点集（Halton / Sobol 等） | 像素采样、环境光与数值积分 | 跨像素复用同序列易现结构化图案，常配合 Scrambling 或旋转扰动 |
 
 ## 离散重要性采样
 
@@ -105,7 +190,37 @@ Sample DrawFromCdf(Span<float> weights, Span<float> cdf, float u)
 
 纯随机样本会聚团，也会留下空洞。Halton、Hammersley、Sobol 等低差异序列尽量均匀覆盖采样域，适合像素采样、环境光和积分。
 
-它们不是传统随机数。实际使用还可能需要 Scrambling 或 Cranley-Patterson Rotation，避免不同像素之间出现结构化图案。
+低差异序列属于确定性准随机点集，具备更均匀的域覆盖特性。实际使用还可能需要 Scrambling 或 Cranley-Patterson Rotation，避免不同像素之间出现结构化图案。
+
+以下是基于位反转构造二维 Hammersley 低差异点集并施加逐像素 Cranley-Patterson 旋转的 HLSL 机制片段：输入像素整型坐标 `pixelCoord`（单位：像素）、样本序号 `sampleIndex` 与总样本数 `sampleCount`，输出落在 `[0, 1)^2` 采样域内的去相关二维低差异样本。
+
+```hlsl
+float RadicalInverseVdC(uint bits)
+{
+    bits = (bits << 16u) | (bits >> 16u);
+    bits = ((bits & 0x55555555u) << 1u) | ((bits & 0xAAAAAAAAu) >> 1u);
+    bits = ((bits & 0x33333333u) << 2u) | ((bits & 0xCCCCCCCCu) >> 2u);
+    bits = ((bits & 0x0F0F0F0Fu) << 4u) | ((bits & 0xF0F0F0F0u) >> 4u);
+    bits = ((bits & 0x00FF00FFu) << 8u) | ((bits & 0xFF00FF00u) >> 8u);
+    return (float)bits * 2.3283064365386963e-10f; // 1 / 2^32
+}
+
+float2 PixelCranleyPattersonOffset(uint2 pixelCoord, uint frameSeed)
+{
+    uint h0 = pixelCoord.x * 1664525u + pixelCoord.y * 1013904223u + frameSeed * 374761393u;
+    h0 = (h0 ^ (h0 >> 13u)) * 1274126177u;
+    uint h1 = (h0 ^ (h0 >> 16u)) * 2246822519u;
+    return float2((h0 >> 8u) & 0xFFFFFFu, (h1 >> 8u) & 0xFFFFFFu) * (1.0f / 16777216.0f);
+}
+
+float2 SampleRotatedHammersley2D(uint2 pixelCoord, uint sampleIndex, uint sampleCount, uint frameSeed)
+{
+    float invCount = 1.0f / (float)max(sampleCount, 1u);
+    float2 baseSample = float2(((float)sampleIndex + 0.5f) * invCount, RadicalInverseVdC(sampleIndex));
+    float2 shifted = frac(baseSample + PixelCranleyPattersonOffset(pixelCoord, frameSeed));
+    return min(shifted, float2(0.99999994f, 0.99999994f)); // 严格保持在 [0, 1) 内
+}
+```
 
 ## 验证方法
 

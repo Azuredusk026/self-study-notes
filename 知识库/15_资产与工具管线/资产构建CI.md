@@ -14,7 +14,20 @@
 6. 发布 Report、产物和清单；
 7. 失败时阻止合入或发布。
 
-CI 要使用专用服务账号，最小权限，并处理 DCC 与引擎许可。不要把个人账号和 Token 写进脚本。
+CI 要使用专用服务账号，最小权限，并处理 DCC 与引擎许可。脚本中严禁硬编码个人账号与 Token，凭证通过 CI 密钥管理注入。
+
+```mermaid
+flowchart LR
+    Checkout["1. 检出 Commit 与 LFS 实体\n(核对指针与对象完整性)"] --> Env["2. 恢复锁定工具版本\n与最小权限凭证"]
+    Env --> Dep["3. 基于依赖图计算\n受影响资产闭包"]
+    Dep --> Cache{"4. 内容哈希缓存命中?\n(源+设置+工具+平台+依赖)"}
+    Cache -->|"命中"| MetaCheck["校验缓存元数据并复用产物"]
+    Cache -->|"未命中"| Build["执行验证器 / 导入器 / Cook\n并写回共享缓存"]
+    MetaCheck --> Gate["5. 比对预算、引用与 Golden"]
+    Build --> Gate
+    Gate -->|"通过"| Publish["6. 发布报告、产物与清单"]
+    Gate -->|"失败"| Block["阻断合入或发布并保留现场"]
+```
 
 ## 缓存
 
@@ -23,6 +36,43 @@ DCC 转换、纹理压缩、着色器编译和 Cook 都昂贵。缓存键应包�
 缓存命中结果仍要验证元数据。错误缓存键会复用过期产物，比没有缓存更难查。
 
 缓存应有容量、淘汰、命中率和污染恢复策略。CI 日志记录缓存命中与未命中及耗时，才能判断收益。
+
+下方 Python 机制片段演示构建缓存键生成、命中后元数据与产物哈希双重校验及命中率统计采集：输入为源内容、配置与依赖哈希、工具版本及目标平台标识，校验失败时计入损坏统计并回退至重新构建：
+
+```python
+import hashlib
+import json
+from dataclasses import dataclass
+
+@dataclass
+class CacheStats:
+    hits: int = 0
+    misses: int = 0
+    corrupted: int = 0
+
+def make_ci_cache_key(src_sha: str, cfg_sha: str, tool_ver: str,
+                      platform: str, dep_shas: dict[str, str]) -> str:
+    body = {"src": src_sha, "cfg": cfg_sha, "tool": tool_ver,
+            "platform": platform, "deps": sorted(dep_shas.items())}
+    raw = json.dumps(body, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return hashlib.sha256(raw).hexdigest()
+
+def fetch_verified_cache(cache_store: dict[str, dict], key: str,
+                         expected_tool: str, expected_platform: str,
+                         stats: CacheStats) -> bytes | None:
+    entry = cache_store.get(key)
+    if entry is None:
+        stats.misses += 1
+        return None
+    # 命中后复核工具版本、目标平台与产物内容哈希，拦截脏缓存复用
+    actual_sha = hashlib.sha256(entry["payload"]).hexdigest()
+    if (entry.get("tool") != expected_tool or entry.get("platform") != expected_platform
+            or actual_sha != entry.get("output_sha256")):
+        stats.corrupted += 1
+        return None
+    stats.hits += 1
+    return entry["payload"]
+```
 
 ## 变更范围与依赖
 
@@ -34,6 +84,13 @@ DCC 转换、纹理压缩、着色器编译和 Cook 都昂贵。缓存键应包�
 - 合并检查构建受影响资源包/场景；
 - 夜间任务做全库 Cook 与预算扫描；
 - 发布做目标平台完整构建。
+
+| CI 触发阶段 | 校验与构建范围 | 依赖边与缓存策略 | 拦截目标与反馈定位 |
+|---|---|---|---|
+| Pre-submit（提交前） | 直接改动资产与关键反向依赖 | 快速查 LFS 指针首行、规则校验与热缓存复用 | 分钟级反馈，拦截断链、非 LFS 大文件与超预算改动 |
+| Merge（合入队列） | 受影响资源包与关联场景增量构建 | 按内容依赖边精准失效，运行时引用仅刷新清单 | 阻断合入破坏主干一致性，保证合并后基线可构建 |
+| Nightly（夜间任务） | 全库 Cook、预算趋势与 Golden 回归 | 对照干净工作区与缓存工作区输出哈希 | 暴露隐藏缓存污染、跨模块依赖漏报与长期内存漂移 |
+| Release（发布构建） | 目标平台全量干净构建与清单签发 | 冻结工具链与依赖版本，校验实体与清单完整哈希 | 产出可追溯、可回滚的正式发布包与完整血缘报告 |
 
 ## CI 中检查 LFS 指针
 
@@ -55,7 +112,7 @@ git diff --cached --name-only -z --diff-filter=ACM | while IFS= read -r -d '' pa
 done
 ```
 
-该片段以NUL分隔路径，可以保留文件名中的换行；外层必须正确传播循环的失败退出码。管道直接检查暂存 Blob 的首行，不把二进制内容放入 Shell 变量。规则中的扩展名应与项目 `.gitattributes` 和资产类型表一致。仅检查扩展名不能识别改名或自定义容器，CI 还可结合文件大小和文件头。验证时分别提交一个 LFS 文件和一个普通 Blob，确保失败能指向具体路径。
+该片段以NUL分隔路径，可以保留文件名中的换行；外层必须正确传播循环的失败退出码。管道直接检查暂存 Blob 的首行，不把二进制内容放入 Shell 变量。规则中的扩展名应与项目 `.gitattributes` 和资产类型表一致。仅凭扩展名容易漏检改名文件或自定义容器，CI 还可结合文件大小阈值与文件头特征共同校验。验证时分别提交一个 LFS 文件和一个普通 Blob，确保失败能指向具体路径。
 
 首行匹配只是一项快速筛查，真实指针还包含合法对象哈希和大小。发布前应使用 Git LFS 自身的指针与对象校验能力，并确认工作区已经取得真实内容：Git 暂存区应保存指针，导入器读到的工作区文件应保存资产，两者目标相反。缺失对象时先报告 LFS 下载或权限错误，再阻止导入，避免把存储故障误报成模型损坏。
 
@@ -67,7 +124,7 @@ done
 
 实现状态：正文片段用于解释本页数据流与边界条件；完整宿主的编译、运行及性能测量尚未执行。可运行的独立模型以本页列出的具体测试为准。
 
-本机验证：[独立样例](../examples/revision_09_15/README.md) 的五项 Git 暂存区检查已通过，直接运行正文 Bash 片段，覆盖中文与空格文件名、英文及中文非指针拒绝，以及暂存内容与工作区内容不同的情况。它不访问 LFS 服务器，也不替代完整指针格式与对象存在性校验。
+本机验证：[独立样例](../examples/revision_09_15/README.md) 的五项 Git 暂存区检查已通过，直接运行正文 Bash 片段，覆盖中文与空格文件名、英文及中文非指针拒绝，以及暂存内容与工作区内容不同的情况。该本地测试仅校验 Git 暂存区指针首行，尚未连接 LFS 服务器，完整指针格式与对象存在性校验需在服务端构建环境中执行。
 
 ## 相关主题
 

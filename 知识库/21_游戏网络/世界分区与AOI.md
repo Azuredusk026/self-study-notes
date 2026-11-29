@@ -27,13 +27,44 @@ void QueryAoi(Vec2 center, float radius, Vector<EntityId>& out)
 
 这是依赖容器和向量库的C++机制片段，调用方清空输出，传入非负半径。移动阶段先把实体从旧桶移到新桶，再发布同一版本的位置与桶快照；查询读取这个完整版本。若位置已更新、桶还在旧处，观察者只查新位置附近便可能漏掉实体。锁住更新与查询，或帧末交换完整快照，都能建立所需的一致视图。
 
-格子越小，查询访问的桶越多；格子越大，桶内距离检查越多。选择尺寸时记录访问桶数、候选数和最终集合，而不是仅统计实体总数。大体积对象可占多个桶，此时按实体ID去重，精筛改为观察范围与对象边界相交；单点规则不能直接代表大型建筑的可见范围。
+格子越小，查询访问的桶越多；格子越大，桶内距离检查越多。选择尺寸时须同时记录访问桶数、候选数和最终集合以评估过滤效率，单靠实体总数无法反映查询开销。大体积对象可占多个桶，此时按实体ID去重，精筛改为观察范围与对象边界相交；大型建筑的可见范围须基于包围边界判定，超出单点规则的适用范围。
 
 ### 迟滞与非空间关系
 
 进入半径取R，退出半径取R+h，h为正的迟滞宽度。新实体距离不超过R才加入，已有实体距离大于R+h才移除。R=10、h=2时，11米的陌生实体不加入；它移到9米后加入，再回到11米仍保留，12.1米才移除。
 
 因此候选查询覆盖R+h，并与旧集合合并后逐个判断；只查R再删除未返回者，会在11米时破坏迟滞。队伍、任务和观战关系形成另外的相关集合，最终集合是空间相关与玩法相关的并集。删除前同时检查所有来源，避免队友离开空间范围时被误删。权限过滤位于并集之后：空间相近本身不授予隐身对象或私有库存的读取权限。
+
+以下 C++ 机制片段以观察者二维世界坐标 `center`（米）、进入半径 `enterR`（米）与迟滞宽度 `hysteresis`（米）为输入，完成空间迟滞筛选、非空间相关集合并集以及权限后置过滤：
+
+```cpp
+void UpdateObserverRelevance(
+    Vec2 center, float enterR, float hysteresis,
+    const std::unordered_set<EntityId>& prevSet,
+    const std::unordered_set<EntityId>& gameplayLinked,
+    const std::function<bool(EntityId)>& canObserve,
+    std::unordered_set<EntityId>& outNextSet)
+{
+    float exitR = enterR + hysteresis;
+    float enterR2 = enterR * enterR;
+    float exitR2 = exitR * exitR;
+    std::vector<EntityId> candidates;
+    QueryAoi(center, exitR, candidates); // 先按 R+h 采集空间候选
+
+    std::unordered_set<EntityId> merged(candidates.begin(), candidates.end());
+    merged.insert(prevSet.begin(), prevSet.end());
+    merged.insert(gameplayLinked.begin(), gameplayLinked.end());
+    outNextSet.clear();
+    for (EntityId id : merged) {
+        float dist2 = DistanceSquared(position[id], center);
+        bool inSpace = prevSet.count(id) ? (dist2 <= exitR2) : (dist2 <= enterR2);
+        bool relevant = inSpace || gameplayLinked.count(id) > 0;
+        if (relevant && canObserve(id)) {
+            outNextSet.insert(id);
+        }
+    }
+}
+```
 
 ### 生成、更新与移除
 
@@ -45,15 +76,77 @@ void QueryAoi(Vec2 center, float radius, Vector<EntityId>& out)
 
 带宽不足时，生成、移除和关键玩法状态先占预算；保留集合按重要性与距上次更新的时长排序，逐项扣除序列化字节数，下一轮继续未发对象。某实体连续被跳过时，等待时间提高优先级；完整基线过期则重新发送基线，不能继续引用客户端已淘汰的增量状态。相关性决定“能否发送”，调度决定“何时发送”，两者不能混为一个距离阈值。
 
+以下 C++ 参考实现维护观察者接收端的可靠控制序号 `nextCtrlSeq` 与每实体复制代数 `replGen`，演示生成/移除的有序应用以及非可靠位置快照的代数与序号门控：
+
+```cpp
+struct ActiveReplica { uint32_t instGen, replGen, lastSnapSeq; Vec2 pos; };
+struct ControlMsg { uint32_t ctrlSeq; bool isSpawn; EntityId id; uint32_t instGen, replGen; Vec2 pos; };
+struct MovePacket { EntityId id; uint32_t instGen, replGen, snapSeq; Vec2 pos; };
+
+struct ObserverReplicaTable {
+    uint32_t nextCtrlSeq = 1;
+    std::map<uint32_t, ControlMsg> pendingCtrl;
+    std::unordered_map<EntityId, ActiveReplica> replicas;
+
+    void OnControlMsg(const ControlMsg& msg) {
+        if (msg.ctrlSeq < nextCtrlSeq) return;
+        pendingCtrl.emplace(msg.ctrlSeq, msg);
+        while (!pendingCtrl.empty() && pendingCtrl.begin()->first == nextCtrlSeq) {
+            const ControlMsg& c = pendingCtrl.begin()->second;
+            if (c.isSpawn) replicas[c.id] = {c.instGen, c.replGen, 0, c.pos};
+            else if (auto r = replicas.find(c.id);
+                     r != replicas.end() && r->second.instGen == c.instGen && r->second.replGen == c.replGen)
+                replicas.erase(r);
+            pendingCtrl.erase(pendingCtrl.begin());
+            ++nextCtrlSeq;
+        }
+    }
+
+    bool OnMovePacket(const MovePacket& pkt) {
+        auto it = replicas.find(pkt.id);
+        if (it == replicas.end()) return false;
+        ActiveReplica& r = it->second;
+        if (pkt.instGen != r.instGen || pkt.replGen != r.replGen || pkt.snapSeq <= r.lastSnapSeq) return false;
+        r.lastSnapSeq = pkt.snapSeq;
+        r.pos = pkt.pos;
+        return true;
+    }
+};
+```
+
 ### 调度与实体观察时间
 
 发送预算选中一个实体时，冻结该模拟时刻的位置、速度和旋转，再生成这一运动观察；没有选中的实体保留自己的上次观察时间。快照包时间持续增长，只说明服务器还在发包，不能给未发送实体制造新样本。完整解码表、字段掩码、单实体外推和查询有效性由[[21_游戏网络/快照同步]]定义。关键可受击体或遮挡物持续缺更时，客户端会暂停相关视图查询，因此调度器须优先为这类对象保留更新预算，不能让装饰物占满预算后仅靠更长外推补救。
+
+| 标识与版本域 | 所属链路 | 递增与切换条件 | 解决的核心故障 |
+|---|---|---|---|
+| 实体实例代数 | 全局实体生命周期 | 对象销毁后复用数值 ID 时递增 | 隔离旧实体迟到更新，防止作用于新创建对象 |
+| 复制代数 `g` 与控制序号 `c` | 观察者 AOI 控制流 | 实体每次进入该观察者相关集合时递增 | 隔离“移除后再进入”的旧非可靠位置包 |
+| 输入会话与完整序号 `seq` | 客户端到权威输入流 | 关闭旧会话屏障并结清队列后切换 | 避免重连或跨区交接导致输入漏算或重复扣减 |
+| 权威代次 `epoch` | 分区所有权与持久化 | 每次迁移条件提交或故障接管时单调递增 | 阻断网络分区后的旧源服绕过路由继续写库 |
 
 ## 分区权威与相邻代理
 
 世界可以按固定区域、动态区域或实例划分。权威服务器计算实体，邻区只保存带epoch与状态序号的只读代理。代理更新落后时可以降低展示精度，技能结算仍路由到权威；两个区域各自修改同一生命值会产生无法靠位置同步合并的结果。
 
 跨区交互由实体当前权威校验。跨区转移物品等多实体操作另需事务ID与共同结算记录，具体业务事务见 [[21_游戏网络/对局服务器架构]]。下面把玩家输入和该玩家库存放在同一持久事务中说明交接；若库存实际属于独立服务，提交边界还要延伸到该服务，不能把一次远程调用视为本地写入。
+
+```mermaid
+sequenceDiagram
+    participant GW as 网关有界队列
+    participant ZoneA as 源服 A
+    participant Store as 权威事务库
+    participant ZoneB as 目标服 B
+
+    ZoneA->>Store: 停收新输入并事务提交 Frozen 与快照 m
+    GW->>GW: 冻结期间按会话序缓冲 101 及后续输入
+    ZoneB->>Store: 校验快照哈希与资源前提后写入 Ready
+    Store->>Store: 条件提交核对 A/7/Frozen/m 后切至 B/8/Active
+    Store-->>GW: 发布持久路由通知 实体42 迁至 B epoch=8
+    GW->>ZoneB: 按序号补发未确认输入 101 与 102
+    ZoneB->>Store: 校验 epoch=8 同事务提交状态、lastInput 与发件箱
+    ZoneA--xStore: 旧源服持 epoch=7 发起业务写入被权威库拒绝
+```
 
 ### 持久冻结与准备
 
@@ -69,7 +162,7 @@ B按m加载快照并校验模式、哈希与资源前提，然后写Ready记录�
 
 存储提交需要线性一致的比较与更新。本文将所有权与业务状态放在同一事务数据库，条件交接与业务写入争用同一实体记录，因此业务写入校验旧epoch之后，交接不能插进来让该写入越过提交边界。不可变快照可以先写到外部存储，校验可读后再在交接事务中发布引用，未被引用的暂存内容稍后回收。
 
-etcd可以保存路由镜像并发布通知，权威判定仍回到业务事务数据库。把etcd作为独立权威、业务状态放在另一数据库时，单次先查etcd再写数据库存在竞态：查询到epoch7后交接为8，旧写入仍可能落库。这样的组合必须建立跨域的共同提交或等价栅栏协议；直接采用本文的同库所有权记录，才能让条件写入在同一提交边界生效。权威存储不可达时保留冻结与待处理输入，恢复可达后查询提交记录。超时只表明没有拿到答案，不决定所有权。
+etcd可以保存路由镜像并发布通知，权威判定仍回到业务事务数据库。把etcd作为独立权威、业务状态放在另一数据库时，单次先查etcd再写数据库存在竞态：查询到epoch7后交接为8，旧写入仍可能落库。这样的组合必须建立跨域的共同提交或等价栅栏协议；直接采用本文的同库所有权记录，才能让条件写入在同一提交边界生效。权威存储不可达时保留冻结与待处理输入，恢复可达后查询提交记录。请求超时仅说明调用方未收到明确响应，所有权归属以权威存储中的已提交记录为准。
 
 提交后，A发起的新状态写入仍携带epoch7，状态存储拒绝它。已在epoch7提交的发件箱事件则属于合法历史效果，即使迁移后才送达也应完成交付；下游核对来自可信发件箱发送器的已提交事件身份并去重，不能单凭事件的源epoch低于当前epoch就丢弃。旧进程直接发起的未提交业务调用不具备这份交付资格，不能绕过发件箱访问效果入口。仅让B知道epoch8、却允许A绕过存储校验写库存，仍会双重修改。代理、路由缓存也携带epoch，低代次通知不能覆盖高代次。
 
@@ -98,7 +191,7 @@ ack committed result
 
 冻结期间，网关把101以后的输入写入按会话排序的有界队列；只有持久入队才确认收到，业务成功仍等当前权威提交。所有权提交后，通过持久路由通知发布`(42,B,8,m)`；网关按通知或重新查询仲裁刷新缓存，向B补发队列。旧路由把输入发A时，A返回当前权威或拒绝，网关重查并以相同序号重试。
 
-队列按目标`lastInput`清理，而不是按一次发送完成清理。若B先收到102，等待101；若101回执丢失，重发由事务去重。通知丢失时，网关周期核对仲裁版本，重启后从未确认输入继续发送。客户端断线重连沿用旧输入会话ID和最后确认序号，因此链路恢复沿同一条重放规则进行。输入会话独立于连接与AOI复制会话：换网络连接或重建可见集合，不重置输入序号。
+队列按目标权威反馈的`lastInput`清理，确保未确认输入在丢包或乱序时仍可重发，单次发送完成仅代表网络出队。若B先收到102，等待101；若101回执丢失，重发由事务去重。通知丢失时，网关周期核对仲裁版本，重启后从未确认输入继续发送。客户端断线重连沿用旧输入会话ID和最后确认序号，因此链路恢复沿同一条重放规则进行。输入会话独立于连接与AOI复制会话：换网络连接或重建可见集合时，输入序号保持连续。
 
 建立全新输入会话前，网关先关闭旧会话的入队入口，让所有已确认入队操作得到已提交结果或持久终止结果；权威与队列共同确认该关闭屏障后，才在事务中把activeInputSession切到新ID并将lastInput置零。该事务同时保存旧会话已关闭的状态，迟到旧包按会话ID拒绝。若只把seq从100重置为1，新会话输入会被旧lastInput误判重复；若只清lastInput，旧会话输入101又可能进入新状态。会话ID、去重摘要、结果与序号因此成组保存并参与校验。迁移快照也携带这组字段。
 
@@ -106,9 +199,9 @@ ack committed result
 
 ### 目标故障与恢复
 
-B在提交前崩溃，记录仍指A、epoch7且Frozen；恢复器可以重建B的准备状态继续提交，或条件撤销m恢复A。B在提交后崩溃，记录已指B、epoch8。所有者标识还包含进程实例ID；启动替代进程时，即使机器名仍是B，也先以条件更新把epoch推进到9，再从最新已提交状态恢复。这样网络隔离后恢复运行的旧B进程仍带8，会被存储拒绝。若改由C接管，同样分配新实例与新epoch。恢复器不能重新激活A的旧缓存，也不能让两个自称B的进程共享一个epoch。
+B在提交前崩溃，记录仍指A、epoch7且Frozen；恢复器可以重建B的准备状态继续提交，或条件撤销m恢复A。B在提交后崩溃，记录已指B、epoch8。所有者标识还包含进程实例ID；启动替代进程时，即使机器名仍是B，也先以条件更新把epoch推进到9，再从最新已提交状态恢复。这样网络隔离后恢复运行的旧B进程仍带8，会被存储拒绝。若改由C接管，同样分配新实例与新epoch。恢复器必须严格从已提交状态与新epoch启动，禁止重新激活A的旧缓存或让多个进程共享同一epoch。
 
-因此恢复所需的不只是交接瞬间的快照。所有权变成B后，101及后续状态仍持续持久提交；恢复以最近提交状态和输入结果为准。事件发件箱与状态同在恢复域内，崩溃后重复投递也沿下游去重继续。磁盘或仲裁永久丢失属于备份恢复问题；恢复策略必须保留已确认提交的状态，不能用迁移前快照覆盖它。
+因此，故障恢复需要覆盖交接快照之后的持续提交状态：所有权变成B后，101及后续状态仍持续持久提交，恢复流程以最近提交状态和输入结果为准。事件发件箱与状态同在恢复域内，崩溃后重复投递也沿下游去重继续。磁盘或仲裁永久丢失属于备份恢复问题；恢复策略必须保留已确认提交的状态，禁止用迁移前快照覆盖已提交进展。
 
 ## 参考实现与验证
 
@@ -118,7 +211,7 @@ B在提交前崩溃，记录仍指A、epoch7且Frozen；恢复器可以重建B�
 python -B 知识库/examples/mechanism_chain/protocol/test_protocol.py
 ```
 
-测试真正启动子进程，在SQLite提交前与提交后强制退出，再重开数据库观察状态；同时检查未准备迁移、旧epoch和输入缺口被拒绝。15项测试还包含新输入会话、待处理队列阻止重置，以及编辑器事务与发布恢复。它们支持本机持久事务行为，不代表多服务器压测、外部服务或全部网络时序均已运行。恢复器根据持久状态区分提交前、提交后与等待仲裁，超时不能单独触发源服恢复。
+测试真正启动子进程，在SQLite提交前与提交后强制退出，再重开数据库观察状态；同时检查未准备迁移、旧epoch和输入缺口被拒绝。这15项测试还包含新输入会话、待处理队列阻止重置，以及编辑器事务与发布恢复，验证了本机持久事务行为；多服务器压测、外部服务交互与完整网络时序尚未在本次测试中运行。恢复器根据持久状态区分提交前、提交后与等待仲裁，仅凭超时无法触发源服恢复。
 
 复核时先用全量距离判断对照网格集合，再逐一交换生成、移除、旧更新的到达顺序。迁移则在冻结、Ready、条件提交、状态提交和回执五个位置切断进程，观察持久记录决定哪个所有者继续。性能检查分别记录候选筛选、复制字节、迁移队列积压与存储提交延迟，避免把降低复制量误当作迁移恢复正确。
 
@@ -130,5 +223,5 @@ python -B 知识库/examples/mechanism_chain/protocol/test_protocol.py
 
 ## 参考资料
 
-- [etcd API guarantees](https://etcd.io/docs/v3.5/learning/api_guarantees/)：比较更新所需的一致性，以及通知与请求结果的边界。本文迁移与AOI协议为具体设计，不是etcd提供的现成业务协议。
+- [etcd API guarantees](https://etcd.io/docs/v3.5/learning/api_guarantees/)：比较更新所需的一致性，以及通知与请求结果的边界。本文迁移与AOI协议是基于该一致性模型构建的具体业务设计。
 - [SQLite Atomic Commit](https://www.sqlite.org/atomiccommit.html)：参考实现所采用的本地原子提交与恢复机制。

@@ -15,6 +15,20 @@
 
 守卫从房间追到走廊，经过窄门时遇到迎面角色，门随后关闭。导航先根据身体半径生成可行走空间，为守卫搜索走廊，再把走廊转换成受制动和避障约束的移动请求。门关闭改变连通关系，旧路线停止派发，控制器完成制动后才接纳新路线。各专题沿这条过程解释几何、速度和异步交接。守卫半径为0.4米，门D在查询Q7时处于开启版本8；查询得到候选走廊以后，还要经过采用、路线跟随和控制器接纳，才会产生实际移动。
 
+```mermaid
+flowchart TD
+    Bake["场景几何与体型参数\n(NavMesh 烘焙与版本)"] --> Proj["起终点投影与姿态验证\n(导航目标投影)"]
+    Proj --> Query["异步 A* 走廊搜索\n(保存瓦片 / 门 / 目标读集)"]
+    Query --> Adopt{"采用入口核对版本?\n(导航动作交接)"}
+    Adopt -->|"门状态或目标版本变更"| ReQ["拒绝旧候选并登记新查询"]
+    Adopt -->|"版本匹配且资源空闲"| Funnel["门户漏斗、圆弧与前瞻速度表\n(路径跟随)"]
+    Funnel --> Vel["首选速度与 ORCA 避障求交\n(局部避障 / 移动支撑与速度反馈)"]
+    Vel --> Bound["走廊边界、制动包络与跨坡面交接\n(导航边界与坡面交接)"]
+    Bound --> Ctrl["Character Controller 物理扫掠\n(回传实际脚点、支撑与步末速度)"]
+    Ctrl -->|"中途失效或持续阻塞"| ReQ
+    Ctrl -->|"到达目标站位"| Hold["提交到达并按需交接站位保持\n(导航动作交接)"]
+```
+
 ## 可行走空间
 
 见[[20_游戏AI/NavMesh#可行走空间]]。
@@ -49,6 +63,38 @@
 
 完整堆更新与重开节点实现见 [[16_编程与数据结构/图搜索#A* 主循环]]。导航把可行走连接与区域代价输入搜索，结果再进入走廊与漏斗；扩展节点数和路线成本分别记录。
 
+以下最小机制片段演示导航层向图搜索提供的多边形邻接过滤、区域边代价与可采纳启发下界契约（坐标单位为世界米，支持动态门过滤与网格外连接开销）：
+
+```cpp
+struct NavEdge {
+    uint32_t toPoly;
+    uint32_t areaType;
+    float metricLength;     // 门户中心间世界距离 (m)
+    bool isOffMeshLink;     // 跳跃 / 电梯 / 传送等网格外连接
+    bool passableNow;       // 门锁与动态连通性当前状态
+};
+
+struct NavQueryFilter {
+    float areaCostScale[8]; // 各地形区域代价倍率 (>= 1.0f)
+    float minAreaScale;     // 全局最小倍率，保证启发式下界可采纳
+    bool allowOffMeshLinks;
+    bool hasTeleportShortcut;
+};
+
+float evaluateNavEdgeCost(const NavEdge& edge, const NavQueryFilter& filter) {
+    if (!edge.passableNow) return std::numeric_limits<float>::infinity();
+    if (edge.isOffMeshLink && !filter.allowOffMeshLinks) {
+        return std::numeric_limits<float>::infinity();
+    }
+    return edge.metricLength * filter.areaCostScale[edge.areaType];
+}
+
+float admissibleHeuristic(Vec3 polyPos, Vec3 goalPos, const NavQueryFilter& filter) {
+    if (filter.hasTeleportShortcut) return 0.0f; // 含传送捷径时启发下界退化为 0
+    return length(goalPos - polyPos) * filter.minAreaScale;
+}
+```
+
 ### 交互目标与导航投影
 
 见[[20_游戏AI/导航目标投影#交互目标与导航投影]]。
@@ -60,6 +106,36 @@
 ### 查询快照与采用
 
 见[[20_游戏AI/导航动作交接#查询快照与采用]]。
+
+以下机制片段描述异步走廊查询快照的数据结构与采用入口版本核验（输入为查询阶段捕获的瓦片、门状态及目标版本读集，世界长度单位为米）：
+
+```cpp
+struct VersionStamp { uint32_t id; uint64_t version; };
+
+struct CorridorCandidate {
+    uint64_t queryId;
+    float agentRadiusM;                    // 本次查询绑定的角色体型半径 (m)
+    std::vector<uint32_t> polyCorridor;    // 相邻可行走多边形序列
+    std::vector<VersionStamp> tileVersions;
+    std::vector<VersionStamp> doorVersions;
+    uint64_t targetVersion;
+};
+
+enum class CorridorAdoptResult { Adopted, StaleTileOrDoor, StaleTarget, ResourceBusy };
+
+CorridorAdoptResult adoptCorridor(const CorridorCandidate& cand, const NavWorldState& world,
+                                  uint64_t latestTargetVersion, bool controllerIdle) {
+    if (cand.targetVersion != latestTargetVersion) return CorridorAdoptResult::StaleTarget;
+    for (const auto& tv : cand.tileVersions) {
+        if (world.tileVersion(tv.id) != tv.version) return CorridorAdoptResult::StaleTileOrDoor;
+    }
+    for (const auto& dv : cand.doorVersions) {
+        if (world.doorVersion(dv.id) != dv.version) return CorridorAdoptResult::StaleTileOrDoor;
+    }
+    if (!controllerIdle) return CorridorAdoptResult::ResourceBusy;
+    return CorridorAdoptResult::Adopted;
+}
+```
 
 ## 路线几何与速度规划
 
@@ -162,6 +238,36 @@
 - 漏斗正确性：输出路径的每一段必须完全位于走廊多边形并集内，将线段与门户及多边形边界求交，检查整段覆盖；端点或有限采样点在内部只是辅助检查。
 - 避障压测三场景：对称迎面、窄门对冲、环形围堵，固定种子运行并统计死锁次数与平均绕行时间，作为避障参数的回归基线。
 - 分帧调度下统计单帧寻路耗时峰值，超预算时确认是扩展节点上限生效还是请求被直接截断。
+
+以下参考实现用于导航回归校验中的启发函数分档对比与分帧扩展预算诊断（输入为同一测试图上的基准 Dijkstra 成本、各权重运行结果及单帧节点预算 `node_budget`）：
+
+```python
+from dataclasses import dataclass
+
+@dataclass
+class SearchAudit:
+    label: str           # 如 "h=0" / "admissible_h" / "weighted_1.5"
+    path_cost: float     # 路径总代价 (与边代价单位一致)
+    expanded_nodes: int
+    budget_exhausted: bool
+
+def audit_heuristic_tiers(dijkstra_cost, runs, node_budget, eps=1e-5):
+    report = []
+    for r in runs:
+        optimal_match = abs(r.path_cost - dijkstra_cost) <= eps
+        status = "budget_cap" if r.budget_exhausted else "completed"
+        if r.expanded_nodes > node_budget:
+            status = "budget_overflow"
+        ratio = r.path_cost / dijkstra_cost if dijkstra_cost > 0.0 else 1.0
+        report.append({
+            "tier": r.label,
+            "expanded": r.expanded_nodes,
+            "cost_ratio": round(ratio, 4),
+            "optimal_match": optimal_match,
+            "status": status,
+        })
+    return report
+```
 
 ## 实现与证据
 

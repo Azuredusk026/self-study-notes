@@ -1,6 +1,6 @@
 # 网格数据与GPU访问
 
-网格不是一组孤立的三角形。它是一套拓扑、顶点属性和索引数据。DCC 里的一个“点”进入引擎后，可能因为 UV 缝、硬边或材质边界拆成多个 GPU 顶点。
+网格由拓扑连接、顶点属性和索引数据共同组成。DCC 里的一个“点”进入引擎后，可能因为 UV 缝、硬边或材质边界拆成多个 GPU 顶点。
 
 ## Point、Vertex 与 Primitive
 
@@ -11,9 +11,21 @@
 - **Primitive** 表示三角形、多边形或曲线段，可保存材质 ID、组和面属性；
 - **Detail** 是整份几何只有一份的数据，例如导出设置或管线元数据。
 
-GPU Vertex Buffer 通常没有 Houdini 这种分层。导出器要把所需属性摊平成顶点记录。在传统单索引顶点输入中，同一位置对应的法线、切线、UV或颜色不同，就需要不同顶点记录。Vertex Pulling可分别索引属性，属于另一种数据布局。材质边界若只拆Draw且顶点属性相同，并不必然复制顶点。
+GPU Vertex Buffer 通常没有 Houdini 这种分层。导出器要把所需属性摊平成顶点记录。在传统单索引顶点输入中，同一位置对应的法线、切线、UV或颜色不同，就需要不同顶点记录。Vertex Pulling可分别索引属性，属于另一种数据布局。当材质边界仅划分独立 Draw 且边界两侧顶点属性相同时，这些顶点仍可共享同一份顶点记录。
 
-因此 DCC 显示的点数不等于引擎顶点数。检查资源预算时应看导入后的 Vertex Count，而不是只看建模软件里的面数。
+因此引擎导入后的 Vertex Count 通常高于 DCC 显示的点数。检查资源预算时应直接以导入后的 Vertex Count 为准，避免仅参考建模软件里的面数。
+
+```mermaid
+flowchart LR
+    DCC["DCC 几何分层\nPoint / Vertex / Primitive"] --> Flatten["面角属性展开\n按完整属性键去重拆分"]
+    Flatten --> Layout{"顶点布局"}
+    Layout -->|"主材质 Pass"| Inter["交错布局\n连续读取全属性"]
+    Layout -->|"Depth / Shadow / 动态位置"| Split["分离布局\n按流独立读取与更新"]
+    Inter --> Order["索引与重排\n16/32 位索引 + 缓存/Overdraw 权衡"]
+    Split --> Order
+    Order --> Upload["GPU Buffer 托管\n静态只读或飞行帧环形区 + Fence"]
+    Upload --> Contract["场景契约校验\nBounds、Submesh、Socket 与碰撞体"]
+```
 
 ### 面角属性展开
 
@@ -99,6 +111,14 @@ if (glUnmapBuffer(GL_ARRAY_BUFFER) == GL_FALSE) {
 
 `GL_MAP_UNSYNCHRONIZED_BIT` 表示应用保证这段存储不被 GPU 使用；它不会替应用解决冲突。安全做法是为飞行帧划分独立区间，并用 Fence 确认区间可以复用。在采用隐式同步的更新路径中，映射长时间等待可能来自CPU申请的区域仍被GPU占用；本片段请求不做这项同步，重叠使用时可能直接损坏结果，不能用“没有等待”证明安全。使用模式提示描述预期访问，真正的分配位置和重命名策略由实现决定，不能仅凭 `STATIC` 或 `DYNAMIC` 推断性能。
 
+| Buffer 更新与访问路径 | 适用数据特征 | 同步与冲突控制 | 主要代价与注意事项 |
+|---|---|---|---|
+| 静态初始化只读 | 创建后长期保持只读的静态网格 | 无需每帧同步 | 无法原地局部修改 |
+| `glBufferSubData` | 少量、偏移稳定的子区间更新 | 驱动隐式同步，必要时内部等待或拷贝 | 目标区仍被 GPU 读取时易引发管线停顿 |
+| `glMapBufferRange` (环形 + `UNSYNCHRONIZED`) | 每帧批量动态顶点或实例写入 | 应用划分飞行帧独立区间并用 Fence 回收 | 越界或重叠在用区会直接破坏数据，需校验映射与解映射结果 |
+| `glCopyBufferSubData` | GPU 侧跨缓冲整理或数据搬运 | 保持在设备端队列内完成同步 | 省去 CPU 回读开销，需管理源与目标缓冲区的访问屏障 |
+| 整块重提交 (Orphaning) | 整块高频替换的流式数据 | 驱动可分配新后备区解耦在用 Draw | 重命名策略与内存峰值依赖具体驱动实现 |
+
 ## Post-transform Vertex Cache
 
 GPU 处理一个索引后，会短暂缓存 Vertex Shader 输出。如果后续三角形很快再次引用这个索引，就能复用结果。
@@ -113,6 +133,43 @@ GPU 处理一个索引后，会短暂缓存 Vertex Shader 输出。如果后续�
 
 应按实际瓶颈选择，不存在对所有 Pass 都最优的唯一顺序。
 
+下面是一段 C++ 最小参考实现，输入 32 位三角形索引列表 `indices` 与固定缓存容量 `cacheSize`（槽位数），使用固定容量 LRU 模型统计缓存未命中次数与 ACMR，用于横向比较不同索引重排策略的局部性：
+
+```cpp
+struct VertexCacheStats
+{
+    uint32_t misses = 0;
+    float    acmr = 0.0f;
+};
+
+VertexCacheStats EvaluateLruPostTransformAcmr(
+    const std::vector<uint32_t>& indices, size_t cacheSize)
+{
+    std::vector<uint32_t> lru;
+    lru.reserve(cacheSize);
+    uint32_t misses = 0;
+
+    for (uint32_t idx : indices)
+    {
+        auto it = std::find(lru.begin(), lru.end(), idx);
+        if (it != lru.end())
+        {
+            lru.erase(it);
+        }
+        else
+        {
+            ++misses;
+            if (lru.size() == cacheSize && cacheSize > 0) lru.pop_back();
+        }
+        if (cacheSize > 0) lru.insert(lru.begin(), idx);
+    }
+
+    size_t triCount = indices.size() / 3;
+    float acmr = (triCount > 0) ? (float)misses / (float)triCount : 0.0f;
+    return { misses, acmr };
+}
+```
+
 ## 法线、硬边与 UV 缝
 
 平滑法线会在相邻面之间共享或平均方向。硬边需要同一位置保存不同法线，因此会拆顶点。UV 缝同理。
@@ -123,7 +180,7 @@ GPU 处理一个索引后，会短暂缓存 Vertex Shader 输出。如果后续�
 
 ## 简化网格的误差与数据约束
 
-简化不是随机删三角形。目标是在减少几何的同时控制形状误差、轮廓、UV、法线和蒙皮误差。
+网格简化按受约束的误差准则执行，目标是在减少几何的同时控制形状误差、轮廓、UV、法线和蒙皮误差。
 
 Quadric Error Metrics（QEM）会为平面约束建立二次误差。边折叠时，把两个顶点合并到新位置，并估计新位置到相关平面的累计误差：
 
@@ -140,6 +197,50 @@ $$
 例如只有平面x=1与z=2，点(2,3,4)的误差为1²+2²=5，y没有约束，因此A必然奇异。实现应识别这种平坦方向，避免把不稳定逆矩阵产生的远点写入网格。平面法线归一化后误差单位是长度平方；面积加权时还要明确额外权重。
 
 每次折叠更新邻接面和边候选，并拒绝面翻转、退化、非流形或被保护边界破坏。优先队列中的旧候选需要版本验证，不能在邻域变化后直接复用旧误差。
+
+下面是一段 C++ 机制片段，输入对称 4×4 二次误差矩阵的 10 个上三角系数 `q[10]`（按行存储 `q00..q03, q11..q13, q22..q23, q33`，长度单位平方）与边端点 `v0`、`v1`，先检测左上 3×3 矩阵行列式，在可逆时直接求解 `Ax = -b`，在奇异或病态时退化为比较端点与中点的最低误差位置：
+
+```cpp
+struct Vec3 { float x, y, z; };
+
+float EvalQuadric(const float q[10], Vec3 p)
+{
+    return q[0]*p.x*p.x + 2.0f*q[1]*p.x*p.y + 2.0f*q[2]*p.x*p.z + 2.0f*q[3]*p.x
+         + q[4]*p.y*p.y + 2.0f*q[5]*p.y*p.z + 2.0f*q[6]*p.y
+         + q[7]*p.z*p.z + 2.0f*q[8]*p.z + q[9];
+}
+
+Vec3 SolveQemCollapsePosition(const float q[10], Vec3 v0, Vec3 v1, float& outError)
+{
+    float a00 = q[0], a01 = q[1], a02 = q[2];
+    float a11 = q[4], a12 = q[5], a22 = q[7];
+    float det = a00 * (a11 * a22 - a12 * a12)
+              - a01 * (a01 * a22 - a12 * a02)
+              + a02 * (a01 * a12 - a11 * a02);
+    if (std::fabs(det) > 1e-8f)
+    {
+        float invDet = 1.0f / det;
+        float bx = -q[3], by = -q[6], bz = -q[8];
+        Vec3 opt = {
+            ((a11*a22 - a12*a12)*bx + (a02*a12 - a01*a22)*by + (a01*a12 - a02*a11)*bz) * invDet,
+            ((a02*a12 - a01*a22)*bx + (a00*a22 - a02*a02)*by + (a01*a02 - a00*a12)*bz) * invDet,
+            ((a01*a12 - a02*a11)*bx + (a01*a02 - a00*a12)*by + (a00*a11 - a01*a01)*bz) * invDet
+        };
+        outError = std::max(0.0f, EvalQuadric(q, opt));
+        return opt;
+    }
+    Vec3 mid = { 0.5f*(v0.x+v1.x), 0.5f*(v0.y+v1.y), 0.5f*(v0.z+v1.z) };
+    Vec3 candidates[3] = { v0, v1, mid };
+    Vec3 best = v0;
+    outError = std::max(0.0f, EvalQuadric(q, v0));
+    for (int i = 1; i < 3; ++i)
+    {
+        float e = std::max(0.0f, EvalQuadric(q, candidates[i]));
+        if (e < outError) { outError = e; best = candidates[i]; }
+    }
+    return best;
+}
+```
 
 实际工具还要保护：
 
@@ -165,11 +266,11 @@ Baking 本质是从低模表面沿 Cage 或投射方向查找高模表面，再�
 
 Bounds 是剔除、LOD、流送和空间查询的基础。静态网格通常可以离线计算紧致 AABB；蒙皮、顶点位移和 GPU 程序化动画若超出导入时 Bounds，物体会在仍可见时被错误剔除。
 
-解决方法不是无限放大 Bounds。过大的范围会降低视锥和遮挡剔除效率。应根据动画极值、风动幅度或位移参数计算保守但有限的范围，并用运行时可视化检查。
+盲目放大 Bounds 会降低视锥和遮挡剔除效率。应根据动画极值、风动幅度或位移参数计算保守但有限的范围，并用运行时可视化检查。
 
 一个网格按材质拆成多个 Submesh，通常意味着多个 Draw。把材质 ID 合并进同一 Shader 可以减少 Submesh，但会增加纹理数组、分支或实例数据复杂度。应同时看 Draw、材质变体和像素成本。
 
-渲染网格也不应直接等同于碰撞网格：
+渲染网格与碰撞网格承担不同职责，通常按用途分别配置：
 
 - Hero Asset 可以使用手工低模碰撞体；
 - 静态环境可使用简化 Mesh Collider；
@@ -195,7 +296,7 @@ Houdini节点网络以几何与属性构成可重复的数据流。可交付的H
 - 在引擎导入器查看实际 Vertex/Index Count、Submesh 和 Index Format。
 - 用 Frame Debugger 或 RenderDoc 检查绑定的 Buffer、Stride 和 Vertex Input。
 - 对比 DCC 点数与引擎顶点数，定位硬边、UV 缝和材质边界产生的拆分。
-- 检查简化前后的剪影、法线、UV、蒙皮和碰撞，不只比较面数。
+- 对比简化前后的面数之余，还应检查剪影、法线、UV、蒙皮和碰撞。
 - 用固定摄像机捕获不同 LOD，做差分图和 GPU 时间对照。
 
 CPU参考`flatten_corners`、`cache_misses`和`quadric_error`分别检查UV缝拆分、LRU计数与平面平方误差，见 [reference.py](../examples/revision_06_08/reference.py)，运行 `python -B 知识库/examples/revision_06_08/test_reference.py`。这些模型未执行网格简化器、C++布局编译、OpenGL映射或GPU捕获。

@@ -8,15 +8,15 @@
 
 ## 记录、执行与输出交接
 
-```text
-Renderer Feature.Create：建立材质和通道
-  → AddRenderPasses：按相机条件入队
-  → RecordRenderGraph：声明输入、输出和回调
-  → 图编译：剔除、分配、同步与合并
-  → 回调：读取 PassData，记录实际绘制
+```mermaid
+flowchart TD
+    U1["Renderer Feature.Create：建立材质和通道"] --> U2["AddRenderPasses：按相机条件入队"]
+    U2 --> U3["RecordRenderGraph：声明输入、输出和回调"]
+    U3 --> U4["图编译：剔除、分配、同步与合并"]
+    U4 --> U5["回调：读取 PassData，记录实际绘制"]
 ```
 
-Feature 的 `Create` 可能因编辑器重建多次调用，需处理已有资源。长期对象在 Dispose 时释放；图内纹理由图管理。旧式 `Execute` 路径不能直接当成渲染图回调使用。
+Feature 的 `Create` 可能因编辑器重建多次调用，需处理已有资源。长期对象在 Dispose 时释放；图内纹理由图管理。Render Graph 路径需通过 `SetRenderFunc` 注册回调，与旧式 `Execute` 路径分别适配。
 
 ## Feature与相机入口
 
@@ -43,7 +43,7 @@ public override void AddRenderPasses(
 }
 ```
 
-`CameraType.Game`筛选只回答是否为游戏相机，不能排除Overlay。若Base和Overlay都入队并各做一次强度0.5的颜色乘法，共享最终画面可能被处理成0.25；效果参数正确也会显得过暗。先明确设计为每个相机运行，还是仅在选定堆栈阶段运行，再按包版本提供的相机角色或最终解析标记筛选。记录相机ID、角色和输出颜色版本，才能把重复处理与材质公式错误分开。XR与动态分辨率由图资源描述接入。
+`CameraType.Game` 仅区分游戏相机与其他视图类型，仍会同时命中 Base 和 Overlay 相机。若Base和Overlay都入队并各做一次强度0.5的颜色乘法，共享最终画面可能被处理成0.25；效果参数正确也会显得过暗。先明确设计为每个相机运行，还是仅在选定堆栈阶段运行，再按包版本提供的相机角色或最终解析标记筛选。记录相机ID、角色和输出颜色版本，才能把重复处理与材质公式错误分开。XR与动态分辨率由图资源描述接入。
 
 ## 最小材质 Blit
 
@@ -89,9 +89,9 @@ public override void RecordRenderGraph(RenderGraph graph, ContextContainer frame
 
 `TextureDesc`复制输入的尺寸和格式，但普通`Texture2D`采样示例只适用于单采样源。开启MSAA时先确认输入已经resolve，再建立单采样目标；直接把多采样附件当作普通采样纹理会违反数据类型约定。XR增加数组切片，动态分辨率增加有效viewport与分配尺寸的差异，扩展时按所用包的Blitter采样宏与缩放规则分别验证。
 
-图内句柄表示这一帧的逻辑资源。相机颜色原先指向A，通道读取A、完整写B，然后把`cameraColor`设为B，后续消费者才沿B建立依赖。A与B是两份资源，输出交接不要求把B再复制回A。输出交接方式在[Blit文档的Avoid blitting back节](https://docs.unity3d.com/6000.0/Documentation/Manual/urp/render-graph-blit.html#avoid-blitting-back)有明确示例；2026-10-22核读。
+图内句柄表示这一帧的逻辑资源。相机颜色原先指向A，通道读取A、完整写B，然后把`cameraColor`设为B，后续消费者才沿B建立依赖。A 与 B 是两份独立资源，将 `cameraColor` 指向 B 即可完成输出交接，省去将 B 复制回 A 的额外拷贝。输出交接方式在[Blit文档的Avoid blitting back节](https://docs.unity3d.com/6000.0/Documentation/Manual/urp/render-graph-blit.html#avoid-blitting-back)有明确示例；2026-10-22核读。
 
-验收时先用恒等材质让B等于A，再去掉`cameraColor`交接观察剔除，最后恢复交接并加入效果。这样分别验证采样、图依赖和材质算法，而不会把三类问题混在一张黑图中。
+验收时先用恒等材质让B等于A，再去掉`cameraColor`交接观察剔除，最后恢复交接并加入效果，按此顺序可将采样、图依赖和材质算法拆开独立验证。
 
 ## 常见错误
 
@@ -100,6 +100,51 @@ public override void RecordRenderGraph(RenderGraph graph, ContextContainer frame
 把同一颜色同时作为采样源和附件写入可能构成反馈回路。通常分配不同输出或采用明确支持的 local read 路径。外部全局纹理发布还涉及依赖跟踪，优先使用明确的传递和引擎支持的全局声明接口。
 
 材质参数在记录后、执行前被其他相机修改，会让回调读到不符合该相机的状态。逐视图数据保存在 PassData 或受控参数缓冲中。
+
+下方 C# 机制片段面向 Unity 6.0 / URP 17，输入当前帧 `UniversalCameraData` 与单采样源纹理，演示在录制期按相机角色过滤并将逐视图参数快照至 `PassData`，再在执行回调通过 `MaterialPropertyBlock` 绑定，防止多相机录制相互覆盖共享材质属性。
+
+```csharp
+class PerViewPassData {
+    public TextureHandle Source;
+    public Material Material;
+    public MaterialPropertyBlock Props;
+    public float ViewIntensity;
+}
+
+public override void RecordRenderGraph(RenderGraph graph, ContextContainer frameData) {
+    var camData = frameData.Get<UniversalCameraData>();
+    var resData = frameData.Get<UniversalResourceData>();
+    if (!camData.resolveFinalTarget || resData.isActiveTargetBackBuffer) return; // 限定最终解析相机
+    TextureDesc desc = graph.GetTextureDesc(resData.activeColorTexture);
+    if (desc.msaaSamples != MSAASamples.None) return; // 单采样校验，避免误采 MSAA 附件
+    desc.name = "IsolatedPerViewColor";
+    desc.clearBuffer = false;
+    TextureHandle dst = graph.CreateTexture(desc);
+    using (var builder = graph.AddRasterRenderPass<PerViewPassData>("PerViewColor", out var data)) {
+        data.Source = resData.activeColorTexture;
+        data.Material = m_material;
+        data.Props = m_propertyBlock;
+        data.ViewIntensity = ComputeCameraIntensity(camData.camera); // 录制期快照逐视图标量
+        builder.UseTexture(data.Source, AccessFlags.Read);
+        builder.SetRenderAttachment(dst, 0, AccessFlags.Write);
+        builder.SetRenderFunc((PerViewPassData d, RasterGraphContext ctx) => {
+            d.Props.SetTexture(kBlitTextureId, d.Source);
+            d.Props.SetVector(kBlitScaleBiasId, new Vector4(1, 1, 0, 0));
+            d.Props.SetFloat(kIntensityId, d.ViewIntensity);
+            ctx.cmd.DrawProcedural(Matrix4x4.identity, d.Material, 0, MeshTopology.Triangles, 3, 1, d.Props);
+        });
+    }
+    resData.cameraColor = dst;
+}
+```
+
+| 典型异常现象 | 根因与机制解释 | 定位工具与排查手段 | 契约修复方式 |
+|---|---|---|---|
+| 通道在捕获中完全不可见 | 相机筛选未命中、`isActiveTargetBackBuffer` 早退或输出无消费者被剔除 | Render Graph Viewer 查看入队与剔除标记，核对早退诊断日志 | 确认中间纹理配置，并通过 `resources.cameraColor = destination` 完成交接 |
+| 画面过暗或效果重复叠加 | `CameraType.Game` 同时命中 Base 与 Overlay 相机重复执行 | 记录相机 ID、角色与颜色版本，用恒等材质核对单次增益 | 按相机堆栈角色或最终解析标记精确限制入队范围 |
+| 边缘黑带、画面拉伸或单眼缺失 | RTHandle 分配尺寸大于有效视口，或 XR 切片 / MSAA 采样不匹配 | Frame Debugger 检查输入尺寸、样本数、数组切片与缩放向量 | 采用官方 Blitter 路径与缩放约定，MSAA 源先 Resolve 再普通采样 |
+| 读写同纹理报错或出现花屏 | 同一 `TextureHandle` 同时声明为采样输入与写入附件构成反馈环 | Render Graph Viewer 检查单个 Pass 的读写句柄集合 | 分配独立输出纹理写入后切换 `cameraColor`，或走明确支持的 Local Read |
+| 多相机场景下参数串味 | 录制与执行之间共享修改了同一材质属性 | 构建双相机场景对比两次执行回调绑定的参数值 | 将逐视图参数写入 `PassData` 或独立受控参数缓冲 |
 
 ## Frame Debugger 与图查看器
 

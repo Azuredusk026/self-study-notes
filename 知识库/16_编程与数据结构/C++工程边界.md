@@ -13,6 +13,14 @@
 
 对象借用决定B必须保留多久，模块关闭决定代码何时能卸载，资源收尾决定操作在哪个线程、按什么次序完成。阅读关闭协议前，先掌握接口篇的对象表、使用令牌、依赖边和唯一关闭记录。
 
+```mermaid
+flowchart LR
+    S1["1. 构建与 ABI 契约\n固定宽度结构体 / 版本与尺寸校验"] --> S2["2. 对象表与借用登记\n缓存 B 借用计数 / 唯一关闭记录"]
+    S2 --> S3["3. 模块停止与排空\n阻断新入口 / 等待后台任务 W 退出"]
+    S3 --> S4["4. 受限线程收尾\n线程 T 撤销异步 / 销毁窗口与 COM"]
+    S4 --> S5["5. 依赖逆序销毁与卸载\n销毁解码器 A → 释放缓存 B → 卸载模块 M"]
+```
+
 ## C++构建与模块边界
 
 详见 [[16_编程与数据结构/C++构建与对象模型#C++构建与模块边界]]。
@@ -65,6 +73,34 @@
 
 详见 [[16_编程与数据结构/插件接口与对象借用#C ABI契约]]。
 
+以下为跨模块 C ABI 入口与不透明句柄契约的最小参考实现，约定调用方填写结构体字节尺寸 `struct_size` 与接口版本号 `abi_version`，所有跨边界对象均以带代次的 16 字节句柄传递并成对创建与销毁：
+
+```cpp
+#include <cstdint>
+
+extern "C" {
+
+struct AssetDecoderCreateDesc {
+    uint32_t struct_size;   // 调用方写入 sizeof(AssetDecoderCreateDesc)
+    uint32_t abi_version;   // 宿主与插件协商的 ABI 版本号
+    uint64_t cache_handle;  // 宿主管理的缓存 B 不透明句柄
+    void*    owner_window;  // 界面线程 T 的宿主窗口上下文
+};
+
+struct AssetDecoderHandle {
+    uint64_t object_id;     // 宿主对象表槽位标识
+    uint32_t generation;    // 防悬空复用的对象代次
+    uint32_t reserved;      // 显式填充以保持 16 字节对齐
+};
+
+// 返回 0 表示成功，非 0 返回稳定错误码；分配方提供成对释放入口
+int32_t plugin_create_decoder(const AssetDecoderCreateDesc* desc,
+                              AssetDecoderHandle* out_handle);
+int32_t plugin_destroy_decoder(AssetDecoderHandle handle);
+
+} // extern "C"
+```
+
 ## 接口结构的版本协商
 
 详见 [[16_编程与数据结构/插件接口与对象借用#接口结构的版本协商]]。
@@ -85,6 +121,41 @@
 
 详见 [[16_编程与数据结构/插件接口与对象借用#关闭记录与执行权]]。
 
+以下宿主对象表与唯一关闭记录机制片段（最小参考实现）以对象槽位 `object_id`、代次 `generation` 与缓存依赖标识 `dep_cache_id` 为输入，在同一互斥锁内维护借用计数并确保并发关闭请求中仅首个调用取得唯一关闭执行权：
+
+```cpp
+#include <cstdint>
+#include <mutex>
+#include <vector>
+
+struct HostObjectSlot {
+    uint64_t object_id = 0;
+    uint32_t generation = 0;
+    uint32_t borrow_count = 0;
+    uint64_t dep_cache_id = 0;  // 解码器 A 借用的缓存 B 标识
+    bool     closing = false;
+};
+
+class HostObjectTable {
+    std::mutex mu_;
+    std::vector<HostObjectSlot> slots_;
+public:
+    bool try_borrow(uint64_t id, uint32_t gen) {
+        std::lock_guard lk(mu_);
+        if (id >= slots_.size() || slots_[id].generation != gen || slots_[id].closing) return false;
+        ++slots_[id].borrow_count;
+        return true;
+    }
+    bool claim_unique_close(uint64_t id, uint32_t gen, uint64_t& out_dep_id) {
+        std::lock_guard lk(mu_);
+        if (id >= slots_.size() || slots_[id].generation != gen || slots_[id].closing) return false;
+        slots_[id].closing = true; // 唯一关闭记录：仅首个调用取得执行权
+        out_dep_id = slots_[id].dep_cache_id;
+        return true;
+    }
+};
+```
+
 ## 模块关闭与停止请求
 
 详见 [[16_编程与数据结构/插件关闭与卸载#模块关闭与停止请求]]。
@@ -96,6 +167,43 @@
 ## 清理线程与关闭派发
 
 详见 [[16_编程与数据结构/线程受限资源的关闭#清理线程与关闭派发]]。
+
+以下受限线程关闭派发机制片段（最小参考实现）以目标线程标识 `owner_thread_id` 与模块代次 `module_gen` 为输入，核对当前线程亲和性与模块代次后执行窗口与接口收尾，并将步骤结果写入对账表：
+
+```cpp
+#include <atomic>
+#include <cstdint>
+#include <functional>
+#include <thread>
+
+struct CloseStepTicket {
+    uint64_t module_gen;
+    std::thread::id owner_thread_id;
+    std::function<int32_t()> teardown_fn; // 在目标线程 T 执行窗口与 COM 释放
+};
+
+class AffinityCloseDispatcher {
+    std::atomic<uint64_t> active_module_gen_{1};
+    std::function<void(std::function<void()>)> post_to_ui_;
+    std::function<void(uint64_t, int32_t)> record_receipt_;
+public:
+    void dispatch_teardown(CloseStepTicket ticket) {
+        const std::thread::id target_tid = ticket.owner_thread_id;
+        auto run = [this, t = std::move(ticket)]() {
+            if (active_module_gen_.load(std::memory_order_acquire) != t.module_gen) {
+                record_receipt_(t.module_gen, -1); // 过时代次直接拒绝并记账
+                return;
+            }
+            record_receipt_(t.module_gen, t.teardown_fn());
+        };
+        if (std::this_thread::get_id() == target_tid) {
+            run();
+        } else {
+            post_to_ui_(std::move(run));
+        }
+    }
+};
+```
 
 ## 异步撤销的结果对账
 

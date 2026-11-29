@@ -13,6 +13,47 @@
 
 先读动作身份与交接，再读状态机和行为树；需要目标选择时进入评分与规划，组合多个模型时继续阅读计划提交与终态处理；持久化需求进入日志与恢复。下列章节提供各机制的直接入口。
 
+```mermaid
+flowchart TD
+    Snap["只读黑板快照\n(决策输入与动作交接)"] --> Util["目标门禁与效用评分\n(效用评分与目标规划)"]
+    Util --> Mode["HFSM 模式退出与进入\n(状态机与行为树)"]
+    Mode --> Plan["GOAP / HTN 搜索候选\n(效用评分与目标规划)"]
+    Plan --> Commit["版本、读集与容量核验\n(决策计划提交)"]
+    Commit --> BT["记忆型顺序行为树执行\n(状态机与行为树)"]
+    BT --> Ledger["宿主动作账本与独占资源\n(决策输入与动作交接)"]
+    Ledger -->|"完成 / 失败 / 取消回执"| Term["计划终态、保持与失败预算\n(计划终态与重规划)"]
+    Term -->|"同模式重规划"| Plan
+    Term -->|"超预算退回安全待机"| Mode
+    Ledger -.->|"全局序号日志 L 与纪元恢复"| Log["有序提交日志与崩溃恢复\n(决策日志与恢复)"]
+```
+
+以下最小机制片段概括单一调度器单轮决策的统一推进契约（每轮基于同一只读快照完成回执消费、目标裁决、模式切换与单次提交）：
+
+```cpp
+struct RoundCommit {
+    uint64_t roundId;
+    uint64_t eventCursor;
+    std::vector<CommandEnvelope> outboxCommands;
+    std::vector<QueryEnvelope> outboxQueries;
+};
+
+RoundCommit runDecisionRound(NpcDecisionState& npc, const FrozenEventBatch& batch,
+                             const WorldSnapshot& snap) {
+    RoundCommit commit{npc.nextRoundId++, batch.lastSeq, {}, {}};
+    consumeActionReceipts(npc, batch, snap);                  // 1. 消费回执与失效事件
+    TargetProposal prop = evaluateUtilityTargets(npc, snap);  // 2. 门禁与效用提出目标
+    if (prop.modeId != npc.activeMode.modeId) {
+        if (!stepHfsmExit(npc, snap, commit)) {               // 3. 推进旧模式退出与清理
+            return commit;                                    // 等待旧动作取消结清
+        }
+        enterNewModeAndEnqueuePlan(npc, prop, snap, commit);  // 4. 校验门禁并进入新模式
+    } else {
+        tickActivePlanAndTree(npc, snap, commit);             // 5. 推进当前计划采用或叶节点
+    }
+    return commit; // 调用方将状态差异、游标与出站表纳入单次持久提交
+}
+```
+
 ## 控制关系
 
 详见[[20_游戏AI/决策输入与动作交接#控制关系]]。
@@ -32,6 +73,38 @@
 ### 动作实例与独占资源
 
 详见[[20_游戏AI/决策输入与动作交接#动作实例与独占资源]]。
+
+以下机制片段描述动作执行身份与独占资源所有权账本的数据布局及冲突接纳判定（输入为命令身份 `cmdId`、模式实例与资源位掩码 `ResourceMask`）：
+
+```cpp
+enum ResourceBit : uint32_t {
+    ResLocomotion = 1u << 0, // 移动与路径跟随控制权
+    ResWeapon     = 1u << 1, // 武器开火与换弹动作权
+    ResInteract   = 1u << 2  // 场景机关与拾取交互权
+};
+
+struct ActionIdentity {
+    uint64_t modeInstId;
+    uint32_t planGen;
+    uint64_t cmdId;
+    uint64_t instId;       // 宿主接纳后分配的唯一运行实例 ID
+    uint32_t resourceMask; // 本实例独占的资源位集合
+};
+
+struct ResourceLedger {
+    uint64_t ownerBySlot[3] = {0, 0, 0}; // 0 表示该资源槽当前空闲
+
+    bool tryAcquire(const ActionIdentity& id) {
+        for (int s = 0; s < 3; ++s) {
+            if ((id.resourceMask & (1u << s)) && ownerBySlot[s] != 0) return false;
+        }
+        for (int s = 0; s < 3; ++s) {
+            if (id.resourceMask & (1u << s)) ownerBySlot[s] = id.instId;
+        }
+        return true;
+    }
+};
+```
 
 ### 执行身份
 
@@ -100,6 +173,37 @@
 ## 组合调度与提交
 
 详见[[20_游戏AI/决策计划提交#组合调度与提交]]。
+
+以下参考实现展示候选计划采用入口的身份对齐、读集版本核验与原子安装逻辑（输入为当前模式规划上下文、异步返回的候选计划与最新黑板只读快照）：
+
+```cpp
+enum class AdoptStatus { Adopted, StaleIdentity, ReadSetMismatch, WaitingCapacity };
+
+struct ReadSetEntry { uint32_t factKey; uint64_t observedVersion; };
+
+struct PlanCandidate {
+    uint64_t modeInstId;
+    uint32_t planGen;
+    std::vector<ReadSetEntry> readSet;
+    std::vector<uint32_t> atomicSteps;
+};
+
+AdoptStatus tryAdoptPlan(ModePlanContext& ctx, const PlanCandidate& cand,
+                         const WorldSnapshot& snap, bool resourcesFree) {
+    if (cand.modeInstId != ctx.modeInstId || cand.planGen != ctx.planGen) {
+        return AdoptStatus::StaleIdentity;
+    }
+    for (const auto& entry : cand.readSet) {
+        if (snap.factVersion(entry.factKey) != entry.observedVersion) {
+            return AdoptStatus::ReadSetMismatch;
+        }
+    }
+    if (!resourcesFree) return AdoptStatus::WaitingCapacity;
+    ctx.installedSteps = cand.atomicSteps;
+    ctx.phase = PlanPhase::Executing;
+    return AdoptStatus::Adopted;
+}
+```
 
 ### 模式进入与规划交接
 

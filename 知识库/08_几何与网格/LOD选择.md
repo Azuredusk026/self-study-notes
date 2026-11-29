@@ -16,9 +16,41 @@ h是近似平行于屏幕竖轴的世界高度，z是正的视空间轴向深度
 
 若离线简化误差上界为e米，可估计屏幕误差 `e_px ≈ e*H/(2*z*tan(θ/2))`，H为输出像素高度。它把物体尺寸进一步转成该级损失是否可见。包围体跨越近平面、巨大深度跨度或相机进入物体时，应使用保守投影或强制细节层。
 
+下面是一段 C++ 最小参考实现，输入世界空间包围球 `(centerWS, radiusMeters)`、相机世界位置与单位前向向量、垂直视场角 `fovYRad`（弧度）、近平面 `nearPlaneMeters` 及视口像素高度 `viewportHeightPx`，先以视空间轴向深度检查跨近平面与相机进入球体情形，再返回保守屏幕比例与像素简化误差：
+
+```cpp
+struct LodProjectionMetrics
+{
+    float screenFraction;   // 包围体近似屏幕高度占比
+    float errorPixels;      // 离线几何误差对应的屏幕像素误差
+    bool  forceHighestLod;  // 相机位于包围球内或跨越近平面时置位
+};
+
+LodProjectionMetrics EvaluateLodScreenMetrics(
+    const float centerWS[3], float radiusMeters, float meshErrorMeters,
+    const float camPosWS[3], const float camForwardWS[3],
+    float fovYRad, float nearPlaneMeters, float viewportHeightPx)
+{
+    float dx = centerWS[0] - camPosWS[0];
+    float dy = centerWS[1] - camPosWS[1];
+    float dz = centerWS[2] - camPosWS[2];
+    float axialZ = dx * camForwardWS[0] + dy * camForwardWS[1] + dz * camForwardWS[2];
+    float distSq = dx * dx + dy * dy + dz * dz;
+
+    if (distSq <= radiusMeters * radiusMeters || (axialZ - radiusMeters) <= nearPlaneMeters)
+        return { 1.0f, viewportHeightPx, true };
+
+    float denom = 2.0f * axialZ * std::tan(0.5f * fovYRad);
+    float invDenom = 1.0f / std::max(denom, 1e-5f);
+    float screenFraction = (2.0f * radiusMeters) * invDenom;
+    float errorPixels = meshErrorMeters * viewportHeightPx * invDenom;
+    return { screenFraction, errorPixels, false };
+}
+```
+
 ## LOD的简化对象
 
-LOD 不只调整三角形：
+LOD 策略同时覆盖几何、材质、动画与着色多项预算：
 
 - 减少轮廓影响较小的边和内部结构；
 - 降低圆柱段数、枝干分段和小装饰数量；
@@ -27,7 +59,7 @@ LOD 不只调整三角形：
 - 切换较便宜的 Shader、阴影或透明策略；
 - 在远处换成 Impostor/Billboard，最后完全剔除。
 
-植被远景应优先保留主干和树冠轮廓。可按枝干层级裁减末级小枝，再与整体简化比较轮廓和时域稳定性；随机删除并不保证更稳定。裁叶后可略微放大保留叶簇，补偿视觉密度。
+植被远景应优先保留主干和树冠轮廓。可按枝干层级裁减末级小枝，再与整体简化比较轮廓和时域稳定性；随机删面容易引入不规则闪烁，时域稳定性较差。裁叶后可略微放大保留叶簇，补偿视觉密度。
 
 ## 切换、Cross Fade 与 Hysteresis
 
@@ -39,7 +71,44 @@ Hysteresis 为进入和退出阈值留出差值，避免摄像机在边界附近
 
 例如过渡进度t从0到1，旧LOD在每个像素保留`noise>=t`，新LOD保留`noise<t`，两者使用同一份[0,1)噪声。理想对齐位置处，任一像素恰好有一层保留，t=0.25时约四分之一交给新层。若两层使用独立噪声，就可能同时保留或同时丢弃，产生覆盖过亮或孔洞。
 
-两级网格的几何并不完全重合，互补阈值也不能严格保证真实轮廓覆盖守恒。屏幕噪声可能随运动闪烁，时域累积会影响过渡观感；阴影通道还需明确采用哪个进度。过渡期间两层都被提交，像素裁剪只减少部分后续工作，不会免去全部顶点与Draw成本。
+两级网格的几何表面存在位置偏差，即使使用互补阈值，真实轮廓的像素覆盖仍可能出现轻微波动。屏幕噪声可能随运动闪烁，时域累积会影响过渡观感；阴影通道还需明确采用哪个进度。过渡期间两层网格都会被提交，像素裁剪仅减少部分片元着色开销，顶点处理与Draw提交成本仍由两级共同承担。
+
+下面是一段 HLSL 机制片段，输入屏幕像素坐标 `pixelPos`（来自 `SV_Position.xy`）、过渡进度 `fadeProgress`（`[0,1]`）与层角色标志 `isIncomingLod`，让新旧两级 LOD 读取同一份 `[0,1)` 屏幕噪声并执行严格互补裁剪：
+
+```hlsl
+float InterleavedGradientNoise01(float2 pixelPos)
+{
+    float3 magic = float3(0.06711056, 0.00583715, 52.9829189);
+    return frac(magic.z * frac(dot(pixelPos, magic.xy)));
+}
+
+void ClipLodDitherCrossFade(float2 pixelPos, float fadeProgress, bool isIncomingLod)
+{
+    float t = saturate(fadeProgress);
+    if (t <= 0.0)
+    {
+        if (isIncomingLod) clip(-1.0);
+        return;
+    }
+    if (t >= 1.0)
+    {
+        if (!isIncomingLod) clip(-1.0);
+        return;
+    }
+
+    float noise = InterleavedGradientNoise01(floor(pixelPos));
+    // 旧 LOD 保留 noise >= t，新 LOD 保留 noise < t，避免像素双留或空洞
+    float keepMetric = isIncomingLod ? (t - noise) : (noise - t);
+    clip(keepMetric - (isIncomingLod ? 1e-6 : 0.0));
+}
+```
+
+| 切换与过渡方式 | 提交与绘制开销 | 视觉与时域特征 | 核心约束与排查点 |
+|---|---|---|---|
+| 硬切换 (Hard Switch) | 恒定单层 Draw 与顶点开销 | 切换瞬间易出现轮廓或明暗 Pop | 依赖屏幕误差阈值与滞回抑制边界抖动 |
+| Dither Cross Fade | 过渡期双层顶点与 Draw 提交，片元互补裁剪 | 沿用不透明深度路径，过渡依赖屏幕噪声分布 | 两层共用同一 `[0,1)` 噪声，核查 TAA 闪烁与阴影进度 |
+| Alpha Cross Fade | 过渡期双层提交，片元全量混合 | 过渡柔和，但在密集植被处会放大 Overdraw | 需独立排序与深度写入策略，严控过渡区间宽度 |
+| 远景 Impostor / 剔除 | 压缩顶点预算，转向纹理采样与 Alpha 覆盖 | 远距离维持树冠剪影与集群密度 | 切换点需对齐 Bounds、曝光、法线、阴影与风相位 |
 
 ## 几何与材质细节同步
 
@@ -50,7 +119,7 @@ Hysteresis 为进入和退出阈值留出差值，避免摄像机在边界附近
 - 细线、铁丝和小孔时隐时现；
 - 纹理仍保持高分辨率，几何省下的成本被带宽抵消。
 
-植被可使用 Alpha-to-Coverage、保 Alpha Coverage 的 Mip 生成或远景专用贴图。阈值补偿需要检查不同背景和 MSAA 设置，不能只在一张截图上调好。
+植被可使用 Alpha-to-Coverage、保 Alpha Coverage 的 Mip 生成或远景专用贴图。阈值补偿需要在不同背景和 MSAA 设置下联合检验，避免仅凭单张静态截图定参。
 
 ## LOD预算
 
@@ -62,9 +131,26 @@ Hysteresis 为进入和退出阈值留出差值，避免摄像机在边界附近
 - 地形关注纹理采样、Tile 流送和远景几何；
 - 移动端还要检查带宽、热降频和内存峰值。
 
-同一 LOD 方案在 1080p 手机、4K PC 和 VR 双眼中产生的屏幕误差不同。最终阈值应成为平台质量档配置，而不是只存在于 DCC 导出预设。
+同一 LOD 方案在 1080p 手机、4K PC 和 VR 双眼中产生的屏幕误差不同。最终阈值应纳入平台质量档配置，由引擎按目标设备动态读取，脱离单一 DCC 导出预设的硬编码。
 
 ## 带滞回的 LOD 选择
+
+```mermaid
+flowchart TD
+    In["包围体与相机参数 (h, z, FOV)"] --> Near{"包围体跨近平面\n或相机在内部"}
+    Near -->|"是"| Force["保守投影或强制高细节 LOD0"]
+    Near -->|"否"| Proj["计算屏幕比例 s 与像素误差 e_px"]
+    Proj --> Hyst["滞回比较 (enterLower ± hysteresis)\n逐级步进支持瞬移跨级"]
+    Hyst --> Stream{"目标 LOD 资源\n是否已驻留"}
+    Stream -->|"未驻留"| Fallback["回退已驻留层并触发流送"]
+    Stream -->|"已驻留"| Trans{"过渡策略"}
+    Trans -->|"硬切换"| Single["单层提交 (成本稳定)"]
+    Trans -->|"Cross Fade"| Dual["双层提交 + 共享噪声互补裁剪"]
+    Force --> Out["同步几何、材质 Mip、动画与着色预算"]
+    Fallback --> Out
+    Single --> Out
+    Dual --> Out
+```
 
 以下C++宿主片段输入有限非负screenFraction，阈值严格降序，长度M表示M+1个LOD；currentLod位于[0,M]，hysteresis非负且小于最小阈值。滞回让进入和退出使用不同边界：
 
@@ -81,7 +167,7 @@ int SelectLod(float screenFraction, int currentLod,
 }
 ```
 
-例如阈值0.20、滞回0.02，从LOD0下降要低于0.18，从LOD1返回要高于0.22。0.19与0.21都保持当前层。相机瞬移可一次跨越多个阈值，因此使用循环而非单次判断。阈值单位必须与screenFraction一致。滞回区间过大，会让对象长时间停留在不合适的 LOD；没有滞回时，相机在阈值附近抖动会造成频繁切换。验证应记录每秒 LOD 切换次数，并用缓慢往返相机检查进入与退出边界。
+例如阈值0.20、滞回0.02，从LOD0下降要低于0.18，从LOD1返回要高于0.22。0.19与0.21都保持当前层。相机瞬移可一次跨越多个阈值，因此函数通过循环连续步进，在单帧内直接落到目标层级。阈值单位必须与screenFraction一致。滞回区间过大，会让对象长时间停留在不合适的 LOD；没有滞回时，相机在阈值附近抖动会造成频繁切换。验证应记录每秒 LOD 切换次数，并用缓慢往返相机检查进入与退出边界。
 
 ## 验证方法
 

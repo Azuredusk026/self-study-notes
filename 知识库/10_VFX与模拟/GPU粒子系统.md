@@ -43,7 +43,7 @@ $$
 \mathbf{x}_{t+\Delta t}=\mathbf{x}_t+\mathbf{v}_{t+\Delta t}\Delta t
 $$
 
-它足以表现重力、风、Drag 和简单吸引力。视觉特效优先稳定、可控，不要求严格守恒。
+它足以表现重力、风、Drag 和简单吸引力。视觉特效以数值稳定和美术可控为优先，接受近似积分误差。
 
 大 `Delta Time` 会导致高速粒子穿过碰撞体。可以限制最大步长、增加 Substep，或对高速轨迹使用 Sweep。
 
@@ -64,7 +64,7 @@ CPU 模拟后仍要把实例数据上传 GPU。数量很大时，模拟和上传
 
 ### GPU 粒子池
 
-GPU 粒子通常预分配固定容量的结构化缓冲，不在每帧动态创建对象。常见资源：
+GPU 粒子通常预分配固定容量的结构化缓冲，以静态槽位池替代逐帧动态分配。常见资源：
 
 - 粒子状态 Pool；
 - 存活列表；
@@ -77,6 +77,43 @@ GPU 粒子通常预分配固定容量的结构化缓冲，不在每帧动态创�
 空闲列表保存可复用槽位。发射从空闲列表取索引并初始化；更新遍历存活列表，仍存活的写入下一帧存活列表，死亡的归还空闲列表。
 
 这相当于 GPU 上的对象池和流压缩。Append/Consume 缓冲或原子计数器可以管理数量，但原子竞争和无序写仍需控制。
+
+以下 HLSL 最小参考实现给出固定槽位粒子池的结构体布局与无下溢 CAS 发射 Pass：输入发射数量 `_EmitCount`、发射器原点 `_EmitterOriginWS`（单位：米）与随机种子 `_EmitterSeed`，通过原子比较交换从空闲列表安全领取槽位并分配全局唯一稳定 ID。
+
+```hlsl
+// 最小参考实现：固定槽位粒子池布局与无下溢 CAS 发射 Pass（世界空间，米 / 秒）
+struct ParticleSlot {
+    float3 positionWS; float age;
+    float3 velocityWS; float lifetime;
+    uint   stableId;   uint  flags;
+};
+
+RWStructuredBuffer<ParticleSlot> _ParticlePool;
+RWStructuredBuffer<uint>         _FreeList;
+RWStructuredBuffer<uint>         _AliveList;
+RWByteAddressBuffer              _Counters; // 0: FreeCount, 4: AliveCount, 8: NextId
+
+[numthreads(64, 1, 1)]
+void EmitParticlesCS(uint tid : SV_DispatchThreadID)
+{
+    if (tid >= _EmitCount) return;
+    uint curFree = _Counters.Load(0);
+    while (curFree > 0) {
+        uint prevFree;
+        _Counters.InterlockedCompareExchange(0, curFree, curFree - 1, prevFree);
+        if (prevFree == curFree) break;
+        curFree = prevFree;
+    }
+    if (curFree == 0) return;
+
+    uint slot = _FreeList[curFree - 1];
+    uint stableId, aliveIdx;
+    _Counters.InterlockedAdd(8, 1, stableId);
+    _ParticlePool[slot] = InitParticleFromSeed(stableId, _EmitterSeed, _EmitterOriginWS);
+    _Counters.InterlockedAdd(4, 1, aliveIdx);
+    _AliveList[aliveIdx] = slot;
+}
+```
 
 ### 一帧 GPU 模拟
 
@@ -92,6 +129,19 @@ GPU 粒子通常预分配固定容量的结构化缓冲，不在每帧动态创�
 8. 间接绘制。
 
 Pass 间缓冲从 UAV Write 变为 SRV/Indirect Read 时需要正确屏障。漏同步可能表现为随机丢粒子或读取上一帧数据。
+
+```mermaid
+flowchart LR
+    Reset["1. 清零计数器\n(AliveCount = 0)"] --> Emit["2. 发射 Pass\n(消费 Request 与空闲槽)"]
+    FreePool["空闲列表\n(FreeList)"] -->|"领取空闲槽"| Emit
+    Emit --> Sim["3. 更新与碰撞 Pass\n(积分、寿命与事件)"]
+    AlivePrev["上帧存活列表\n(AlivePrev)"] --> Sim
+    Sim -->|"存活: 原子压紧"| AliveCurr["本帧存活列表\n(AliveCurr)"]
+    Sim -->|"死亡: 单次归还"| FreePool
+    AliveCurr --> Sort["4. 剔除与可选排序\n(视图深度键)"]
+    Sort --> Args["5. 写 Indirect Args\n(UAV 到 Indirect 屏障)"]
+    Args --> Draw["6. 间接绘制\n(Billboard / Mesh / Ribbon)"]
+```
 
 ### GPU 粒子更新
 
@@ -146,7 +196,7 @@ Ribbon/Trail 按历史点生成带状网格。Catmull-Rom 等曲线可平滑轨�
 
 ### 轨迹材质与连续采样
 
-Trail UV 常用 U 表示沿轨迹累计距离，V 表示横向。按累计距离而不是点序号铺 UV，可以避免采样密度变化时纹理伸缩。
+Trail UV 常用 U 表示沿轨迹累计距离，V 表示横向。按沿轨迹累计距离映射 U 坐标，可使纹理尺度与物理长度绑定，在采样密度变化时保持纹理比例稳定。
 
 转弯处宽度方向可能翻转。生成网格时应保持连续标架，或使用面向相机的轨带并处理相机方向接近平行时的退化。
 
@@ -159,12 +209,48 @@ Trail UV 常用 U 表示沿轨迹累计距离，V 表示横向。按累计距离
 
 GPU 可生成视图深度排序键，再用基数排序、双调排序或并行合并。排序成本随粒子数量增长，且会额外读写缓冲。
 
-并非所有粒子都要严格排序：
+不同混合模式与效果类型对排序精度要求各异：
 
 - 在统一混合方程、无额外深度副作用时，纯加法或纯乘法混合可交换顺序；
 - 烟雾可接受近似分桶；
 - 小而快速的火星可以关闭排序；
 - 关键透明层再使用精确排序。
+
+以下 HLSL 机制片段演示半透明粒子的视图深度降序排序键生成与间接绘制参数回填：输入世界空间粒子槽位 `_ParticlePool`、存活列表 `_AliveList`、观察矩阵 `_ViewMatrix` 与池上限 `_MaxCapacity`（视图深度单位：米），将正线性深度转换为无符号升序基数排序对应的从后向前键值，同时由 0 号线程把存活实例数限幅写入间接绘制参数缓冲。
+
+```hlsl
+// 机制片段：视图深度降序排序键生成与间接绘制参数回填（世界空间 -> 观察空间，单位：米）
+struct ParticleSortKey { uint depthKeyDesc; uint slotIndex; };
+RWStructuredBuffer<ParticleSortKey> _SortKeys;
+RWByteAddressBuffer                 _IndirectArgs; // 0:VertCnt, 4:InstCnt, 8:StartVert, 12:StartInst
+
+uint FloatToDescendingSortKey(float positiveDepth)
+{
+    // 非负 IEEE-754 浮点数按位取反后，无符号升序基数排序对应从后向前顺序
+    float safeDepth = (isfinite(positiveDepth) && positiveDepth > 0.0) ? positiveDepth : 0.0;
+    return ~asuint(safeDepth);
+}
+
+[numthreads(64, 1, 1)]
+void BuildSortKeysAndArgsCS(uint tid : SV_DispatchThreadID)
+{
+    uint safeAlive = min(_Counters.Load(4), _MaxCapacity);
+    if (tid == 0u)
+    {
+        _IndirectArgs.Store4(0, uint4(6u, safeAlive, 0u, 0u)); // 6 顶点 Billboard + 限幅实例数
+    }
+    if (tid >= safeAlive) return;
+
+    uint slot = _AliveList[tid];
+    float3 posVS = mul(_ViewMatrix, float4(_ParticlePool[slot].positionWS, 1.0)).xyz;
+    float linearDepth = isfinite(posVS.z) ? abs(posVS.z) : 0.0;
+
+    ParticleSortKey entry;
+    entry.depthKeyDesc = FloatToDescendingSortKey(linearDepth);
+    entry.slotIndex = slot;
+    _SortKeys[tid] = entry;
+}
+```
 
 ## 碰撞
 
@@ -177,6 +263,47 @@ CPU Physics 对数十万粒子过贵。GPU 粒子常用：
 - Hardware 射线查询：质量高但成本与平台支持需评估。
 
 深度碰撞要把粒子投影到屏幕 UV，比较粒子视图深度与场景深度，并用重建法线反射或衰减速度。相机外和被前景遮挡的碰撞都不可靠。
+
+以下 HLSL 机制片段演示屏幕空间深度碰撞响应：输入世界空间粒子位置 `posWS`（米）与速度 `velWS`（米每秒），经视图投影变换到屏幕 UV 后比较线性视图深度与厚度窗口 `_CollisionThickness`，并用重建世界法线计算反弹与切向摩擦衰减。
+
+```hlsl
+// 机制片段：屏幕空间深度碰撞与法线反弹（世界空间 -> 屏幕 UV，单位：米）
+void ResolveScreenDepthCollision(inout float3 posWS, inout float3 velWS, float restitution, float friction)
+{
+    float4 clipPos = mul(_ViewProjMatrix, float4(posWS, 1.0));
+    if (clipPos.w <= 1e-4) return;
+
+    float2 ndc = clipPos.xy / clipPos.w;
+    float2 screenUV = float2(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
+    if (any(screenUV < 0.0) || any(screenUV > 1.0)) return;
+
+    float rawDepth = _SceneDepthTex.SampleLevel(s_pointClamp, screenUV, 0).r;
+    float sceneLinearZ = LinearEyeDepth(rawDepth, _ZBufferParams);
+    float particleLinearZ = abs(mul(_ViewMatrix, float4(posWS, 1.0)).z);
+
+    float penetration = particleLinearZ - sceneLinearZ;
+    if (penetration > 0.0 && penetration < _CollisionThickness)
+    {
+        float3 nWS = normalize(ReconstructNormalWS(screenUV, _SceneDepthTex));
+        float vn = dot(velWS, nWS);
+        if (vn < 0.0)
+        {
+            float3 vNormal = nWS * vn;
+            float3 vTangent = velWS - vNormal;
+            velWS = vTangent * (1.0 - friction) - vNormal * restitution;
+            posWS += nWS * (penetration + 0.01);
+        }
+    }
+}
+```
+
+| 碰撞方案 | 空间覆盖范围 | 存储与更新开销 | 适用场景与主要边界 |
+|---|---|---|---|
+| 场景深度 | 当前相机可见表面 | 复用现有深度缓冲，零额外场存储 | 屏幕外与前景遮挡后方缺失，适合火花、雨滴等局部效果 |
+| SDF / 距离场 | 完整三维体积 | 需维护体素/全局场内存并随场景更新 | 支持体积碰撞、吸引与避障，适合大范围烟雾与法术 |
+| Heightfield | 连续地形或水面高度面 | 单张二维高度图，采样开销低 | 仅表达单值高度表面，适合地面落叶与水面交互 |
+| 解析图元 Collider | 少量球体、胶囊或平面 | 常量缓冲传参，求交极快 | 仅覆盖简化碰撞体，难以描述复杂建筑轮廓 |
+| 硬件射线查询 | 加速结构内全场景几何 | 需维护 BVH 与硬件光追管线 | 精度最高，受平台硬件支持与射线追踪预算约束 |
 
 ## Niagara 与 VFX Graph 的架构
 
@@ -194,7 +321,7 @@ GPU 事件可以在设备内驱动二级发射器，例如死亡火花生成小�
 
 ## 场数据与运动输入
 
-VFX 常用低成本场而不是完整物理：
+VFX 通常采用低开销空间场驱动运动，以控制实时计算预算：
 
 - 场景深度做屏幕空间碰撞和交界；
 - SDF 做体积碰撞、吸引和避障；
@@ -203,7 +330,7 @@ VFX 常用低成本场而不是完整物理：
 - Heightfield 模拟水面或地面传播；
 - Flipbook 播放 Houdini 离线流体结果。
 
-实时网格流体、Grid/FLIP 和体积烟雾需要更完整的模拟和渲染管线。游戏效果常把低分辨率模拟、上采样、历史重建与艺术控制结合，而不是追求完全物理准确。
+实时网格流体、Grid/FLIP 和体积烟雾需要更完整的模拟和渲染管线。游戏效果通常将低分辨率模拟、上采样、历史重建与美术参数控制结合，在可控帧预算内满足视觉目标。
 
 ## 验证方法
 

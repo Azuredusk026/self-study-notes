@@ -13,6 +13,22 @@
 
 ## 阅读路线
 
+下图按表面动静状态与间接光分量给出各方案的选型路径与数据归属边界：
+
+```mermaid
+flowchart TD
+    Start["场景间接光需求"] --> Split{"按光照分量拆分"}
+    Split -->|"间接漫反射"| Mov{"几何与光源是否静态"}
+    Split -->|"间接镜面反射"| Ref["Reflection Probe + IBL\n(盒投影与粗糙度预过滤)"]
+    Mov -->|"静态表面 + 静态光"| LM["Lightmap\n(独立 UV2 表面烘焙)"]
+    Mov -->|"动态物体 + 静态或低频光"| LP["Light Probe\n(空间 SH 系数三线性插值)"]
+    Mov -->|"几何或光源实时变化"| DGI["动态 GI\n(DDGI / 辐射缓存 / SDFGI)"]
+    LM --> Combine["着色器按归属求和\n(每类分量仅取单一来源)"]
+    LP --> Combine
+    DGI --> Combine
+    Ref --> Combine
+```
+
 理解预计算方案时，可以先读 Lightmap 的表面表示，再读 Light Probe 的空间插值。两者分别处理表面存储和空间采样，可以在同一场景中组合。
 
 间接镜面从 Reflection Probe 与 IBL 进入；环境几何或光照持续变化时，再按动态 GI 专篇比较更新方式。比较画面时固定曝光，分别观察间接漫反射和镜面。更新延迟、漏光与缓存成本需要在对应方案的前提下检查。

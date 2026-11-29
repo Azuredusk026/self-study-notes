@@ -65,7 +65,7 @@ uint groupsY = height / 8 + (height % 8 != 0);
 commandList.Dispatch(groupsX, groupsY, 1);
 ```
 
-此HLSL Kernel的输入纹理尺寸至少为OutputSize，输出必须支持对应float4的UAV访问，CPU上传b0的16字节参数。输入和输出使用不同资源，避免同一次 Dispatch 中相邻线程读到正在被改写的数据。上取整使用商和余数，避免 `width + 7` 的整数溢出；提交前还要检查 API 的组数上限。逐线程原地更新时，应保证每个线程只访问自己拥有且尚未改写的值，并使用支持读取的合法 UAV 视图及资源格式。同一重叠子资源同时绑定为 SRV 与 UAV 还有独立的 API 限制，这份算法证明不能代替绑定规则。涉及相邻线程旧值时，可以先把本组所需旧值完整加载到共享存储，经组屏障后再写回，前提是没有跨组读写重叠；存在跨组依赖时，应使用分开的输入输出，或按依赖拆阶段并建立资源屏障。
+此HLSL Kernel的输入纹理尺寸至少为OutputSize，输出必须支持对应float4的UAV访问，CPU上传b0的16字节参数。输入和输出使用不同资源，避免同一次 Dispatch 中相邻线程读到正在被改写的数据。上取整使用商和余数，避免 `width + 7` 的整数溢出；提交前还要检查 API 的组数上限。逐线程原地更新时，应保证每个线程只访问自己拥有且尚未改写的值，并使用支持读取的合法 UAV 视图及资源格式。同一重叠子资源同时绑定为 SRV 与 UAV 还受独立的 API 绑定规则约束，算法层的无冲突分析须与 API 状态规则共同满足。涉及相邻线程旧值时，可以先把本组所需旧值完整加载到共享存储，经组屏障后再写回，前提是没有跨组读写重叠；存在跨组依赖时，应使用分开的输入输出，或按依赖拆阶段并建立资源屏障。
 
 ### Thread Group
 
@@ -119,7 +119,7 @@ Barrier 要区分两件事：
 - 等待同组线程到达；
 - 保证某类内存写入对其他线程可见。
 
-不是所有 Barrier 都同时完成两者。应使用语言/API 中与目标内存范围匹配的语义。
+不同 Barrier 的作用域与同步语义各有侧重，执行同步与内存可见性需分开核对，选用与目标内存范围匹配的语言或 API 原语。
 
 如果只有部分线程进入 Barrier，其他线程走了不同分支，可能死锁或产生未定义结果。Barrier 应位于 Group 内一致控制流中。
 
@@ -135,7 +135,37 @@ UAV/Storage Resource 支持无序读写。多个线程写同一地址会产生 R
 - 使用前缀和分配唯一索引；
 - 拆分为多个阶段。
 
-对同一目标的原子更新可避免读改写丢失，但不能自动发布旁边的普通写入，也不替代阶段屏障。大量线程竞争同一地址还会限制吞吐。
+对同一目标的原子更新可保证该地址的读改写完整性；相邻普通写入的可见性与跨阶段执行顺序仍须由内存屏障和阶段屏障显式建立。大量线程竞争同一地址还会限制吞吐。
+
+以下是“组内共享原子聚合 + 组首线程单次全局原子分配”的 HLSL 机制片段：输入线程全局编号 `dtid.x`，各线程在 `groupshared` 内完成局部槽位分配，再由 `lane == 0` 统一向间接绘制参数缓冲 `DrawArgs`（偏移 4 字节对应 `InstanceCount`）申请基址，降低全局 UAV 竞争次数。
+
+```hlsl
+RWStructuredBuffer<uint> VisibleInstances : register(u0);
+RWByteAddressBuffer DrawArgs : register(u1); // [0]=IndexCount, [4]=InstanceCount
+groupshared uint s_GroupCount;
+groupshared uint s_GroupBaseOffset;
+
+[numthreads(64, 1, 1)]
+void AppendVisibleBatched(uint3 dtid : SV_DispatchThreadID, uint lane : SV_GroupIndex)
+{
+    if (lane == 0u)
+        s_GroupCount = 0u;
+    GroupMemoryBarrierWithGroupSync();
+
+    bool keep = IsInstanceVisible(dtid.x);
+    uint localSlot = 0u;
+    if (keep)
+        InterlockedAdd(s_GroupCount, 1u, localSlot);
+    GroupMemoryBarrierWithGroupSync();
+
+    if (lane == 0u && s_GroupCount > 0u)
+        DrawArgs.InterlockedAdd(4u, s_GroupCount, s_GroupBaseOffset);
+    GroupMemoryBarrierWithGroupSync();
+
+    if (keep)
+        VisibleInstances[s_GroupBaseOffset + localSlot] = dtid.x;
+}
+```
 
 ### 资源类型与计数器
 
@@ -173,9 +203,21 @@ Append/Consume Buffer 的计数器属于资源状态，不会因新一帧自动�
 4. 建立后续 Pass 所需的资源状态与 Barrier；
 5. GPU 执行；
 6. 结果留在 GPU 继续消费，或按需要异步回读；
-7. Fence 确认 GPU 不再使用后才能复用或释放资源。
+7. Fence 确认 GPU 执行完毕且解除占用后，才能复用或释放资源。
 
-同一资源先被 UAV 写入、再作为 SRV、Indirect Argument 或 Copy Source 使用时，需要匹配 API 的状态转换和内存可见性。Shader 内的 Group Barrier 只能协调一个 Group，不能替代 Dispatch 之间的 API Barrier。
+```mermaid
+flowchart LR
+    Create["CPU 创建 Buffer / Texture\n(容量、格式、访问标志)"] --> Bind["绑定 Kernel、常量\n与 SRV / UAV"]
+    Bind --> Dispatch["记录并提交 Dispatch"]
+    Dispatch --> Group["GPU 线程组执行\n(组内 groupshared + Group Barrier)"]
+    Group --> Barrier["跨阶段 API Barrier\n与资源状态转换"]
+    Barrier --> NextPass["后续 GPU Pass 消费\n(SRV / Indirect Argument)"]
+    Barrier --> Readback["异步回读至 CPU\n(AsyncGPUReadback / Staging)"]
+    NextPass --> Fence["Fence 确认 GPU 释放占用\n安全复用或销毁资源"]
+    Readback --> Fence
+```
+
+同一资源先被 UAV 写入、再作为 SRV、Indirect Argument 或 Copy Source 使用时，需要匹配 API 的状态转换和内存可见性。Shader 内的 Group Barrier 作用域仅覆盖单个 Thread Group，Dispatch 之间的跨组依赖须由 API Barrier 协调。
 
 同步 Readback 会让 CPU 等待 GPU 完成前面的工作，容易形成流水线停顿。`AsyncGPUReadback` 或 Staging Buffer 把结果延迟到后续帧取得，避免当前帧硬等待，但调用方必须接受延迟、处理请求失败，并保证源资源在复制完成前有效。
 
@@ -183,7 +225,40 @@ Append/Consume Buffer 的计数器属于资源状态，不会因新一帧自动�
 
 考虑每组4线程处理互不重叠的四项块，输出每项与块内右邻的平均值，末项与自身平均。组0读取全局输入[2,4,8,10]，每线程把自己的项写入shared[0..3]，全部到达组屏障后，线程0读shared[0]与shared[1]写3，线程1写6，线程2写9，线程3写10。
 
-若线程0在屏障前读取shared[1]，线程1可能尚未加载，因此读值没有保证。若这是全局连续滤波而不是互不重叠的块，线程3还需要下一组首项；直接访问下一组的shared不可行，应由本组额外加载halo，或从独立只读输入获取。共享存储节省重复读取的前提是多项计算确实复用这些值；本例用于说明同步，单次两项平均不保证比直接读取快。
+若线程0在屏障前读取shared[1]，线程1可能尚未加载，因此读值没有保证。若场景为全局连续滤波（区别于互不重叠的分块），线程3还需要下一组首项；跨组直接访问对方 `groupshared` 在硬件上不可行，须由本组额外加载 halo，或从独立只读输入获取。共享存储节省重复读取的前提是多项计算复用同一批值；本例用于演示组内同步，单次两项平均的性能收益需以实际平台剖析为准。
+
+以下 HLSL 机制片段演示带 1 项右侧 Halo 的一维分块共享内存加载与同步流程：输入为一维只读标量数组 `InputData`（元素总数 `ElementCount`），每组 64 个线程在一致控制流中先装入本组数据及右邻 Halo 并执行组屏障，再统一读取 `s_Tile[lane]` 与 `s_Tile[lane + 1]` 写出相邻均值。
+
+```hlsl
+StructuredBuffer<float>   InputData  : register(t0);
+RWStructuredBuffer<float> OutputData : register(u0);
+cbuffer FilterParams : register(b0) { uint ElementCount; uint3 _FilterPad; };
+
+groupshared float s_Tile[65]; // 64 个本组元素 + 1 个右邻 Halo 槽位
+
+[numthreads(64, 1, 1)]
+void AverageWithHalo(uint3 gid : SV_GroupID, uint lane : SV_GroupIndex)
+{
+    uint globalIdx = gid.x * 64u + lane;
+    uint lastIdx = (ElementCount > 0u) ? (ElementCount - 1u) : 0u;
+    s_Tile[lane] = (ElementCount > 0u) ? InputData[min(globalIdx, lastIdx)] : 0.0;
+
+    // 组内末线程额外加载跨组右邻 Halo，数组尾部夹取至末元素
+    if (lane == 63u)
+    {
+        uint haloIdx = min(globalIdx + 1u, lastIdx);
+        s_Tile[64] = (ElementCount > 0u) ? InputData[haloIdx] : 0.0;
+    }
+
+    // 组内全部线程（含越界线程）统一到达屏障，保证执行与共享内存同步
+    GroupMemoryBarrierWithGroupSync();
+
+    if (globalIdx < ElementCount)
+    {
+        OutputData[globalIdx] = 0.5 * (s_Tile[lane] + s_Tile[lane + 1u]);
+    }
+}
+```
 
 ## 编译与执行的代价
 
@@ -196,9 +271,9 @@ GPU 通过同时驻留多个 Wave 隐藏访存延迟。Occupancy 受以下资源
 - Group 线程数；
 - 硬件最大 Wave/Group 数。
 
-Occupancy 高不等于一定快。算法可能受带宽、指令吞吐或同步限制。它只是分析维度之一。
+Occupancy 仅衡量可同时驻留的 Wave 比例，属于性能分析的一个维度；当算法主要受显存带宽、指令吞吐或同步等待制约时，单纯提高 Occupancy 无法缩短总耗时。
 
-寄存器压力过高时，编译器可能把线程私有临时数据 Spill 到 Local Memory。这里的 Local 通常仍位于显存层级，不是低延迟的 `groupshared`。Spill增加访存；编译器也可能通过溢出来降低寄存器分配并提高驻留数。最终收益应结合编译统计、ISA和性能计数器确认。
+寄存器压力过高时，编译器可能把线程私有临时数据 Spill 到 Local Memory。这里的 Local 仍位于高延迟显存层级，与片上低延迟的 `groupshared` 分属不同存储介质。Spill增加访存；编译器也可能通过溢出来降低寄存器分配并提高驻留数。最终收益应结合编译统计、ISA和性能计数器确认。
 
 Wave Intrinsic 可以直接做 Lane 间求和、投票、广播和前缀操作，省去部分共享内存与 Barrier。它的作用范围是当前 Wave，不能假设整个 Group 只有一个 Wave；跨平台代码还要检查 Shader Model、Subgroup 支持和 Wave Size 约束。
 
@@ -208,19 +283,19 @@ Wave Intrinsic 可以直接做 Lane 间求和、投票、广播和前缀操作�
 
 #### 寄存器分配
 
-编译器根据活跃区间、分支和目标寄存器规则分配空间。未执行分支仍可能影响分配，但不能把源码中最大局部变量数直接当成寄存器数；检查编译产物、Spill与GPU时间。
+编译器根据活跃区间、分支和目标寄存器规则分配空间。未执行分支仍可能延长寄存器活跃区间，实际寄存器用量须直接检查编译产物、Spill 统计与 GPU 耗时。
 
 静态变体可以让编译器移除未使用路径，可能减少寄存器和指令需求。运行时分支仍可能影响寄存器分配，但具体结果取决于活跃区间和编译器优化。应比较编译产物、寄存器占用和 GPU 时间，再决定哪些功能需要静态切分。
 
 #### 分支执行成本
 
-轻量分支可能被编译器转成选择指令，重量分支则可能通过跳过昂贵路径降低成本。结果由目标编译器、指令和执行条件决定，不能只按设备新旧给出统一结论。
+轻量分支可能被编译器转成选择指令，重量分支则可能通过跳过昂贵路径降低成本。实际执行成本由目标编译器、指令序列和运行条件共同决定，须结合目标机型实测。
 
 这正是 `UNITY_FLATTEN` 一类提示的用途。判断依据是两侧工作量：轻量分支倾向压平，重量分支仍应保留跳转以跳过昂贵计算。
 
 ### 一份源码编译多个 Kernel
 
-同一套逻辑常需要多个变体：首级与后续级采样来源不同、输出到 Buffer 还是 Texture、是否启用某项功能。编译期Kernel变体可以移除不需要的路径，运行时分支则减少变体管理。比较编译产物与执行成本后选择，不能仅凭代码形式判断。
+同一套逻辑常需要多个变体：首级与后续级采样来源不同、输出到 Buffer 还是 Texture、是否启用某项功能。编译期Kernel变体可以移除未启用的分支路径，运行时分支则减少变体管理，两种策略应结合编译产物、实测执行成本与变体预算综合选型。
 
 输出目标保留两条路径有实际意义：Buffer 与 Texture 的回读路径可能随 GPU、驱动和格式变化，保留开关便于按机型测量并选择。
 
@@ -243,7 +318,7 @@ Wave Intrinsic 可以直接做 Lane 间求和、投票、广播和前缀操作�
 
 ## 验证方法
 
-使用不能整除线程组的尺寸核对边界，用小输入比较CPU参考。共享内存barrier必须由组内一致路径到达；跨组阶段由额外Dispatch和API依赖协调。记录实际资源stride与编译后寄存器，不由源码变量数推测。
+使用不能整除线程组的尺寸核对边界，用小输入比较CPU参考。共享内存barrier必须由组内一致路径到达；跨组阶段由额外Dispatch和API依赖协调。实测记录资源stride与编译后寄存器占用，作为调优依据。
 
 实现状态：CopyKernel已由DXC编译探针检查，CPU调度为宿主片段；线程索引算例可直接复算。groupshared、原子发布与跨Dispatch依赖分别按其作用域解释，目标GPU输出及性能未运行。
 

@@ -15,15 +15,15 @@ Unity 中需要区分 Mono、IL2CPP 和平台 AOT：
 - AOT 对运行时泛型实例、反射和动态代码生成有额外限制；
 - 托管代码剥离可能删除只通过反射访问的类型。
 
-因此只在编辑器运行成功的反射/动态加载代码，不一定能在目标平台工作。需要链接器配置、显式引用和设备构建测试。
+编辑器环境下运行成功的反射与动态加载代码，在目标平台 AOT 构建中可能因泛型实例缺失或代码剥离而失效，必须通过链接器保留配置、显式引用与设备构建测试验证。
 
-反射可达与代码剥离是构建问题。测试时为只经反射创建的类型写保留配置或显式注册，并在实际AOT构建里验证构造、泛型与调用路径。编辑器中的可用类型不能证明目标产物也包含它。
+反射可达与代码剥离是构建问题。测试时为只经反射创建的类型写保留配置或显式注册，并在实际 AOT 构建里验证构造、泛型与调用路径，以目标构建产物为准确认类型留存。
 
 ### 程序集与模块边界
 
-Unity程序集定义（Assembly Definition）固定一组源码的编译与依赖边界。若运行时程序集引用编辑器类型，目标平台没有对应编辑器环境，打包就会失败；把适配器放进仅编辑器编译的程序集，再让运行时只依赖稳定接口，才能消除这条不合法依赖。测试程序集按需引用领域核心，UI修改也不必触发所有核心源码重编译。
+Unity程序集定义（Assembly Definition）固定一组源码的编译与依赖边界。若运行时程序集引用编辑器类型，目标平台没有对应编辑器环境，打包就会失败；把适配器放进仅编辑器编译的程序集，再让运行时只依赖稳定接口，才能消除这条不合法依赖。测试程序集按需引用领域核心，UI 层的修改仅触发上层程序集重编译，核心源码保持增量复用。
 
-拆成更多文件夹不会自动改变依赖。程序集之间形成环时，先识别共同接口或职责归属，再改引用关系；把所有源码重新并到一个程序集只是隐藏了环，仍让修改互相影响。
+目录拆分仅改变物理文件组织，程序集依赖由 asmdef 引用图决定。程序集之间形成环时，先识别共同接口或职责归属，再调整引用关系；将源码重新合并到同一程序集仅消除了显式环报错，模块改动仍会互相牵连。
 
 ## 值、引用与可达关系
 
@@ -35,9 +35,9 @@ Unity程序集定义（Assembly Definition）固定一组源码的编译与依�
 
 拆箱要求对象实际装箱的值类型与目标类型匹配。它先检查类型，再从包装对象中取出值；不能把装箱的 `int` 直接拆成 `long`。泛型集合和泛型接口让值类型使用专门实例，通常可以避免装箱。
 
-值类型作为接口调用、传给 `object`、使用非泛型集合或某些格式化路径时可能发生隐式装箱。判断时应查看 IL、性能分析器分配或生成代码，不能只凭源码表面推测。
+值类型作为接口调用、传给 `object`、使用非泛型集合或某些格式化路径时可能发生隐式装箱。判断隐式装箱需结合 IL、性能分析器分配记录或生成代码核实。
 
-把可变struct从列表索引器取出时得到一个值。修改这个局部副本不会自动写回列表，需要显式赋回，或选择提供引用语义的访问接口。设列表中第0项结构体的生命值为10，`var copy = list[0]`后执行`copy.hp = 0`，列表仍为10；执行`list[0] = copy`才变成0。反之列表存类实例时，两变量指向同一实例，修改字段可见于另一引用。判断错误先画出两份值还是两个指向同一对象的引用。装箱则把值复制进一个独立托管对象，随后修改原值不会改变已装箱副本。检查这两类错误时先追踪“哪一份数据被写入”，再讨论分配成本。
+把可变struct从列表索引器取出时得到一个值。修改这个局部副本仅影响副本本身，需显式赋回列表，或选择提供引用语义的访问接口。设列表中第0项结构体的生命值为10，`var copy = list[0]`后执行`copy.hp = 0`，列表仍为10；执行`list[0] = copy`才变成0。反之列表存类实例时，两变量指向同一实例，修改字段可见于另一引用。判断错误先画出两份值还是两个指向同一对象的引用。装箱则把值复制进一个独立托管对象，随后修改原值仅作用于原变量，已装箱副本保持旧值。检查这两类错误时先追踪“哪一份数据被写入”，再讨论分配成本。
 
 ### 委托与订阅关系
 
@@ -47,28 +47,104 @@ Unity程序集定义（Assembly Definition）固定一组源码的编译与依�
 
 C# 泛型在编译和运行时保留类型信息，能提供类型安全，并减少值类型通过 `object` 传递产生的装箱。约束用于声明类型参数必须提供的能力，例如接口、引用类型、值类型或无参构造。
 
-设查询q从列表筛选hp>0，但尚未枚举；创建q后把某个生命值由10改为0，第一次枚举看到的是改后的数据，重新枚举还会再次执行条件。调用ToList则在当时生成结果快照，但元素若是类引用，列表本身复制不等于深复制对象。
+设查询q从列表筛选hp>0，但尚未枚举；创建q后把某个生命值由10改为0，第一次枚举看到的是改后的数据，重新枚举还会再次执行条件。调用 ToList 会在当前时刻生成结果列表快照；元素为类引用时，快照仅复制引用数组（浅复制），元素仍指向原有堆对象。
 
 LINQ提高表达力，但许多操作使用延迟执行、迭代器、委托和闭包。重复枚举会重复计算，捕获变量可能分配闭包对象，`ToList` 会立即分配结果。编辑器与离线工具可以优先可读性，实时热路径需要用性能分析器核对。
 
 引用类型默认按引用身份比较，`string` 和实现了值相等的类型除外。自定义键若重写 `Equals`，必须提供一致的 `GetHashCode`；参与哈希的字段在放入 Dictionary 后不应变化。
 
-## 异步状态与继续执行
+以下不可变值键与泛型去装箱机制片段（参考实现）以资产槽位 `Slot` 与代次 `Gen` 为输入，通过 `readonly struct` 实现 `IEquatable<T>` 保证哈希与相等性一致，并以数组 `ref` 引用语义直接更新结构体字段：
 
-`async`/`await` 把异步操作的后续过程编译成状态机。它不会自动创建线程。IO 等待可以在不占用工作线程时挂起，CPU 密集工作仍需要明确调度。`Task` 表示未来结果，异常会保存在 Task 中，调用方应 `await` 或显式观察。
+```csharp
+using System;
+using System.Collections.Generic;
 
-以读取配置为例，方法先打开流，调用异步读取；若读取尚未完成，编译后的状态机保存流、缓冲与恢复位置，把未完成Task返回给调用方。读取完成以后，继续执行部分取得实际结果，验证字节，再返回配置。调用方await的是这个结果，而不是某条固定线程。
+public readonly struct AssetKey : IEquatable<AssetKey>
+{
+    public readonly int Slot;
+    public readonly int Gen;
 
-```text
-开始 → 打开流并发起读取
-若读取未完成：保存局部状态与恢复位置 → 返回未完成Task
-读取完成：恢复 → 取得结果或异常 → 验证数据
-finally路径释放流 → Task完成或失败
+    public AssetKey(int slot, int gen) => (Slot, Gen) = (slot, gen);
+    public bool Equals(AssetKey other) => Slot == other.Slot && Gen == other.Gen;
+    public override bool Equals(object? obj) => obj is AssetKey k && Equals(k);
+    public override int GetHashCode() => HashCode.Combine(Slot, Gen);
+}
+
+public struct UnitStats { public int Hp; }
+
+public static class ValueSemanticsDemo
+{
+    public static void ApplyDamageByRef(UnitStats[] units, int index, int damage)
+    {
+        ref UnitStats target = ref units[index]; // 直接引用数组槽位，写入落回原存储
+        target.Hp = Math.Max(0, target.Hp - damage);
+    }
+
+    public static bool TryLookup<TKey, TVal>(Dictionary<TKey, TVal> map, TKey key, out TVal? val)
+        where TKey : struct, IEquatable<TKey> => map.TryGetValue(key, out val);
+}
 ```
 
-这是语义示意，不代表具体编译器生成字段。await遇到已经完成的操作时可以直接继续，不必挂起。继续执行的调度受await对象和同步上下文约定影响，不能假定恢复到任意工作线程或自动回到引擎主线程。CPU密集循环若在首次await之前执行，调用线程仍会被它阻塞。
+| 语义与机制 | 读写与共享行为 | 分配与 GC 影响 | 典型风险与排查方式 |
+|---|---|---|---|
+| `struct` 值类型 | 赋值、传参、列表索引取值均生成副本 | 局部与数组内联存储；大结构体复制耗时 | 修改 `list[0]` 副本未回写原列表；用不可变小结构体或引用访问接口 |
+| `class` 引用类型 | 多变量指向同一堆实例，字段修改互相可见 | 托管堆分配，靠可达性追踪回收 | 委托/事件未取消订阅导致短命对象滞留；查引用根链 |
+| 装箱（转 `object`/非泛型接口） | 把值复制到独立托管对象，后续修改原值互不影响 | 触发堆分配并抬高 GC 压力 | 热循环隐式装箱、拆箱类型不匹配；核查 IL 与分配分析器 |
+| LINQ 延迟查询 vs `ToList()` | 延迟查询在每次枚举时重算；`ToList()` 生成浅复制快照 | 迭代器与闭包可能分配托管对象 | 重复枚举产生多次遍历与堆分配；热路径以性能分析器实测核对 |
+| `IDisposable` vs 终结器 | `using` 在作用域退出时确定性释放；终结器仅作兜底 | 终结器推迟对象回收并增加 GC 队列负担 | 原生句柄延迟释放或泄漏；优先 `SafeHandle` 与 `using var` |
+
+## 异步状态与继续执行
+
+`async`/`await` 将异步方法的续体逻辑编译为状态机，由当前调度上下文推进状态流转。IO 等待期间挂起并归还线程，CPU 密集型计算则需通过线程池或专用任务显式调度。`Task` 表示未来结果，异常会保存在 Task 中，调用方应 `await` 或显式观察。
+
+以读取配置为例，方法先打开流，调用异步读取；若读取尚未完成，编译后的状态机保存流、缓冲与恢复位置，把未完成 Task 返回给调用方。读取完成以后，继续执行部分取得实际结果，验证字节，再返回配置。调用方通过 `await` 等待该 Task 的完成结果，续体所在线程由同步上下文与调度器决定。
+
+```mermaid
+flowchart TD
+    Start["开始：打开流并发起异步读取"] --> Check{"读取是否已完成？"}
+    Check -->|"未完成"| Suspend["保存局部状态与恢复位置"]
+    Suspend --> ReturnTask["返回未完成 Task"]
+    ReturnTask -->|"IO 完成触发回调"| Resume["恢复状态机执行"]
+    Check -->|"已完成 (同步快路径)"| Resume
+    Resume --> Result["取得结果或异常并验证数据"]
+    Result --> Finally["finally 路径释放流"]
+    Finally --> Done["Task 进入完成或失败终态"]
+```
+
+上图描述异步执行语义，具体状态机字段布局由编译器生成。当 `await` 遇到已完成的操作时，状态机沿同步快路径直接继续执行。续体的调度落点受 await 对象和同步上下文约定控制，目标线程需依据实际上下文规则确认。CPU 密集循环若在首次 `await` 之前执行，调用线程仍会被它阻塞。
 
 如果调用者没有等待Task就销毁流，后台读取可能仍借用这个句柄；如果用同步Wait阻塞一个需要处理继续执行的单线程上下文，又可能让完成路径无法运行。把资源作用域覆盖整个异步读取，并让调用链观察完成和异常，才能同时解释这两类故障。取消仍是请求，其终态与借用寿命见 [[16_编程与数据结构/文件IO]]。
+
+以下异步流读取与取消作用域机制片段（参考实现）以配置文件路径 `path`、允许最大字节数 `maxBytes` 与取消令牌 `ct` 为输入，让 `using` 覆盖完整 `await` 周期并以固定块缓冲读取，规避提前关闭句柄与单线程同步阻塞：
+
+```csharp
+using System;
+using System.IO;
+using System.Threading;
+using System.Threading.Tasks;
+
+public static class AsyncConfigReader
+{
+    public static async Task<byte[]> ReadBoundedAsync(string path, int maxBytes, CancellationToken ct)
+    {
+        await using var stream = new FileStream(
+            path, FileMode.Open, FileAccess.Read, FileShare.Read,
+            bufferSize: 4096, useAsync: true);
+        using var output = new MemoryStream();
+        byte[] chunk = new byte[4096];
+
+        while (true)
+        {
+            int read = await stream.ReadAsync(chunk.AsMemory(), ct).ConfigureAwait(false);
+            if (read == 0) break;
+            if (output.Length + read > maxBytes)
+                throw new InvalidDataException($"Config exceeds {maxBytes} bytes.");
+            output.Write(chunk, 0, read);
+        }
+        return output.ToArray();
+    }
+}
+```
 
 ## 读取与确定性释放
 
@@ -91,7 +167,7 @@ stream.ReadExactly(bytes);
 
 ## 实现与证据
 
-正文C#读取片段要求.NET7+，未编译该片段或构建Unity IL2CPP。值复制、装箱与AOT分别给出验证目标，不能由编辑器运行替代设备构建。
+正文C#读取片段要求.NET7+，未编译该片段或构建Unity IL2CPP。值复制、装箱与AOT分别给出独立验证目标，目标平台行为需经实际设备构建确认。
 
 ## 相关主题
 

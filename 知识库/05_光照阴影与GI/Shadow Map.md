@@ -4,6 +4,24 @@
 
 ## Shadow Map 流程
 
+从光源深度生成到相机侧着色过滤的两阶段管线如下：
+
+```mermaid
+flowchart LR
+    subgraph Pass1["Pass 1: 光源视角深度生成"]
+        Caster["投射物几何\n(方向光 CSM / 聚光灯 / 点光 Cubemap)"] --> Depth["光栅化写入最近遮挡深度 zs\n(支持 Texel Snapping 稳定化)"]
+    end
+    subgraph Pass2["Pass 2: 相机着色与可见性查询"]
+        Recv["世界坐标 P 变换至光空间\n(选择 Cascade 层与混合带)"] --> Bias["应用深度 / 斜率 / 法线偏置\n抑制 Shadow Acne"]
+        Bias --> Filter{"可见性过滤方案"}
+        Filter -->|"PCF"| PCF["邻域逐纹素深度比较\n再对 0/1 结果加权平均"]
+        Filter -->|"PCSS"| PCSS["1. Blocker Search 求平均深度 zb\n2. 相似三角形估算半影 wp\n3. 按世界尺度换算可变半径 PCF"]
+        PCF --> Vis["输出受光可见性 V\n调制直接光着色"]
+        PCSS --> Vis
+    end
+    Depth -->|"Shadow Map / Depth Array"| Filter
+```
+
 ### 生成
 
 从光源视角渲染场景，把最近深度写入 Shadow Map。方向光使用正交投影，Spot Light 常使用透视投影，Point Light 可以使用 Cubemap 或其他多面投影。
@@ -33,11 +51,11 @@ $$
 V=\frac{1}{N}\sum_{i=1}^{N}[z_r-bias\le z_i]
 $$
 
-硬件 Comparison Sampler 可以对相邻 Texel 的比较结果做过滤，而不是先过滤原始深度。
+硬件 Comparison Sampler 会先对相邻 Texel 分别执行深度比较，再过滤比较结果。
 
 ### PCF 的含义
 
-Percentage-Closer Filtering 产生的是过滤后的可见比例。固定采样半径会得到近似固定宽度的柔边，但它主要是在抑制 Shadow Map 的离散锯齿，不是真正根据面积光源几何得到半影。
+Percentage-Closer Filtering 产生的是过滤后的可见比例。固定采样半径会得到近似固定宽度的柔边，主要作用是抑制 Shadow Map 的离散锯齿，缺乏面积光源几何决定的半影变化。
 
 采样核越大：
 
@@ -69,7 +87,7 @@ float SampleShadowPCF(float3 shadowCoord, float bias)
 }
 ```
 
-本段为HLSL机制函数，资源声明为 `Texture2D<float> ShadowMap` 与 `SamplerComparisonState ShadowSampler`。约定常规Z、清除深度1、比较 `LESS_EQUAL`，正bias从接收深度减去；反向Z需同步改变比较方向与偏置符号。线性比较采样的一次查询可比较相邻4个纹素，因此这里是9次查询，覆盖足迹会重叠，并非简单的9个独立点深度。光锥外、UV外和级联外的回退由调用端处理；边框颜色也要与受光约定一致。
+本段为HLSL机制函数，资源声明为 `Texture2D<float> ShadowMap` 与 `SamplerComparisonState ShadowSampler`。约定常规Z、清除深度1、比较 `LESS_EQUAL`，正bias从接收深度减去；反向Z需同步改变比较方向与偏置符号。线性比较采样每次查询会比较相邻4个纹素，因此这9次查询的覆盖足迹彼此重叠，实际采样范围大于9个独立点深度。光锥外、UV外和级联外的回退由调用端处理；边框颜色也要与受光约定一致。
 
 ### PCSS
 
@@ -111,7 +129,7 @@ $$
 w_p=w_l\cdot\frac{d_r-d_b}{d_b}
 $$
 
-如果 $z_r$、$z_b$ 已还原成同一光源空间中的正线性距离，便得到前面的形式。方向光的角半径模型还需要单独推导，不能直接套用有限距离面光源的分母。分母是**光源到遮挡物**的距离，不是遮挡物到接收面的距离——这是容易记反的地方。
+如果 $z_r$、$z_b$ 已还原成同一光源空间中的正线性距离，便得到前面的形式。方向光的角半径模型还需要单独推导，不能直接套用有限距离面光源的分母。分母对应**光源到遮挡物**的距离 $d_b$（区分于遮挡物到接收面的间距 $d_r-d_b$），这是容易记反的地方。
 
 两个直接推论：遮挡物贴近接收面时 $d_r\approx d_b$，半影趋近于零，这就是接触硬化；遮挡物贴近光源时 $d_b$ 很小，半影急剧放大。
 

@@ -15,6 +15,40 @@ $$
 
 C 是约束误差，w 是逆质量，alpha 是柔顺度。固定点权重、碰撞厚度、自碰撞和阻尼决定约束所处的边界条件。渲染网格可以绑定到更低分辨率的物理代理网格，避免直接模拟所有顶点。
 
+以下 C++ 机制片段以世界坐标（米）、逆质量（`1/kg`）、碰撞厚度（米）与柔顺度（`m/N`）为输入，实现单侧球体碰撞厚度约束与指数阻尼边界处理：
+
+```cpp
+struct CollisionContact {
+    Vec3 center;      // 碰撞球心世界坐标 (m)
+    float radius;     // 碰撞体半径 (m)
+    float thickness;  // 布料碰撞厚度偏移 (m)
+    float compliance; // 接触柔顺度 (m/N)
+    float lambda;     // 本步累计乘子 (kg*m)
+};
+
+void SolveSphereCollisionXpbd(Vec3& pos, float invMass, CollisionContact& c, float dt) {
+    if (invMass <= 0.0f || dt <= 0.0f) return; // 固定质点 (w=0) 保持边界约束
+    Vec3 diff = pos - c.center;
+    float dist = Length(diff);
+    float C = dist - (c.radius + c.thickness); // C < 0 表示穿透
+    if (C >= 0.0f && c.lambda <= 0.0f) return;
+    Vec3 normal = (dist > 1e-6f) ? (diff / dist) : Vec3{0.0f, 1.0f, 0.0f};
+    float alphaTilde = c.compliance / (dt * dt);
+    float denom = invMass + alphaTilde;
+    if (denom <= 0.0f) return;
+    float dLambda = (-C - alphaTilde * c.lambda) / denom;
+    float nextLambda = std::max(0.0f, c.lambda + dLambda); // 单侧接触禁止产生向内拉力
+    dLambda = nextLambda - c.lambda;
+    c.lambda = nextLambda;
+    pos += normal * (invMass * dLambda);
+}
+
+void ApplyLinearDamping(Vec3& vel, float invMass, float dampingRate, float dt) {
+    if (invMass > 0.0f && dampingRate > 0.0f && dt > 0.0f)
+        vel *= std::exp(-dampingRate * dt);
+}
+```
+
 ## XPBD 距离约束
 
 两个粒子的位置为 `x0`、`x1`，逆质量为 `w0`、`w1`。`compliance` 控制柔软度，`lambda` 在同一时间步的迭代间保留：
@@ -39,9 +73,62 @@ x1 += w1 * deltaLambda * n;
 
 对长度约束 $C=|x_1-x_0|-L$，位置使用米，逆质量使用千克的倒数，柔顺度 $\alpha$ 使用米/牛顿。于是 $\alpha/\Delta t^2$ 与逆质量具有相同量纲，累计乘子 $\lambda$ 的量纲为千克·米，$\lambda/\Delta t^2$ 才对应约束力尺度。把“刚度滑杆”直接填进柔顺度字段会颠倒软硬关系。
 
+| 符号或参数 | 物理量纲 (SI) | 在求解中的职责 | 典型误配与边界 |
+| --- | --- | --- | --- |
+| 位置误差 `C` | `m` | 衡量当前长度与静止长度偏差 | 两点重合时梯度未定义，须跳过或指定稳定方向 |
+| 逆质量 `w` | `1 / kg` | 按质量反比分配两端位置修正量 | 固定端取 `w = 0`；双端固定且零柔顺度须防零分母 |
+| 柔顺度 `alpha` | `m / N` | 表征材料柔软度（刚度倒数），解耦时间步与迭代数 | 直接把刚度滑杆值填入该字段会颠倒软硬关系 |
+| 等效柔顺项 `alpha / dt^2` | `1 / kg` | 与逆质量 `w` 保持同量纲，进入乘子增量分母 | 依赖正时间步；有限步长惯性仍影响动态伸长 |
+| 累计乘子 `lambda` | `kg·m` | 单步内跨迭代累计，维持软约束的弹性平衡 | 每步初清零、迭代内保留；`lambda / dt^2` 对应约束力尺度 |
+
 一个时间步先用外力预测位置，保存旧位置，把每条约束的乘子清零；迭代时按上式累计乘子并更新位置，结束后用 `(newPosition-oldPosition)/dt` 重建速度。乘子若每轮清零，软约束的弹性项无法累积；跨步直接保留又属于另一套热启动策略，需要相应缩放与分析。
 
+```mermaid
+flowchart LR
+    P1["外力预测位置\nxPred = x + dt*v + dt^2*w*f"] --> P2["保存旧位置 xOld\n每条约束清零 lambda = 0"]
+    P2 --> P3["计算误差 C 与梯度\n等效柔顺项 alpha / dt^2"]
+    P3 --> P4["更新累计乘子与粒子位置\nlambda += dLambda, x += w*dLambda*gradC"]
+    P4 --> P5{"达到本步迭代次数?"}
+    P5 -->|"继续下轮迭代"| P3
+    P5 -->|"迭代完成"| P6["重建步末速度\nv = (xNew - xOld) / dt"]
+```
+
 取一端固定、另一端质量1千克，长度由2米拉回静止长度1米，步长0.1秒。零柔顺度给出乘子增量-1，活动端回到1米。柔顺度0.01米/牛顿时分母为2，活动端只回到1.5米；同一步再迭代，误差项与累计乘子项平衡，位置保持1.5米。这个例子说明柔软来自约束方程，有限迭代的多约束收敛仍是另一项误差。
+
+以下参考实现以 SI 单位（米、千克、秒、米/牛顿）组织完整的 XPBD 步进流程，涵盖外力预测、步初乘子清零、多轮约束求解与步末速度重建：
+
+```cpp
+struct XpbdParticle {
+    Vec3 pos, prevPos, vel; // 世界位置 (m) 与速度 (m/s)
+    float invMass;          // 逆质量 (1/kg)，固定端取 0
+};
+
+struct DistanceConstraint {
+    int i0, i1;
+    float restLength, compliance, lambda; // 静止长度 (m)、柔顺度 (m/N)、累计乘子 (kg*m)
+};
+
+void StepXpbdCloth(XpbdParticle* pts, int numPts, DistanceConstraint* cons,
+                   int numCons, Vec3 gravity, float dt, int iterations)
+{
+    if (dt <= 0.0f) return;
+    for (int i = 0; i < numPts; ++i) {
+        pts[i].prevPos = pts[i].pos;
+        if (pts[i].invMass > 0.0f) {
+            pts[i].vel += gravity * dt;
+            pts[i].pos += pts[i].vel * dt;
+        }
+    }
+    for (int c = 0; c < numCons; ++c) cons[c].lambda = 0.0f; // 步初清零，迭代内保留
+    for (int it = 0; it < iterations; ++it)
+        for (int c = 0; c < numCons; ++c) SolveDistanceConstraint(pts, cons[c], dt);
+
+    float invDt = 1.0f / dt;
+    for (int i = 0; i < numPts; ++i)
+        if (pts[i].invMass > 0.0f)
+            pts[i].vel = (pts[i].pos - pts[i].prevPos) * invDt;
+}
+```
 
 ## 验证方法
 

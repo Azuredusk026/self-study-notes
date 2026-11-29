@@ -1,6 +1,6 @@
 # GPU资源生命周期
 
-纹理对象在CPU上已经析构，GPU仍可能持有未完成的读取。反过来，图内句柄结束也不意味着物理内存立刻释放。要把这几种寿命分开：内容何时有效、分配何时可复用，以及最后一条GPU访问何时完成。上传、回读、临时纹理和历史都沿这条规则管理。
+纹理对象在CPU上已经析构，GPU仍可能持有未完成的读取。反过来，图内逻辑句柄生命周期结束时，物理内存仍需保留至GPU访问完成后才释放或复用。要把这几种寿命分开：内容何时有效、分配何时可复用，以及最后一条GPU访问何时完成。上传、回读、临时纹理和历史都沿这条规则管理。
 
 ## 内容与完成边界
 
@@ -8,21 +8,96 @@
 
 帧内模糊中间纹理只服务于少数通道，可以由渲染图管理。TAA 历史、阴影缓存和常驻材质纹理跨帧使用，需要外部所有者管理创建、重建和回收。动态分辨率、格式变化或相机切换可能使历史失效，应在采样前检测描述变化并清除。
 
-```text
-逻辑资源创建 → 首次完整写入 → 后续读取 → 最后访问
-                                       ↓
-                              GPU 完成后物理回收
+下面的参考实现演示跨帧历史纹理所有者的描述变更检测、切镜失效判定与延迟回收（输入 `req` 的宽高单位为像素，`frameIndex` 为单调递增帧号，`lastGpuFence` 为该纹理最后一次 GPU 读写的完成值；当 `outCanSampleHistory` 返回 `false` 时，着色器须跳过历史重投影并完整覆写目标）：
+
+```cpp
+struct HistoryDesc {
+    uint32_t width = 0, height = 0, format = 0, cameraId = 0;
+    bool operator==(const HistoryDesc& rhs) const = default;
+};
+
+struct HistoryTextureOwner {
+    HistoryDesc      desc{};
+    GpuTextureHandle handle{};
+    uint64_t         lastFrameIndex  = 0;
+    uint64_t         lastGpuFence    = 0;
+    bool             hasValidContent = false;
+
+    GpuTextureHandle PrepareForFrame(const HistoryDesc& req, uint64_t frameIndex,
+                                     bool cameraCut, DeferredDestroyQueue& retireQueue,
+                                     bool& outCanSampleHistory)
+    {
+        if (handle.id == 0 || !(desc == req)) {
+            if (handle.id != 0) retireQueue.DeferDestroy(handle, lastGpuFence);
+            handle = CreateGpuTexture(req);
+            desc = req;
+            hasValidContent = false;
+        }
+        bool contiguous = (frameIndex == lastFrameIndex + 1);
+        outCanSampleHistory = hasValidContent && contiguous && !cameraCut;
+        lastFrameIndex = frameIndex;
+        return handle;
+    }
+
+    void MarkWritten(uint64_t submitFence) {
+        lastGpuFence = submitFence;
+        hasValidContent = true;
+    }
+};
+```
+
+```mermaid
+flowchart LR
+    A["逻辑资源创建"] --> B["首次完整写入"]
+    B --> C["后续读取"]
+    C --> D["最后访问"]
+    D --> E["GPU 完成后物理回收"]
 ```
 
 ## 数据传输
 
 ### 上传与回读
 
-D3D12 upload heap、Vulkan host-visible 内存适合 CPU 写入，再交 GPU 使用。并非所有 host-visible 内存都同样快，也不能假设 CPU/GPU 共享物理内存便无需同步。
+D3D12 upload heap、Vulkan host-visible 内存适合 CPU 写入，再交 GPU 使用。不同 host-visible 内存类型的读写带宽与缓存属性存在差异；即使 CPU 与 GPU 共享同一块物理内存，双方访存仍须通过显式同步保证顺序与可见性。
 
-Vulkan 非 coherent 内存的 CPU 写入需按规范 flush，对齐范围涉及 `nonCoherentAtomSize`。GPU 写入后的 CPU 读取需先确认执行完成，再按需要 invalidate。coherent 免除部分缓存管理，不免除执行依赖。
+Vulkan 非 coherent 内存的 CPU 写入需按规范 flush，对齐范围涉及 `nonCoherentAtomSize`。GPU 写入后的 CPU 读取需先确认执行完成，再按需要 invalidate。coherent 内存免除显式 flush/invalidate 缓存维护，跨阶段执行先后顺序仍须依赖同步原语建立。
 
 离散 GPU 常把频繁使用的数据复制到 device-local 内存；统一内存设备要按平台缓存和存储模式选择。回读可先复制到 readback/staging 资源，再在完成值满足后读取。
+
+下面的最小参考实现演示 Vulkan 非一致 host-visible 内存的 `nonCoherentAtomSize` 范围对齐与 Flush/Invalidate 封装（`offset`、`size`、`totalMemSize` 与 `atomSize` 单位均为字节，末段按 `VK_WHOLE_SIZE` 或 `totalMemSize` 截断以满足规范约束）：
+
+```cpp
+VkMappedMemoryRange MakeAlignedMemoryRange(VkDeviceMemory memory,
+                                           VkDeviceSize offset, VkDeviceSize size,
+                                           VkDeviceSize totalMemSize, VkDeviceSize atomSize)
+{
+    VkDeviceSize alignedStart = (offset / atomSize) * atomSize;
+    VkDeviceSize rawEnd = offset + size;
+    VkDeviceSize alignedEnd = ((rawEnd + atomSize - 1) / atomSize) * atomSize;
+    if (alignedEnd > totalMemSize) alignedEnd = totalMemSize;
+
+    VkMappedMemoryRange range{};
+    range.sType = VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE;
+    range.memory = memory;
+    range.offset = alignedStart;
+    range.size = (alignedEnd == totalMemSize) ? VK_WHOLE_SIZE : (alignedEnd - alignedStart);
+    return range;
+}
+
+VkResult FlushNonCoherentUpload(VkDevice dev, VkDeviceMemory mem, VkDeviceSize offset,
+                                VkDeviceSize size, VkDeviceSize totalSize, VkDeviceSize atomSize)
+{
+    VkMappedMemoryRange range = MakeAlignedMemoryRange(mem, offset, size, totalSize, atomSize);
+    return vkFlushMappedMemoryRanges(dev, 1, &range);
+}
+
+VkResult InvalidateNonCoherentReadback(VkDevice dev, VkDeviceMemory mem, VkDeviceSize offset,
+                                       VkDeviceSize size, VkDeviceSize totalSize, VkDeviceSize atomSize)
+{
+    VkMappedMemoryRange range = MakeAlignedMemoryRange(mem, offset, size, totalSize, atomSize);
+    return vkInvalidateMappedMemoryRanges(dev, 1, &range);
+}
+```
 
 ### 环形上传区间
 
@@ -53,13 +128,99 @@ Collect(completedValue):
 
 环形分配器必须在分配成功时就保留区间，提交时再给它附完成值。假设两个记录线程都在提交前申请上传数据，若只把已提交区间放入冲突表，两次申请可能返回同一位置。可将区间分成“已保留、已提交、已完成”三个状态，取消未提交命令时释放其保留，GPU 完成后释放已提交区间。
 
+下面给出单队列递增完成值下的三态环形上传分配器最小参考实现（`capacity` 与 `alignment` 单位为字节，且 `alignment` 为 2 的幂；多线程调用由外部互斥锁序列化）：
+
+```cpp
+struct RingRange { size_t offset; size_t size; uint64_t fenceValue; bool submitted; };
+
+class RingUploadAllocator {
+    size_t capacity_ = 0, writeCursor_ = 0;
+    std::deque<RingRange> active_; // 同时登记已保留与已提交区间
+public:
+    explicit RingUploadAllocator(size_t capacity) : capacity_(capacity) {}
+
+    bool TryAllocate(size_t bytes, size_t alignment, size_t& outOffset) {
+        size_t aligned = (writeCursor_ + alignment - 1) & ~(alignment - 1);
+        if (aligned + bytes > capacity_) aligned = 0; // 尾部不足则环回起点
+        if (bytes > capacity_) return false;
+        for (const auto& r : active_) {
+            if (aligned < r.offset + r.size && aligned + bytes > r.offset)
+                return false; // 与已保留或在途区间重叠，调用者选择等待或扩容
+        }
+        active_.push_back({aligned, bytes, UINT64_MAX, false});
+        writeCursor_ = aligned + bytes;
+        outOffset = aligned;
+        return true;
+    }
+
+    void MarkSubmitted(size_t offset, uint64_t fenceValue) {
+        for (auto& r : active_)
+            if (!r.submitted && r.offset == offset) { r.submitted = true; r.fenceValue = fenceValue; break; }
+    }
+
+    void Reclaim(uint64_t completedFence) {
+        while (!active_.empty() && active_.front().submitted && active_.front().fenceValue <= completedFence)
+            active_.pop_front();
+    }
+};
+```
+
 ## 分配与复用
 
 ### 池复用与堆别名
 
-资源池重用一个已创建纹理对象，可以减少频繁创建。堆别名让不同资源对象共享物理内存，要求寿命不重叠、分配兼容并处理别名屏障。池里没有CPU使用者，只说明应用暂时不取它；GPU上一帧可能仍在访问。因此池命中也要检查完成值。
+资源池重用一个已创建纹理对象，可以减少频繁创建。堆别名让不同资源对象共享物理内存，要求寿命不重叠、分配兼容并处理别名屏障。池中资源当前无 CPU 持有者仅表示应用层暂时空闲，GPU 上一帧可能仍在访问该资源，因此池复用命中时仍须校验完成值。
 
-渲染图资源导入可以表达外部纹理的读写，是否参与具体分配优化由引擎决定。CPU 引用计数不能独立证明 GPU 使用结束。
+渲染图资源导入可以表达外部纹理的读写，是否参与具体分配优化由引擎决定。CPU 引用计数归零仅代表宿主侧已经释放句柄，资源物理销毁必须等待关联队列的 GPU 完成值达成。
+
+下表总结四类常见 GPU 资源的生命周期归属、复用手段与安全回收条件：
+
+| 资源类别 | 存活跨度与归属 | 常见复用与传输策略 | 安全复用 / 回收条件 |
+| --- | --- | --- | --- |
+| 帧内瞬态纹理 / 中间缓冲 | 单帧局部通道，由渲染图管理 | 堆别名（Heap Aliasing）或资源池 | 确认区间不相交、跨队列依赖完成，并在首用前清零或完整写入 |
+| 动态上传环形缓冲 | 单次提交或单在途帧 | Host-visible 环形分配器（保留/提交/完成三态） | 非一致内存按 `nonCoherentAtomSize` 刷新；等待提交 Fence 达标后回绕复用 |
+| 跨帧历史纹理 / 阴影缓存 | 跨帧外部所有者持有，每帧导入图 | 外部持久纹理对象，按描述符变化重建 | 分辨率、格式或相机切换时先失效清理；销毁前等待所有消费队列完成 |
+| 常驻几何 / 材质纹理与回读缓冲 | 长期常驻或延迟多帧回读 | 经 Staging 上传至 Device-local；回读先拷贝至 Readback | 物理销毁等待最后一次引用的队列完成值；回读数据附原帧号并按需 invalidate |
+
+下面的机制片段展示瞬态纹理池复用与 Fence 驱动的延迟销毁队列（输入 `completedFence` 为当前关联队列已确认完成的最新值；池命中与物理销毁均以 `lastUsedFence <= completedFence` 为前提，并按当前帧分辨率/格式匹配描述符）：
+
+```cpp
+struct TextureDesc { uint32_t width, height, format, usageFlags; };
+struct PooledTexture { TextureDesc desc; GpuTextureHandle handle; uint64_t lastUsedFence; bool inUse; };
+
+class TransientTexturePool {
+    std::vector<PooledTexture> pool_;
+    std::deque<std::pair<GpuTextureHandle, uint64_t>> pendingDestroy_;
+public:
+    GpuTextureHandle AcquireOrCreate(const TextureDesc& req, uint64_t completedFence) {
+        for (auto& e : pool_) {
+            if (!e.inUse && e.lastUsedFence <= completedFence && e.desc == req) {
+                e.inUse = true;
+                return e.handle; // 描述符一致且 GPU 已完成旧访问才允许复用
+            }
+        }
+        GpuTextureHandle created = CreateGpuTexture(req);
+        pool_.push_back({req, created, 0, true});
+        return created;
+    }
+
+    void ReleaseAfterSubmit(GpuTextureHandle handle, uint64_t submitFence) {
+        for (auto& e : pool_)
+            if (e.handle == handle) { e.inUse = false; e.lastUsedFence = submitFence; return; }
+    }
+
+    void DeferDestroy(GpuTextureHandle handle, uint64_t lastFence) {
+        pendingDestroy_.emplace_back(handle, lastFence);
+    }
+
+    void FlushDestroyed(uint64_t completedFence) {
+        while (!pendingDestroy_.empty() && pendingDestroy_.front().second <= completedFence) {
+            DestroyGpuTexture(pendingDestroy_.front().first);
+            pendingDestroy_.pop_front();
+        }
+    }
+};
+```
 
 ### 驻留与内存预算
 

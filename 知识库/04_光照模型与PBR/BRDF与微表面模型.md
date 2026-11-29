@@ -42,7 +42,7 @@ $$
 
 $\rho$ 是表面反照率。$1/\pi$ 用来满足能量守恒：对半球积分后，总反射能量不会超过入射能量。
 
-实时 Shader 中常看到 `albedo * saturate(dot(N,L))`，省略的 $1/\pi$ 可能被光源单位、引擎约定或美术标定吸收。不能看到代码少了 $1/\pi$ 就直接判断错误，要先确认整套光照单位。
+实时 Shader 中常看到 `albedo * saturate(dot(N,L))`，省略的 $1/\pi$ 可能被光源单位、引擎约定或美术标定吸收。排查代码是否缺少 $1/\pi$ 时，须先结合整套光照单位与曝光约定一并核对。
 
 ### Phong 和 Blinn-Phong
 
@@ -96,9 +96,23 @@ f_s=\frac{D(\mathbf H)F(\mathbf V,\mathbf H)G(\mathbf L,\mathbf V)}
 {4(\mathbf N\cdot\mathbf L)(\mathbf N\cdot\mathbf V)}
 $$
 
+```mermaid
+flowchart LR
+    In["输入单位向量 N, V, L\n线性材质 baseColor, metallic, roughness, F0"] --> Pre["预计算半向量与粗糙度\nH = normalize(V + L)\nα = max(roughness^2, 0.002)"]
+    Pre --> D["法线分布 D(N·H, α)\nGGX 微表面朝向密度"]
+    Pre --> G["几何遮蔽 G(N·V, N·L, α)\nSmith Masking 与 Shadowing"]
+    Pre --> F["菲涅尔 F(V·H, F0)\nSchlick 掠射反射率"]
+    D --> Spec["镜面响应（含 NoL）\nD · G · F / (4 · N·V)"]
+    G --> Spec
+    F --> Spec
+    F --> Diff["漫反射响应（含 NoL）\n(1 - F) · (1 - metallic) · baseColor · N·L / π"]
+    Spec --> Out["直接光单向响应\n再乘光源贡献与可见性"]
+    Diff --> Out
+```
+
 #### D：Normal Distribution Function
 
-$D(\mathbf H)$ 描述半角方向附近的微表面面积密度。它满足 $\int D(\mathbf H)(\mathbf N\cdot\mathbf H)d\omega_H=1$，因此可用于采样的密度是 $D\,N\cdot H$；单独的 $D$ 不是归一化概率密度。
+$D(\mathbf H)$ 描述半角方向附近的微表面面积密度。它满足 $\int D(\mathbf H)(\mathbf N\cdot\mathbf H)d\omega_H=1$，因此可用于重要性采样的归一化概率密度为 $D(\mathbf H)(\mathbf N\cdot\mathbf H)$，包含法线投影余弦因子。
 
 各向同性 GGX 使用
 
@@ -130,7 +144,15 @@ $$
 G_1(\mu)=\frac{2\mu}{\mu+\sqrt{\alpha^2+(1-\alpha^2)\mu^2}}.
 $$
 
-它分别估计观察方向与入射方向可见的微面比例。高度相关 Smith 会联合考虑两种遮蔽，不能只替换函数名而沿用同一份积分表。分母中的 $4(N\cdot L)(N\cdot V)$ 来自微面反射方向到宏观表面方向的测度和投影换算；它不是控制高光强度的经验项。
+它分别估计观察方向与入射方向可见的微面比例。高度相关 Smith 会联合考虑两种遮蔽，切换模型时须同步重新生成配套的积分表。分母中的 $4(N\cdot L)(N\cdot V)$ 严格来源于微面半向量到宏观反射方向的立体角雅可比与投影面积换算，属于微表面辐射度学的推导项。
+
+| BRDF 组成项 | 物理语义 | 常见实时形式 | 能量约束与调试关注点 |
+| :--- | :--- | :--- | :--- |
+| 法线分布 $D(\mathbf H)$ | 半角方向附近的微表面面积密度 | GGX / Trowbridge-Reitz（$\alpha=\text{roughness}^2$） | 满足 $\int D(\mathbf H)(\mathbf N\cdot\mathbf H)d\omega_H=1$；设 $\alpha$ 下限防镜面奇点 |
+| 菲涅尔项 $F(\mathbf V,\mathbf H)$ | 光线到达微面时的反射比例 | Schlick：$F_0+(1-F_0)(1-\mathbf V\cdot\mathbf H)^5$ | 掠射角趋近强反射；电介质取低 $F_0$，金属由 `baseColor` 决定 |
+| 几何遮蔽 $G(\mathbf L,\mathbf V)$ | 微表面间的视线遮挡与光照阴影 | 可分离或高度相关 Smith $G_1(\mathbf N\cdot\mathbf V)G_1(\mathbf N\cdot\mathbf L)$ | 切换可分离与高度相关模型时须同步重烘配套 IBL 积分表 |
+| 雅可比归一化分母 | 半向量到出射方向的立体角与投影换算 | $4(\mathbf N\cdot\mathbf L)(\mathbf N\cdot\mathbf V)$ | 乘入射余弦 `NoL` 后约去分子分母中的 `NoL`，防止重复乘除 |
+| 漫反射与多次散射 | 透射散射底色与微面间二次反弹补偿 | Lambert $(1-F)(1-m)\rho/\pi$ + 预积分多散射补偿 | 单次微表面在高粗糙度下白炉积分 $E<1$，需区分模型近似与代码错漏 |
 
 #### 代码中的组合顺序
 
@@ -180,13 +202,13 @@ float3 EvaluateDirectResponse(
 }
 ```
 
-两个方向都在上半球时，`V+L` 非零。`alpha` 下限把理想镜面替换为有限宽度波瓣，属于明确的数值近似；材质端与 IBL 烘焙端要采用相同映射。极小值计算需使用足够精度，不能直接假定半精度稳定。
+两个方向都在上半球时，`V+L` 非零。`alpha` 下限把理想镜面替换为有限宽度波瓣，属于明确的数值近似；材质端与 IBL 烘焙端要采用相同映射。极小值计算需保证足够浮点精度，并在目标平台上实测半精度数值稳定性。
 
-这里的 $(1-F)$ 是简化的漫反射衰减，不能凭这个逐方向权重断言整个组合严格守恒；半球能量与材料参数的关系见 [[04_光照模型与PBR/PBR材质]]。
+这里的 $(1-F)$ 属于简化逐方向漫反射衰减近似，完整半球能量守恒仍需通过积分校验；半球能量与材料参数的关系见 [[04_光照模型与PBR/PBR材质]]。
 
 以N=V=L=(0,0,1)、roughness=1、metallic=1、F0=0.04作为单方向检查。H=N，alpha=1，D=1/π，两个G1均为1，F=0.04，含NoL的镜面响应为`0.04/(4π)≈0.0031831`。metallic=1使漫反射为零。把光转到背面，入口应直接返回零。
 
-这个方向点值不是材料总反射率；白炉积分必须遍历整个半球。正面点值正确而白炉偏差很大时，优先检查角度变化、测度和样本权重，而不是把单点响应强行缩放到1。
+这个方向点值仅反映单个入射-出射方向对的响应，材料总反射率须由白炉积分遍历整个半球得出。正面点值正确而白炉偏差很大时，应优先检查角度变化、测度和样本权重，避免强行把单点响应缩放到 1。
 
 ## 参数与能量
 
@@ -202,11 +224,73 @@ float3 EvaluateDirectResponse(
 - IBL 预过滤的 Roughness 到 Mip 映射；
 - 纹理是否经过正确颜色空间解码。
 
+以下 HLSL 机制片段展示材质参数解码与粗糙度映射结构：输入为线性空间 `baseColor`、`metallic`、`inputRoughness` 与电介质反射控制量 `reflectance`（均在 $[0,1]$），统一输出微表面计算所需的 `alpha` 下限与 `f0`。
+
+```hlsl
+struct MaterialInputs
+{
+    float3 baseColor;       // 线性空间反照率 [0, 1]
+    float  metallic;        // 金属度 [0, 1]
+    float  inputRoughness;  // 原始粗糙度或光滑度 [0, 1]
+    float  reflectance;     // 电介质反射控制量（默认 0.5 对应 F0=0.04）
+};
+
+struct BrdfSurfaceParams
+{
+    float3 diffuseAlbedo;
+    float3 f0;
+    float  perceptualRoughness;
+    float  alpha;
+};
+
+BrdfSurfaceParams BuildBrdfSurface(MaterialInputs src, bool isSmoothnessInput)
+{
+    BrdfSurfaceParams p;
+    float perceptual = isSmoothnessInput ? (1.0 - src.inputRoughness) : src.inputRoughness;
+    p.perceptualRoughness = clamp(perceptual, 0.045, 1.0);
+    // 平方映射让美术感知变化更均匀，并保持与 IBL 烘焙端相同的下限
+    p.alpha = max(p.perceptualRoughness * p.perceptualRoughness, 0.002);
+
+    float dielectricF0 = 0.16 * src.reflectance * src.reflectance;
+    p.f0 = lerp(float3(dielectricF0, dielectricF0, dielectricF0), src.baseColor, src.metallic);
+    p.diffuseAlbedo = src.baseColor * (1.0 - src.metallic);
+    return p;
+}
+```
+
 ### 多次散射
 
 单次微表面模型会把被 Masking/Shadowing 挡住的能量直接丢掉，粗糙材质可能显得过暗。多次散射补偿会估计这些能量在微表面间再次反射后的贡献。
 
-实时引擎常用近似或查表，不会逐次追踪所有微表面反弹。
+实时引擎通常借助解析近似或预积分查表估计这部分能量，以控制单帧着色成本。
+
+以下 HLSL 参考实现采用定向反照率查表进行镜面多次散射能量补偿：输入为 BRDF LUT 在 $(N\cdot V, \text{perceptualRoughness})$ 处返回的系数 `dfg` 与材质 `f0`，依据单次散射积分 $E_{ss}=A+B$ 计算补偿倍率并乘到单次镜面结果 `singleScatterSpec` 上。
+
+```hlsl
+// dfg.xy 为 BRDF LUT 在 (NoV, perceptualRoughness) 处的 (A, B) 积分系数
+float3 ApplyMultiScatterCompensation(
+    float3 singleScatterSpec,
+    float2 dfg,
+    float3 f0)
+{
+    // 单次散射白炉定向反照率 E_ss = A + B，高粗糙度下会明显小于 1
+    float directionalAlbedo = clamp(dfg.x + dfg.y, 1e-4, 1.0);
+    float missingEnergyRatio = (1.0 - directionalAlbedo) / directionalAlbedo;
+
+    // 多次反弹按平均菲涅尔 f0 近似衰减，补偿系数随粗糙度平滑增大
+    float3 energyCompensation = 1.0 + f0 * missingEnergyRatio;
+    return singleScatterSpec * energyCompensation;
+}
+
+float3 EvaluateCompensatedIblSpecular(
+    float3 prefilteredEnv,
+    float2 dfg,
+    float3 f0)
+{
+    float3 singleScatter = prefilteredEnv * (f0 * dfg.x + dfg.y);
+    return ApplyMultiScatterCompensation(singleScatter, dfg, f0);
+}
+```
 
 ## 验证方法
 
@@ -214,9 +298,38 @@ float3 EvaluateDirectResponse(
 - 固定曝光和环境，避免自动曝光掩盖能量问题。
 - 检查 $N\cdot L$、$N\cdot V$、D、F、G 的单独可视化。
 - 对比直接光和 IBL 中的 Roughness 响应是否连续。
-- 白炉测试（White Furnace Test）将所有入射方向设为单位辐射亮度，数值积分 $E(V)=\int f_r(L,V)(N\cdot L)d\omega_L$。对纯反射、无吸收且包含多次散射的模型，$E$ 应为 1；单次微表面模型允许 $E<1$，不能把这种模型误差误判为程序错误。
+- 白炉测试（White Furnace Test）将所有入射方向设为单位辐射亮度，数值积分 $E(V)=\int f_r(L,V)(N\cdot L)d\omega_L$。对纯反射、无吸收且包含多次散射的模型，$E$ 应为 1；单次微表面模型因省略微面间多次反弹而固有满足 $E<1$，排查时须区分模型近似与代码实现缺陷。
 
 本页的 [数值检查](../examples/revision/test_lighting.py) 验证 NDF 投影面积归一化、交换光线与视线的互易性、背面返回零以及白炉能量。对于 $\alpha=1$、$N=V$、$F_0=1$，本文模型给出 $E=\int_0^1\mu/(1+\mu)d\mu=1-\ln2\approx0.30685$；这个解析值能识别余弦或分母被重复使用的问题。运行 `python -B 知识库/examples/revision/test_lighting.py`。
+
+以下 Python 参考实现给出各向同性 GGX 与可分离 Smith 模型的垂直入射白炉数值积分检查：在单位辐射亮度环境 $L_i=1$、$F_0=1$ 且 $N=V=(0,0,1)$ 条件下对 $\mu_L=N\cdot L\in[0,1]$ 执行中点黎曼积分，用于核对单次微表面模型在 $\alpha=1$ 时与解析值 $1-\ln 2$ 的一致性。
+
+```python
+import math
+
+def smith_g1(mu: float, alpha: float) -> float:
+    a2 = alpha * alpha
+    return (2.0 * mu) / (mu + math.sqrt(a2 + (1.0 - a2) * mu * mu))
+
+def ggx_ndf(no_h: float, alpha: float) -> float:
+    a2 = alpha * alpha
+    denom = no_h * no_h * (a2 - 1.0) + 1.0
+    return a2 / (math.pi * denom * denom)
+
+def white_furnace_normal_view(alpha: float, steps: int = 2048) -> float:
+    # N = V = (0,0,1), F0 = 1, 方位角 phi 轴对称积分为 2*pi
+    d_mu = 1.0 / steps
+    g1_v = smith_g1(1.0, alpha)
+    integral = 0.0
+    for i in range(steps):
+        mu_l = (i + 0.5) * d_mu
+        no_h = math.sqrt(0.5 * (1.0 + mu_l))
+        d_val = ggx_ndf(no_h, alpha)
+        g_val = g1_v * smith_g1(mu_l, alpha)
+        # 含 NoL 的镜面项为 D*G/(4*NoV)，乘方位角 2*pi 后对 d_mu 积分
+        integral += (2.0 * math.pi) * (d_val * g_val / 4.0) * d_mu
+    return integral
+```
 
 ## 相关主题
 

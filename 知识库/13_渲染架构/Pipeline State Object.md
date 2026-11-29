@@ -10,6 +10,16 @@
 
 Vulkan pipeline layout 约束 descriptor 和 push constant 接口；D3D12 root signature 表达根参数。不能只用着色器名称作为缓存键。动态状态不一定进入相同的键，但设置责任仍在绘制路径。
 
+下表按状态归属区分 PSO 固定键与动态状态边界：
+
+| 状态类别 | 典型字段示例 | 缓存键归属 | 遗漏或错配后果 |
+| --- | --- | --- | --- |
+| 着色器与资源布局 | VS/PS 字节码、Pipeline Layout / Root Signature | 完整计入缓存键 | 绑定槽位解析错位或 API 校验失败 |
+| 顶点输入布局 | 顶点属性格式、步长、槽位与实例步进 | 完整计入缓存键 | 顶点流解码错位或读取越界 |
+| 固定管线状态 | 光栅化剔除、深度模板测试、颜色混合模式 | 完整计入缓存键 | 背面剔除反转、深度写失效或透明混合错误 |
+| 渲染目标签名 | Color Formats、Depth Format、Sample Count | 完整计入缓存键 | 复用不兼容附件格式或 MSAA 档位的管线 |
+| 动态状态 | Viewport、Scissor、Stencil Ref、Blend Constants | 仅记录 `dynamicStateMask`，取值不入键 | 具体值入键引发 PSO 组合爆炸；漏设则状态残留 |
+
 ### 缓存键
 
 下面是平台中立的数据结构轮廓。具体键包含目标 API 真正参与编译与兼容性判断的字段。
@@ -47,7 +57,67 @@ struct GraphicsPipelineKey
 停止新增引用，已录制命令已提交或丢弃，所有提交的GPU使用完成 → 可回收对象及相关布局
 ```
 
+```mermaid
+flowchart TD
+    Req["绘制请求到达\n(Shader / Layout / 固定状态 / 附件格式 / MSAA)"]
+    Norm["逐字段归一化与哈希\n(排除结构 padding, 分离动态状态)"]
+    Mem{"内存 PSO 缓存命中?"}
+    Reuse["返回并复用 PSO\n(Draw 前仍须设置动态状态)"]
+    Infl{"并发请求表存在同键任务?"}
+    Sub["订阅进行中的编译任务\n(防止多线程重复编译)"]
+    Disk{"磁盘管线缓存兼容命中?\n(校验设备 / 驱动 / 编译选项)"}
+    Load["反序列化快速创建 PSO"]
+    Comp["驱动编译并创建 PSO"]
+    Save["写入内存与磁盘缓存\n(失败则记录诊断并清理占位)"]
+    Retire["停止新增引用且在途 GPU 工作完成\n-> 回收 PSO 与关联布局"]
+
+    Req --> Norm --> Mem
+    Mem -->|"命中"| Reuse
+    Mem -->|"未命中"| Infl
+    Infl -->|"是"| Sub --> Reuse
+    Infl -->|"否 (登记占位)"| Disk
+    Disk -->|"兼容命中"| Load --> Save --> Reuse
+    Disk -->|"缺失或版本不兼容"| Comp --> Save
+    Reuse -.->|"生命周期卸载"| Retire
+```
+
 创建可能涉及驱动编译，CPU 耗时和首次使用时的隐藏工作都需要观察。预热只覆盖列出的完整组合。材质变体、不同 render target 和 MSAA 档位可能生成采集时没有遇到的键。
+
+下面的参考实现演示多线程并发查询下的 PSO 缓存与在途编译合并机制（输入 `key` 为已排除 padding 字节的规范化 `GraphicsPipelineKey`，`deviceGen` 标识当前逻辑设备代次；驱动编译在锁外执行，失败时返回 `valid == false` 并清理占位以允许后续重试）：
+
+```cpp
+class ThreadSafePsoCache {
+    std::mutex mu_;
+    std::unordered_map<GraphicsPipelineKey, PsoHandle, KeyHash> ready_;
+    std::unordered_map<GraphicsPipelineKey, std::shared_future<PsoHandle>, KeyHash> inFlight_;
+public:
+    PsoHandle GetOrCreate(const GraphicsPipelineKey& key, uint64_t deviceGen) {
+        std::shared_future<PsoHandle> waitFuture;
+        std::promise<PsoHandle> compilePromise;
+        bool isCompiler = false;
+        {
+            std::lock_guard<std::mutex> lock(mu_);
+            if (auto it = ready_.find(key); it != ready_.end()) return it->second;
+            if (auto it = inFlight_.find(key); it != inFlight_.end()) {
+                waitFuture = it->second;
+            } else {
+                inFlight_.emplace(key, compilePromise.get_future().share());
+                isCompiler = true;
+            }
+        }
+        if (!isCompiler) return waitFuture.get(); // 订阅同键在途编译结果
+
+        PsoHandle compiled = CompileDriverPipeline(key, deviceGen);
+        {
+            std::lock_guard<std::mutex> lock(mu_);
+            inFlight_.erase(key); // 无论成功或失败均移除占位，支持失败后重试
+            if (compiled.valid) ready_.emplace(key, compiled);
+        }
+        compilePromise.set_value(compiled);
+        return compiled;
+    }
+};
+```
 
 ### 与着色器变体的关系
 

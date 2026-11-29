@@ -8,7 +8,7 @@
 
 如果把位置与速度各自存成紧凑列，结构数组（SoA）的位置地址为`positionBase+12*i`，速度地址为`velocityBase+12*i`。两列分别对齐64字节，64个位置占768字节，即12条缓存行；速度再占12条。循环触及24条缓存行，覆盖1536字节。字段跨行也包含在这个计数里，因为列的所有字节都会使用。
 
-这个计算解释了连续布局节省了哪些访问，但没有预测加速倍数。缓存可能已有数据，写入还有回写流量，处理器可能受计算而非内存限制。实体只有一个时，两列分别占一条缓存行，覆盖128字节，反而比单条AoS记录更多。需要整对象的循环也可能更适合AoS。布局要跟随访问字段与批量规模，不能从名称推出性能。
+这个计算解释了连续布局节省了哪些访问，但没有预测加速倍数。缓存可能已有数据，写入还有回写流量，处理器瓶颈也可能落在算力侧。实体只有一个时，两列分别占一条缓存行，覆盖128字节，反而比单条AoS记录更多。需要整对象的循环也可能更适合AoS。布局要跟随访问字段与批量规模，不能从名称推出性能。
 
 ## 组件组合与分块布局
 
@@ -23,6 +23,40 @@ Entity提供身份，Component保存数据，System执行处理逻辑。实体4�
 对于P、V组合，n=122时，实体列起点为64，长度976，末尾1040；位置列对齐后从1088开始，长度1464，末尾2552；速度列从2560开始，末尾4024。若尝试123行，速度列末尾会变为4100，超过块大小，因此容量是122。加上4字节H列后，容量成为112，末尾恰好4096。
 
 因此块中第1行位置地址为`chunkBase+1088+12`，第2行为`chunkBase+1088+24`。这些地址允许读者直接检查相邻位置是否连续。实现用`ctypes`保留原始内存所有者，实际分配并对齐缓冲区，再用`struct`读写小端float32与整数；它没有借用Python对象列表的内存布局来代替这份模型。
+
+以下最小参考实现演示按 64 字节缓存行对齐求解单块（4096 字节、含 64 字节块头）最大实体容量与各列字节偏移的机制片段；输入数组 `strides` 为各列单元素字节步长（首列为 8 字节实体 ID），返回块容量并输出对齐后的列起始偏移：
+
+```cpp
+constexpr size_t kChunkBytes = 4096;
+constexpr size_t kHeaderBytes = 64;
+constexpr size_t kAlignBytes = 64;
+
+inline size_t AlignUp(size_t offset, size_t align) {
+    return (offset + align - 1) & ~(align - 1);
+}
+
+size_t ComputeEndOffset(size_t count, const size_t* strides, size_t colCount,
+                        size_t* outOffsets) {
+    size_t cursor = kHeaderBytes;
+    for (size_t c = 0; c < colCount; ++c) {
+        cursor = AlignUp(cursor, kAlignBytes);
+        if (outOffsets) outOffsets[c] = cursor;
+        cursor += strides[c] * count;
+    }
+    return cursor;
+}
+
+size_t SolveChunkCapacity(const size_t* strides, size_t colCount, size_t* outOffsets) {
+    size_t rowBytes = 0;
+    for (size_t c = 0; c < colCount; ++c) rowBytes += strides[c];
+    size_t n = (rowBytes > 0) ? (kChunkBytes - kHeaderBytes) / rowBytes : 0;
+    while (n > 0 && ComputeEndOffset(n, strides, colCount, nullptr) > kChunkBytes) {
+        --n;
+    }
+    ComputeEndOffset(n, strides, colCount, outOffsets);
+    return n;
+}
+```
 
 列首对齐不能让每个元素都对齐64字节。两个任务分别写相邻行时，仍可能写同一缓存行，发生假共享。位置区间需要独占，任务边界还要结合字节地址安排；结构连续本身不保证线程安全。
 
@@ -40,7 +74,42 @@ for chunk in query(required=P|V, excluded=D):
 
 实体4的位置为`(1,2,3)`、速度为`(2,-4,6)`，dt=0.5时得到`(2,0,6)`。只有位置的实体7保持原值，带D的实体9即使有速度也保持原值。这个输入同时检验计算与过滤，避免一个总数正确的查询掩盖错误匹配。
 
-匹配原型集合可以缓存，但块集合会随实体数量变化。第123个P、V实体需要第二个块，缓存若只保存首次查询得到的块，就会漏掉新实体。参考实现缓存原型掩码，每次再取这些原型的当前块；创建新原型时清除匹配缓存。这样新增块不需要重做组件匹配，新组合出现后也不会永远被漏掉。
+匹配原型集合可以缓存，但块集合会随实体数量变化。第123个P、V实体需要第二个块，缓存若只保存首次查询得到的块，就会漏掉新实体。参考实现缓存原型掩码，每次再取这些原型的当前块；创建新原型时清除匹配缓存。这样新增块直接沿用已缓存的原型掩码，新组合出现时通过清除缓存自动纳入后续查询。
+
+以下参考实现演示按原型掩码缓存匹配集合并在块内线性积分的机制片段；输入位置 `pos` 单位为米、速度 `vel` 单位为米每秒、步长 `dt` 单位为秒，原型版本 `archetypeVersion` 递增时自动刷新匹配缓存：
+
+```cpp
+struct Vec3 { float x, y, z; };
+struct ChunkView { uint32_t count; Vec3* pos; const Vec3* vel; };
+struct Archetype { uint32_t mask; std::vector<ChunkView> chunks; };
+
+struct QueryCache {
+    uint32_t requiredMask, excludedMask;
+    uint64_t cachedVersion = UINT64_MAX;
+    std::vector<size_t> matchedIndices;
+};
+
+void IntegratePositions(std::vector<Archetype>& archetypes, uint64_t archetypeVersion,
+                        QueryCache& cache, float dt) {
+    if (cache.cachedVersion != archetypeVersion) {
+        cache.matchedIndices.clear();
+        for (size_t a = 0; a < archetypes.size(); ++a) {
+            uint32_t m = archetypes[a].mask;
+            if ((m & cache.requiredMask) == cache.requiredMask && (m & cache.excludedMask) == 0)
+                cache.matchedIndices.push_back(a);
+        }
+        cache.cachedVersion = archetypeVersion;
+    }
+    for (size_t a : cache.matchedIndices) {
+        for (ChunkView& c : archetypes[a].chunks) {
+            for (uint32_t i = 0; i < c.count; ++i) {
+                c.pos[i] = {c.pos[i].x + c.vel[i].x * dt, c.pos[i].y + c.vel[i].y * dt,
+                            c.pos[i].z + c.vel[i].z * dt};
+            }
+        }
+    }
+}
+```
 
 ## 结构搬迁与引用失效
 
@@ -56,13 +125,60 @@ if removedRow != lastRow:
 source.count -= 1
 ```
 
-复制全部列很关键。只改实体ID列会让实体9拿到实体4的位置，只复制P而漏掉V会让它用错速度。填洞以后还必须把`location[9]`从第2行改为第0行；否则通过身份查找它时会读到已失效的行。删除末行时无需填洞，直接减数量，两个分支都要检查。
+复制全部列很关键。只改实体ID列会让实体9拿到实体4的位置，只复制P而漏掉V会让它用错速度。填洞以后还必须把`location[9]`从第2行改为第0行；否则通过身份查找它时会读到已失效的行。删除末行时直接将块计数减一、省略填洞步骤，首行搬迁与末行删除两个分支都需要检查。
 
-稳定ID通过位置表间接定位数据，组件地址则直接指向某次布局。迁移前保存的实体4位置地址仍指向源块第0行，现在该行属于实体9。因此引用失效不是抽象规则：沿用旧地址会修改另一个实体。遍历中直接搬迁还可能把尚未访问的末行移到已访问位置，导致漏处理。
+```mermaid
+flowchart LR
+    M1["校验新增组件值合法性\n失败则保留原块与原行"] --> M2["目标原型块追加新行\n复制共有列 P / V 并初始化新列 H"]
+    M2 --> M3["更新位置表\nlocation[entity] = (dstChunk, newRow)"]
+    M3 --> M4{"removedRow 是否为\n源块末行?"}
+    M4 -->|"是"| M6["source.count -= 1\n源块旧组件指针全部失效"]
+    M4 -->|"否"| M5["末行全部列搬入 removedRow 填洞\n更新 location[movedEntity]"]
+    M5 --> M6
+```
+
+稳定ID通过位置表间接定位数据，组件地址则直接指向某次布局。迁移前保存的实体4位置地址仍指向源块第0行，现在该行属于实体9。因此引用失效会直接导致数据错写：沿用旧地址将修改已经迁入该槽位的另一个实体。遍历中直接搬迁还可能把尚未访问的末行移到已访问位置，导致漏处理。
 
 结构命令可以先记录实体身份和操作，等所有持有旧引用的任务结束后执行。刷新后重新查询地址。示例通过迭代作用域直接拒绝结构修改，让错误在发生时可见；工程命令缓冲还需定义冲突顺序、实体销毁和新建规则。本模型没有实现并发调度或带世代计数的实体复用，C++组件还需处理构造、析构与搬迁约束。
 
 输入验证也必须发生在移除源行之前。参考实现先检查生命值能否编码成int32，超范围时抛错并保持原位置。如果先删除源数据再尝试初始化新组件，失败会让实体丢失。完整存储系统还需按异常与内存分配策略设计提交和回滚。
+
+以下机制片段演示实体从 `P|V` 源块迁入 `P|V|H` 目标块时的迭代期拦截、前置数值校验、整行搬迁与末行填洞；输入生命值 `healthInput` 为 64 位有符号整数，校验通过后才修改源块与位置表：
+
+```cpp
+struct EntityLocation { uint32_t chunkId, row; };
+struct RawChunk {
+    uint32_t id, count, capacity;
+    uint64_t* entities;
+    std::vector<uint8_t*> cols; std::vector<size_t> strides;
+};
+
+bool MigrateAddHealth(uint64_t entity, int64_t healthInput, uint32_t iteratingDepth,
+                      RawChunk& src, RawChunk& dst, std::unordered_map<uint64_t, EntityLocation>& loc) {
+    if (iteratingDepth > 0 || dst.count >= dst.capacity) return false;
+    if (healthInput < INT32_MIN || healthInput > INT32_MAX) return false;
+    auto it = loc.find(entity);
+    if (it == loc.end() || it->second.chunkId != src.id) return false;
+
+    uint32_t removedRow = it->second.row, newRow = dst.count++;
+    dst.entities[newRow] = entity;
+    for (size_t c = 0; c < src.cols.size(); ++c)
+        std::memcpy(dst.cols[c] + newRow * dst.strides[c], src.cols[c] + removedRow * src.strides[c], src.strides[c]);
+    int32_t health = static_cast<int32_t>(healthInput);
+    std::memcpy(dst.cols.back() + newRow * sizeof(int32_t), &health, sizeof(int32_t));
+    loc[entity] = {dst.id, newRow};
+
+    uint32_t lastRow = --src.count;
+    if (removedRow != lastRow) {
+        uint64_t moved = src.entities[lastRow];
+        src.entities[removedRow] = moved;
+        for (size_t c = 0; c < src.cols.size(); ++c)
+            std::memcpy(src.cols[c] + removedRow * src.strides[c], src.cols[c] + lastRow * src.strides[c], src.strides[c]);
+        loc[moved] = {src.id, removedRow};
+    }
+    return true;
+}
+```
 
 ## 布局收益与工作负载
 
@@ -70,11 +186,18 @@ source.count -= 1
 
 大量低占用原型还会留下许多半空块。例如容量112的块只装一行时，连续布局没有形成足够批量；遍历很多小块又增加切换成本。与对象系统的逐实体桥接同样可能重新引入随机访问。评估时固定实体规模、组合分布和结构变化次数，同时测位置循环、查询维护、搬迁与桥接的总耗时，才能判断这一工作负载是否受益。
 
+| 布局或状态组织方式 | 热点字段缓存覆盖 (P+V 64 实体示例) | 结构变更与指针特征 | 适用工作负载边界 |
+| --- | --- | --- | --- |
+| 数组结构 (AoS, 64B/记录) | 触及 64 条缓存行 / 4096 B（利用率 37.5%） | 单实体字段集中，修改局部成员指针稳定 | 单实体或高频读写整对象的稀疏逻辑 |
+| 紧凑列结构数组 (SoA) | 触及 24 条缓存行 / 1536 B（两列连续） | 同构数据紧密排列；单实体反占 2 条缓存行 (128 B) | 组件集合固定、大规模同构数值批处理 |
+| 原型分块 (Archetype Chunk) | 4096 B 块内按列 64B 对齐（P+V 122 行，含 H 112 行） | 增删组件触发整行搬迁与末行填洞，旧指针立即失效 | 实体多组合批量更新，遍历频次远高于改型 |
+| 常驻状态字段 / 启用位 | 随目标原型块顺序扫描，增加字段常驻与条件分支 | 避免每帧增删组件造成的块间复制与位置表修补 | 频繁切换开关的逻辑状态（如冷却、临时停用） |
+
 ## 验证与证据
 
 在仓库根目录执行`python -B 知识库/examples/mechanism_depth/ecs/test_ecs.py`。2026年10月23日本机11项测试通过，覆盖实际缓冲区地址、最大容量与对齐、查询子集与排除、新块和新原型、首行和末行搬迁、输入失败保留源数据、迭代期拒绝结构修改，以及位置积分。随机测试还让160个实体经历300次增删H，与按实体身份保存的独立数据逐项比较，每次检查位置表和全部有效行一致。
 
-读者可把末行填洞后的`location`更新删去，再运行迁移测试；第一次填洞后就会出现位置不变量失败。也可把查询缓存改成固定块列表，观察第123个实体漏查。两个失败直接对应正文的数据变化。缓存覆盖函数统计假定行宽下触及的缓存行集合，并未测量真实CPU缓存未命中、引擎性能或并发正确性。
+读者可把末行填洞后的`location`更新删去，再运行迁移测试；第一次填洞后就会出现位置不变量失败。也可把查询缓存改成固定块列表，观察第123个实体漏查。两个失败直接对应正文的数据变化。缓存覆盖函数统计假定行宽下触及的缓存行集合，未测量真实CPU缓存未命中、引擎性能或并发正确性。
 
 ## 相关主题
 

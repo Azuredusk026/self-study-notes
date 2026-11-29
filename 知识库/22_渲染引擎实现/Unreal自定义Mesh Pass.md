@@ -4,18 +4,18 @@
 
 ## 版本与证据范围
 
-接口模型依据UE5.4官方Mesh Drawing Pipeline与RDG文档，2026-10-22核读。下文代码为机制片段，具体处理器签名、Vertex Factory字段与渲染器调度位置必须在项目相同版本源码中核对。完整引擎编译、运行、GPU捕获及性能尚未验证；不把示意代码作为可直接应用的引擎补丁。
+接口模型依据UE5.4官方Mesh Drawing Pipeline与RDG文档，2026-10-22核读。下文代码为机制片段，具体处理器签名、Vertex Factory字段与渲染器调度位置必须在项目相同版本源码中核对。完整引擎编译、运行、GPU捕获及性能尚未验证；下文示意代码用于拆解机制，接入工程需结合目标版本源码补齐。
 
 ## 组件与绘制命令
 
 组件状态经过逐层转换，形成能交给RHI的绘制描述：
 
-```text
-UPrimitiveComponent        游戏线程，可变状态
-  → FPrimitiveSceneProxy   渲染侧表示
-  → FMeshBatch             解耦 Pass 与 Proxy 的中间描述
-  → FMeshDrawCommand       无状态，可排序、缓存、合并
-  → RHICommandList         图形 API 命令
+```mermaid
+flowchart TD
+    M1["UPrimitiveComponent\n(游戏线程，可变状态)"] --> M2["FPrimitiveSceneProxy\n(渲染侧表示)"]
+    M2 --> M3["FMeshBatch\n(解耦 Pass 与 Proxy 的中间描述)"]
+    M3 --> M4["FMeshDrawCommand\n(无状态，可排序、缓存、合并)"]
+    M4 --> M5["RHICommandList\n(图形 API 命令)"]
 ```
 
 ### FPrimitiveSceneProxy
@@ -28,7 +28,7 @@ Proxy 是组件在渲染线程的镜像。游戏线程随时改变组件属性�
 
 ### FMeshBatch
 
-`FMeshBatch` 的存在意义是**解耦 Pass 与 Proxy**。Proxy 只描述“我有什么几何和材质”，不关心会被哪些 Pass 使用；Pass 只消费 MeshBatch，不需要知道几何来自静态网格、骨骼网格还是程序化组件。
+`FMeshBatch` 的存在意义是**解耦 Pass 与 Proxy**。Proxy 专注描述几何与材质内容，Pass 专注消费统一的 MeshBatch 接口，两者通过中间描述彻底解耦，同一 Pass 可统一处理静态网格、骨骼网格与程序化组件。
 
 一个 MeshBatch 持有一组 `FMeshBatchElement`（通常只用一个），它们共享同一材质与同一 Vertex Factory。Element 保存单次绘制所需的 Index Buffer、图元数量与逐实例的 Shader 参数。
 
@@ -36,17 +36,17 @@ Proxy 是组件在渲染线程的镜像。游戏线程随时改变组件属性�
 
 这是整条链路的设计核心：**FMeshDrawCommand 是自包含的绘制描述**。
 
-它只记录绘制所需的 Shader、资源绑定和绘制参数，不像 Component 那样需要维护变化与更新。显式保存状态和参数带来三个能力：可以按任意键排序、可以跨帧缓存、可以合并为更少的实际绘制。
+它仅记录绘制所需的 Shader、资源绑定和绘制参数，保持无状态快照特性。显式保存状态和参数带来三个能力：可以按任意键排序、可以跨帧缓存、可以合并为更少的实际绘制。
 
 `FSceneRenderer` 通过 `SetupMeshPass` 为每个 Pass 创建 `FMeshPassProcessor`，由它把 MeshBatch 转换为 MeshDrawCommand。转换在 `FMeshDrawCommandPassSetupTask` 中并行完成，最后由 `SubmitMeshDrawCommands` 翻译为 RHI 命令。
 
-Pass 类型在 `MeshPassProcessor.h` 的 `EMeshPass` 枚举中集中声明。枚举用于标识通道类型。类型注册、处理器创建与渲染器执行调度需要分别核对；枚举排列不能独立证明运行时顺序。
+Pass 类型在 `MeshPassProcessor.h` 的 `EMeshPass` 枚举中集中声明。枚举用于标识通道类型。类型注册、处理器创建与渲染器执行调度需要分别核对；实际运行时顺序取决于渲染器中的显式调度，与枚举声明顺序相互独立。
 
 ### 排序键
 
-MeshDrawCommand 使用对应通道的排序键组织绘制。具体位字段与优先级随通道和引擎版本变化，应核对 `FMeshDrawCommandSortKey` 和处理器生成逻辑。不能从一个通道推定全部绘制都按同一字段顺序排序。
+MeshDrawCommand 使用对应通道的排序键组织绘制。具体位字段与优先级随通道和引擎版本变化，应核对 `FMeshDrawCommandSortKey` 和处理器生成逻辑。各通道的排序字段优先级独立定义，需分别查阅对应处理器的生成逻辑。
 
-高位字段决定粗粒度顺序，低位字段可让状态相近的命令彼此相邻。实际合并还要求Shader绑定、绘制参数和实例化条件兼容；排在一起只是机会，不保证合并。半透明 Pass 的排序键需要把深度编码进去，因为混合结果依赖顺序。
+高位字段决定粗粒度顺序，低位字段可让状态相近的命令彼此相邻。排序使状态相近的命令相邻排列，实际合并仍取决于 Shader 绑定、绘制参数与实例化条件是否兼容。半透明 Pass 的排序键需要把深度编码进去，因为混合结果依赖顺序。
 
 排序键设计直接影响合批效率。相同材质的物体在场景中散布时，按状态排序可以减少状态切换，收益由实际命令序列确认；但对半透明而言，正确顺序优先于合批。
 
@@ -81,7 +81,33 @@ normal:   offset 12, float3, attribute 1
 uv:       offset 24, float2, attribute 2
 ```
 
-这个示例描述一份自定义数据，不声称它就是`FLocalVertexFactory`的实际布局。若把法线偏移写成16，Shader会把法线后两项和UV第一项拼成一个向量；资源绑定本身仍合法，模型却会出现错误光照。用纯轴向法线和规则UV网格输入，检查顶点输入及顶点Shader输出，能够直接定位字节解释错误。
+该示例展示一份自定义顶点流布局（实际 `FLocalVertexFactory` 的槽位以对应引擎版本声明为准）。若把法线偏移写成16，Shader会把法线后两项和UV第一项拼成一个向量；资源绑定本身仍合法，模型却会出现错误光照。用纯轴向法线和规则UV网格输入，检查顶点输入及顶点Shader输出，能够直接定位字节解释错误。
+
+下方 UE5.4 风格 C++ 机制片段对应上述 32 字节交错顶点流，输入流 0 的 `FVertexBuffer`，通过编译期结构体大小与偏移校验构造 `FVertexDeclarationElementList`，保障字节布局与着色器槽位一致。
+
+```cpp
+struct FCustomInterleavedVertex
+{
+    FVector3f Position; // offset 0,  attribute 0
+    FVector3f Normal;   // offset 12, attribute 1
+    FVector2f UV;       // offset 24, attribute 2
+};
+static_assert(sizeof(FCustomInterleavedVertex) == 32, "Vertex stride must stay 32 bytes");
+static_assert(offsetof(FCustomInterleavedVertex, Normal) == 12, "Normal offset mismatch");
+
+void FCustomVertexFactory::InitRHI(FRHICommandListBase& RHICmdList)
+{
+    FVertexDeclarationElementList Elements;
+    constexpr uint16 Stride = sizeof(FCustomInterleavedVertex);
+    Elements.Add(AccessStreamComponent(
+        FVertexStreamComponent(VertexBuffer, offsetof(FCustomInterleavedVertex, Position), Stride, VET_Float3), 0));
+    Elements.Add(AccessStreamComponent(
+        FVertexStreamComponent(VertexBuffer, offsetof(FCustomInterleavedVertex, Normal),   Stride, VET_Float3), 1));
+    Elements.Add(AccessStreamComponent(
+        FVertexStreamComponent(VertexBuffer, offsetof(FCustomInterleavedVertex, UV),       Stride, VET_Float2), 2));
+    InitDeclaration(Elements);
+}
+```
 
 ### 初始化与引用寿命
 
@@ -91,17 +117,47 @@ Vertex Factory创建声明之前，缓冲和数据描述必须已经建立。初
 
 ### Manual Vertex Fetch
 
-平台支持时，Vertex Factory 会定义 `MANUAL_VERTEX_FETCH`，顶点数据通过 SRV 由 Shader 主动读取，而非经由固定的 Input Assembler 阶段。这能支持GPU根据索引随机读取顶点；是否采用它由Vertex Factory和平台路径决定。
+平台支持时，Vertex Factory 会定义 `MANUAL_VERTEX_FETCH`，顶点数据直接通过 SRV 由 Shader 主动拉取，绕开固定的 Input Assembler 阶段。这能支持GPU根据索引随机读取顶点；是否采用它由Vertex Factory和平台路径决定。
 
 由此产生了两条数据通路，扩展 Vertex Factory 时两条都要覆盖，否则会出现“在部分平台正常、另一些平台数据全零”的现象。
+
+下方 HLSL（UE `.ush` 风格）机制片段以对象空间顶点流或 `VertexId` 为输入，演示 `MANUAL_VERTEX_FETCH` 开关控制下 SRV 主动拉取与固定 Input Assembler 双通路的统一解码。
+
+```hlsl
+struct FCustomVFInput
+{
+    float3 Position : ATTRIBUTE0;
+#if MANUAL_VERTEX_FETCH
+    uint VertexId : SV_VertexID;
+#else
+    float3 Normal : ATTRIBUTE1;
+    float2 UV     : ATTRIBUTE2;
+#endif
+};
+
+void DecodeCustomVertex(FCustomVFInput Input, out float3 OutLocalPos, out float3 OutNormal, out float2 OutUV)
+{
+#if MANUAL_VERTEX_FETCH
+    uint base = Input.VertexId * 3u;
+    OutLocalPos = float3(VertexFetch_PosSRV[base], VertexFetch_PosSRV[base + 1u], VertexFetch_PosSRV[base + 2u]);
+    float3 rawN = VertexFetch_NormalSRV[Input.VertexId].xyz;
+    OutUV       = VertexFetch_UVSRV[Input.VertexId].xy;
+#else
+    OutLocalPos = Input.Position;
+    float3 rawN = Input.Normal;
+    OutUV       = Input.UV;
+#endif
+    OutNormal = rawN * rsqrt(max(dot(rawN, rawN), 1e-8)); // 零法线保护，避免 NaN 传播
+}
+```
 
 ## 材质数据与附件边界
 
 独立Mesh Pass可以把选中对象的遮罩写入单独纹理，后续全屏通道再消费它。这种需求只涉及本通道的输出格式。若数据需要参与已有延迟光照，就要检查GBuffer编解码和所有消费者，问题的维护范围会扩大到材质系统。
 
-以1920×1080、单采样RGBA8附件为例，逻辑存储量为`1920×1080×4 = 8,294,400`字节，约7.91 MiB。实际分配还受对齐、压缩、分块与别名影响；读写带宽也不能仅用这份容量代替。多增加一个附件，会影响写入、后续读取与可能的片上驻留，需结合目标后端捕获验证。
+以1920×1080、单采样RGBA8附件为例，逻辑存储量为`1920×1080×4 = 8,294,400`字节，约7.91 MiB。实际分配还受对齐、压缩、分块与别名影响；读写带宽需结合写入、后续读取和片上驻留情况，在目标后端捕获中实测评估。多增加一个附件，会影响写入、后续读取与可能的片上驻留，需结合目标后端捕获验证。
 
-Shading Model ID的位宽属于具体材质路径的编码约定。扩展前逐项查明写入格式、字段掩码、相邻位偏移、解码分支和平台消费者，再用ID往返测试确认。UE5不同版本、传统GBuffer与Substrate使用的表示存在差异；仅修改枚举数量不能证明新ID可以正确传输。布局的通用机制见[[13_渲染架构/GBuffer布局]]。
+Shading Model ID的位宽属于具体材质路径的编码约定。扩展前逐项查明写入格式、字段掩码、相邻位偏移、解码分支和平台消费者，再用ID往返测试确认。UE5不同版本、传统GBuffer与Substrate使用的表示存在差异；新 ID 能否正确传输需通过全链路编码与解码往返测试确认。布局的通用机制见[[13_渲染架构/GBuffer布局]]。
 
 ## 自定义 Mesh Pass
 
@@ -130,7 +186,46 @@ AddMeshBatch(batch, primitive):
 
 设输入为三个批次：甲是选中不透明网格，乙是不透明未选中网格，丙是选中透明网格。筛选后只有甲产生命令，乙在选择标志处退出，丙在混合模式处退出。若甲仍未显示，就沿Shader配对、顶点输入、深度测试和输出消费者继续查；此时增加筛选范围只会引入无关对象。
 
-通道绑定的遮罩必须先清零，否则未覆盖像素可能保留其他内容。使用场景深度测试得到可见部分遮罩；要显示被遮挡对象，则另定义深度规则。这个选择改变的是效果含义，不能仅靠关闭深度测试修复所有“缺失”。
+下方 UE5.4 风格 C++ 机制片段对应上述筛选路径：输入为渲染侧 `FMeshBatch`、`FPrimitiveSceneProxy` 与已配置深度/混合状态的 `PassDrawRenderState`，演示在 `FMeshPassProcessor::AddMeshBatch` 中按选中标志与混合模式过滤、配对 Vertex Factory 着色器并构建 `FMeshDrawCommand`：
+
+```cpp
+void FSelectionMaskMeshProcessor::AddMeshBatch(
+    const FMeshBatch& RESTRICT MeshBatch,
+    uint64 BatchElementMask,
+    const FPrimitiveSceneProxy* RESTRICT PrimitiveSceneProxy,
+    int32 StaticMeshId)
+{
+    if (!PrimitiveSceneProxy || !PrimitiveSceneProxy->IsSelected())
+        return; // 乙（未选中）在此退出
+
+    const FMaterialRenderProxy* FallbackProxy = nullptr;
+    const FMaterial& Material = MeshBatch.MaterialRenderProxy->GetMaterialWithFallback(
+        FeatureLevel, FallbackProxy);
+    if (Material.GetBlendMode() != BLEND_Opaque)
+        return; // 丙（半透明）在此退出
+
+    TMeshProcessorShaders<FSelectionMaskVS, FSelectionMaskPS> PassShaders;
+    if (!TryGetSelectionMaskShaders(Material, MeshBatch.VertexFactory->GetType(), PassShaders))
+        return;
+
+    FMeshPassProcessorRenderState DrawState(PassDrawRenderState);
+    DrawState.SetDepthStencilState(
+        TStaticDepthStencilState<false, CF_DepthNearOrEqual>::GetRHI()); // 只读场景深度，遵循引擎深度约定
+
+    FMeshMaterialShaderElementData ShaderElementData;
+    ShaderElementData.InitializeMeshMaterialData(ViewIfDynamicMeshCommand, PrimitiveSceneProxy,
+                                                 MeshBatch, StaticMeshId, false);
+    const FMeshDrawCommandSortKey SortKey = CalculateMeshStaticSortKey(
+        PassShaders.VertexShader, PassShaders.PixelShader);
+
+    BuildMeshDrawCommands(MeshBatch, BatchElementMask, PrimitiveSceneProxy,
+                          *MeshBatch.MaterialRenderProxy, Material, DrawState,
+                          PassShaders, FM_Solid, CM_CW, SortKey,
+                          EMeshPassFeatures::Default, ShaderElementData);
+}
+```
+
+通道绑定的遮罩必须先清零，否则未覆盖像素可能保留其他内容。使用场景深度测试得到可见部分遮罩；要显示被遮挡对象，则另定义深度规则。排查对象缺失时应按目标视觉语义核对深度规则，避免用关闭深度测试掩盖配置错误。
 
 缓存命令还要求`selectionFlag`变化能触发重建，或把选择信息放在可更新的实例数据并在Shader中处理。前者增加CPU重建，后者可能提交最终不产生有效像素的网格。固定同一选中集合比较处理器输入数、命令数与实际Draw，才能量化两者成本。
 
@@ -141,6 +236,40 @@ AddMeshBatch(batch, primitive):
 跨帧资源可以由外部所有者创建，再通过RDG的注册入口导入；图在声明的使用范围内追踪访问和转换，外部所有者负责图外寿命。导入资源通常不能像图内临时资源一样自由缩短分配寿命。真正需要避免的是未向图声明的读写，以及绕过图状态追踪的手工屏障：前者会让依赖和剔除失真，后者可能与图生成的转换冲突。接入通道时，先确认资源的所有者、导入方式与最终访问状态。
 
 没有可观察输出或外部副作用的通道可以被 RDG 剔除。记录代码已经运行，执行回调却可能被省略。捕获中找不到通道时，检查后续消费者、外部资源及导出声明。
+
+下方 UE5.4 风格 C++ 参考实现以 `FRDGBuilder`、视图区域与只读场景深度 `SceneDepthTexture` 为输入，演示遮罩临时纹理声明、清空与深度只读绑定以及返回 `FRDGTextureRef` 供下游消费的 RDG 接入结构。
+
+```cpp
+BEGIN_SHADER_PARAMETER_STRUCT(FSelectionMaskPassParameters, )
+    SHADER_PARAMETER_STRUCT_REF(FViewUniformShaderParameters, View)
+    SHADER_PARAMETER_RDG_UNIFORM_BUFFER(FSceneUniformParameters, Scene)
+    RENDER_TARGET_BINDING_SLOTS()
+END_SHADER_PARAMETER_STRUCT()
+
+FRDGTextureRef AddSelectionMaskPass(FRDGBuilder& GraphBuilder, const FViewInfo& View,
+                                    FRDGTextureRef SceneDepthTexture, const FIntPoint& Extent)
+{
+    FRDGTextureDesc MaskDesc = FRDGTextureDesc::Create2D(
+        Extent, PF_R8, FClearValueBinding::Black, TexCreate_RenderTargetable | TexCreate_ShaderResource);
+    FRDGTextureRef MaskTexture = GraphBuilder.CreateTexture(MaskDesc, TEXT("SelectionMask"));
+
+    auto* Params = GraphBuilder.AllocParameters<FSelectionMaskPassParameters>();
+    Params->View = View.ViewUniformBuffer;
+    Params->RenderTargets[0] = FRenderTargetBinding(MaskTexture, ERenderTargetLoadAction::EClear);
+    Params->RenderTargets.DepthStencil = FDepthStencilBinding(
+        SceneDepthTexture, ERenderTargetLoadAction::ELoad, ERenderTargetLoadAction::ENoAction,
+        FExclusiveDepthStencil::DepthRead_StencilNop);
+
+    GraphBuilder.AddPass(
+        RDG_EVENT_NAME("SelectionMaskPass"), Params, ERDGPassFlags::Raster,
+        [&View](FRHICommandList& RHICmdList) {
+            RHICmdList.SetViewport(View.ViewRect.Min.X, View.ViewRect.Min.Y, 0.0f,
+                                   View.ViewRect.Max.X, View.ViewRect.Max.Y, 1.0f);
+            View.ParallelMeshDrawCommandPasses[EMeshPass::SelectionMask].DispatchDraw(nullptr, RHICmdList);
+        });
+    return MaskTexture; // 交由后续全屏合成 Pass 声明读取，使图编译期保留该通道
+}
+```
 
 ## 实现层次的选择
 
@@ -161,16 +290,16 @@ AddMeshBatch(batch, primitive):
 
 屏幕描边读取深度和法线时，后处理入口已经具备主要输入。需要独立对象遮罩时，先建立对象绘制通道，再把遮罩交给全屏合成。若效果改变每个表面的光照响应，则要检查材质与光照阶段是否能传递所需参数。
 
-风格化主光与附加光可以采用不同模型，但这是一项项目管线设计：必须交代主光阴影的生产者、材质读取方式、附加光累积和曝光阶段。延迟路径是否合适取决于所需参数能否被当前布局表达，以及修改后的带宽和维护成本；风格化本身不决定必须使用前向或延迟。
+风格化主光与附加光可以采用不同模型，但这是一项项目管线设计：必须交代主光阴影的生产者、材质读取方式、附加光累积和曝光阶段。延迟路径是否合适取决于所需参数能否被当前布局表达，以及修改后的带宽和维护成本；前向与延迟路径均能承载风格化表达，最终选型取决于光照参数与预算约束。
 
 ## 引擎改动的工程管理
 
-源码级改动的真实成本不在首次实现，而在长期维护：
+源码级改动的长期维护成本远高于首次实现，需要以下工程管理措施：
 
 - 把改动集中在尽量少的文件，并用统一的注释标记包裹，便于升级时定位；
 - 记录改动清单，标明每处改动的目的与对应的引擎版本；
 - 新增 Shading Model 时同步检查所有分支该 ID 的代码路径，遗漏处会走到默认分支；
-- 开启 `r.ShaderDevelopmentMode=1` 便于 Shader 调试，但不要带进发布配置。
+- 开启 `r.ShaderDevelopmentMode=1` 便于 Shader 调试，在发布配置中保持关闭。
 
 ## 验证方法
 

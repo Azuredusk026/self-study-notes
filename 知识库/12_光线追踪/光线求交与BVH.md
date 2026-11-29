@@ -14,7 +14,7 @@ $\mathbf{o}$ 是起点，$\mathbf{d}$ 是方向。方向是否归一化会影响
 
 实际查询通常给出 $t_{min}$ 和 $t_{max}$。$t_{min}$ 可避开起点表面的自相交，$t_{max}$ 可限制阴影射线到光源距离内。
 
-过大的起点 Bias 会漏掉近处薄几何；过小会因浮点误差再次命中当前表面。稳健实现需要结合场景尺度、法线方向和浮点误差，而不是全项目写死一个常量。
+过大的起点 Bias 会漏掉近处薄几何；过小会因浮点误差再次命中当前表面。稳健实现需结合场景尺度、法线方向与浮点误差动态计算偏移量，以适配不同尺度的几何表面。
 
 ## 平面与球体求交
 
@@ -40,7 +40,7 @@ $$
 \mathbf{p}=\mathbf{v}_0+u(\mathbf{v}_1-\mathbf{v}_0)+v(\mathbf{v}_2-\mathbf{v}_0)
 $$
 
-有效交点满足 $u\ge0$、$v\ge0$、$u+v\le1$。Möller-Trumbore 直接求解 $t,u,v$，不需要预存平面方程。
+有效交点满足 $u\ge0$、$v\ge0$、$u+v\le1$。Möller-Trumbore 直接联立射线与三角形边向量求解 $t,u,v$，省去了预存平面方程的存储开销。
 
 Barycentric Weight 为 $(1-u-v,u,v)$，可用于插值 UV、法线、切线和其他顶点属性。几何法线来自边叉积，Shading 法线来自顶点插值；二者用途不能混淆。
 
@@ -51,6 +51,44 @@ Barycentric Weight 为 $(1-u-v,u,v)$，可用于插值 UV、法线、切线和�
 - 顶点顺序与坐标系；
 - 射线方向未归一化时的距离语义；
 - Alpha-tested 三角形命中后的纹理可见性。
+
+下面的最小参考实现展示 Möller-Trumbore 射线-三角形求交及其共面容差、背面剔除与查询区间裁剪（输入射线与三角形顶点位于同一坐标系，输出的 `t` 与射线方向尺度一致，`bary` 为重心权重 $(1-u-v, u, v)$）：
+
+```hlsl
+bool IntersectTriangleMT(float3 origin, float3 dir, float tMin, float tMax,
+                         float3 v0, float3 v1, float3 v2, bool cullBackface,
+                         out float outT, out float3 outBary)
+{
+    outT = tMax;
+    outBary = 0.0f;
+    float3 e1 = v1 - v0;
+    float3 e2 = v2 - v0;
+    float3 pvec = cross(dir, e2);
+    float det = dot(e1, pvec);
+
+    if (cullBackface) {
+        if (det <= 1e-7f) return false;
+    } else {
+        if (abs(det) <= 1e-7f) return false; // 射线与三角形平面近似平行保护
+    }
+
+    float invDet = 1.0f / det;
+    float3 tvec = origin - v0;
+    float u = dot(tvec, pvec) * invDet;
+    if (u < 0.0f || u > 1.0f) return false;
+
+    float3 qvec = cross(tvec, e1);
+    float v = dot(dir, qvec) * invDet;
+    if (v < 0.0f || (u + v) > 1.0f) return false;
+
+    float t = dot(e2, qvec) * invDet;
+    if (t < tMin || t > tMax) return false;
+
+    outT = t;
+    outBary = float3(1.0f - u - v, u, v);
+    return true;
+}
+```
 
 ### AABB 平板测试
 
@@ -111,7 +149,7 @@ bool IntersectAabb(float3 origin, float3 direction,
 
 $N$ 个三角形逐个测试是 $O(N)$。阴影、反射、GI 每像素可能发多条射线，分辨率与弹射次数又继续放大次数。
 
-空间结构先用便宜包围体排除大量几何，再只对少量候选做精确三角形 Test。实际成本由节点访问、内存局部性、包围体重叠和射线 Coherence 决定，不能只看渐进复杂度。
+空间结构先用便宜包围体排除大量几何，再只对少量候选做精确三角形 Test。评估实际性能需综合节点访问次数、内存局部性、包围体重叠度与射线 Coherence，结合硬件访问特征与渐进复杂度共同分析。
 
 ### 均匀网格、Octree 与 KD-Tree
 
@@ -125,13 +163,13 @@ KD-Tree 用轴对齐平面递归切空间，可为静态射线 Tracing 建高质
 
 Bounding Volume 层级按几何对象分组。每个内部节点保存包住子节点的包围范围，叶节点保存少量图元。
 
-它划分的是对象集合，而不是强制把世界切成固定单元。大三角形通常只属于一个叶节点，不需要像 Grid 那样复制到多个空间格。
+BVH 按对象集合构建层级，大三角形通常只归属单一叶节点，避免了均匀网格中跨格图元重复引用的开销。
 
 理想情况下，查询沿树访问少量节点，接近 $O(\log N+k)$，也常写作 `O(log N + k)`；$k$ 是命中候选数。高度失衡或包围范围大量重叠时，最坏仍可能退化到 $O(N)$。
 
 ### BVH 构建
 
-最简单方法按图元质心的最长轴做中位数分割，树较平衡，构建快，但不一定减少遍历工作。
+最简单方法按图元质心的最长轴做中位数分割，树较平衡且构建快，但未计入包围盒表面积与重叠程度，遍历访问数可能依然偏高。
 
 Surface Area Heuristic（SAH）估计一次划分成本：
 
@@ -145,6 +183,51 @@ $A_P/A_L/A_R$ 是父、左右包围范围表面积，$N_L/N_R$ 是图元数，$C
 
 LBVH 用 Morton 编码把空间位置编码排序，再并行生成层级。它适合 GPU 快速构建，但树质量通常低于精细 SAH。工程中可先 LBVH，再局部优化或重建上层。
 
+下面的最小参考实现演示 BVH 构建阶段的 SAH 分桶划分成本评估（输入 `bins` 为沿候选分割轴统计的 `kBinCount` 个质心桶，包围盒坐标与面积采用世界空间单位，`parentArea` 为父节点包围盒表面积）：
+
+```cpp
+struct Aabb { float3 minPt, maxPt; };
+struct SahBin { Aabb bounds; uint32_t primCount = 0; };
+
+float AabbHalfArea(const Aabb& b) {
+    float3 e = max(b.maxPt - b.minPt, float3(0.0f));
+    return e.x * e.y + e.y * e.z + e.z * e.x;
+}
+
+int FindBestSahSplit(const SahBin* bins, int binCount, float parentHalfArea,
+                     float costTraverse, float costIntersect, float& outBestCost)
+{
+    constexpr int kMaxBins = 16;
+    Aabb leftBox[kMaxBins], rightBox[kMaxBins];
+    uint32_t leftCnt[kMaxBins], rightCnt[kMaxBins];
+    Aabb runL = EmptyAabb(), runR = EmptyAabb();
+    uint32_t accL = 0, accR = 0;
+
+    for (int i = 0; i < binCount - 1; ++i) {
+        runL = UnionAabb(runL, bins[i].bounds);
+        accL += bins[i].primCount;
+        leftBox[i] = runL; leftCnt[i] = accL;
+
+        int r = binCount - 1 - i;
+        runR = UnionAabb(runR, bins[r].bounds);
+        accR += bins[r].primCount;
+        rightBox[r - 1] = runR; rightCnt[r - 1] = accR;
+    }
+
+    int bestSplit = -1;
+    outBestCost = FLT_MAX;
+    float invParent = (parentHalfArea > 1e-8f) ? (1.0f / parentHalfArea) : 0.0f;
+    for (int s = 0; s < binCount - 1; ++s) {
+        if (leftCnt[s] == 0 || rightCnt[s] == 0) continue;
+        float cost = costTraverse
+                   + (AabbHalfArea(leftBox[s]) * leftCnt[s]
+                    + AabbHalfArea(rightBox[s]) * rightCnt[s]) * invParent * costIntersect;
+        if (cost < outBestCost) { outBestCost = cost; bestSplit = s; }
+    }
+    return bestSplit;
+}
+```
+
 ### BVH 遍历
 
 遍历从 Root 开始：
@@ -154,11 +237,77 @@ LBVH 用 Morton 编码把空间位置编码排序，再并行生成层级。它�
 3. 命中叶节点，做精确图元 Test；
 4. 更新当前最近 $t$，后续更远节点可以裁掉。
 
-例如根有左右两子盒，进入参数分别为2和8，先访问左盒并在t=5命中三角形。最近距离随即收紧为5，右盒最早也要到8才进入，整棵右子树可跳过。若左盒内图元实际未命中，当前上界没有收紧，仍需访问右盒；包围盒命中只是候选，不是表面结果。
+例如根有左右两子盒，进入参数分别为2和8，先访问左盒并在t=5命中三角形。最近距离随即收紧为5，右盒最早也要到8才进入，整棵右子树可跳过。若左盒内图元实际未命中，当前上界没有收紧，仍需访问右盒；包围盒命中仅代表存在相交候选，精确表面交点仍须由叶节点图元求交确认。
 
 最近命中查询宜优先访问进入距离更近的子节点。任意命中或遮挡查询找到第一个有效遮挡就可以退出。
 
+```mermaid
+flowchart TD
+    Start["输入世界射线\n(origin, dir, tMin, tMax)"]
+    TLAS["TLAS 实例求交\n(逆变换到局部空间, 保持参数 t)"]
+    Node["BLAS 节点 AABB 平板测试\n(计算 tEnter 与 tExit)"]
+    Skip["跳过整棵子树"]
+    Sort["按 tEnter 排序子节点\n(近节点先访问, 远节点入栈)"]
+    Leaf["叶节点三角形精确求交\n(Möller-Trumbore + Alpha 检测)"]
+    Tight["收紧最近距离上界 tMax = t\n(裁剪栈中更远节点)"]
+    Done["返回最近命中记录\n(t, u, v, instanceId, primId)"]
+
+    Start --> TLAS
+    TLAS -->|"命中实例包围盒"| Node
+    Node -->|"未命中或 tEnter > tMax"| Skip
+    Node -->|"命中内部节点"| Sort
+    Sort --> Node
+    Node -->|"命中叶节点"| Leaf
+    Leaf -->|"找到更近有效交点"| Tight
+    Tight --> Node
+    Leaf -->|"遍历栈为空"| Done
+    Skip -->|"遍历栈为空"| Done
+```
+
 实现可使用显式栈、跳转或父节点指针的无栈遍历，或宽 BVH 一次测试多个子节点。GPU 上还要考虑 Wave 内射线访问不同节点造成的执行分歧。
+
+下面的机制片段展示紧凑 BVH2 节点布局与显式栈近节点优先遍历，同时输出 `visitedNodes` 供包围盒访问热度诊断使用（输入射线与节点包围盒处于同一局部空间，命中更近三角形后即时收紧 `closestT` 裁剪远子树）：
+
+```hlsl
+struct BvhNode {
+    float3 boxMin;    uint leftFirst; // 内部节点为左子索引，叶节点为首图元偏移
+    float3 boxMax;    uint primCount; // 0 表示内部节点，>0 表示叶节点图元数
+};
+
+bool TraverseBvhClosestHit(StructuredBuffer<BvhNode> nodes, float3 origin, float3 dir,
+                           float tMin, inout float closestT, out uint visitedNodes)
+{
+    uint stack[32];
+    int sp = 0;
+    stack[sp++] = 0u;
+    visitedNodes = 0u;
+    bool hitAny = false;
+
+    while (sp > 0) {
+        uint idx = stack[--sp];
+        ++visitedNodes;
+        BvhNode node = nodes[idx];
+        if (node.primCount > 0u) {
+            hitAny = IntersectLeafPrimitives(node.leftFirst, node.primCount,
+                                             origin, dir, tMin, closestT) || hitAny;
+            continue;
+        }
+        uint c0 = node.leftFirst, c1 = node.leftFirst + 1u;
+        float tEn0, tEx0, tEn1, tEx1;
+        bool h0 = IntersectAabb(origin, dir, nodes[c0].boxMin, nodes[c0].boxMax, tEn0, tEx0)
+               && tEn0 <= closestT && tEx0 >= tMin;
+        bool h1 = IntersectAabb(origin, dir, nodes[c1].boxMin, nodes[c1].boxMax, tEn1, tEx1)
+               && tEn1 <= closestT && tEx1 >= tMin;
+        if (h0 && h1) {
+            bool swapOrder = tEn0 > tEn1; // 远节点先入栈，近节点居栈顶优先弹出
+            if (sp + 2 <= 32) { stack[sp++] = swapOrder ? c0 : c1; stack[sp++] = swapOrder ? c1 : c0; }
+        } else if (h0 || h1) {
+            if (sp + 1 <= 32) stack[sp++] = h0 ? c0 : c1;
+        }
+    }
+    return hitAny;
+}
+```
 
 ### BVH2、BVH4 与 BVH8
 
@@ -177,7 +326,7 @@ LBVH 用 Morton 编码把空间位置编码排序，再并行生成层级。它�
 
 多个实例可以共享同一 BLAS，只在 TLAS 保存不同变换。遍历先命中实例包围范围，再把射线变到实例局部空间访问 BLAS。
 
-TLAS 使实例移动时不必重建底层三角形结构。蒙皮/Deformed 网格的顶点变化会影响 BLAS，需要 Refit/更新或重建。
+TLAS 隔离了实例变换与底层几何，刚体实例移动时仅需更新顶层实例变换，底层三角形结构保持复用。蒙皮/Deformed 网格的顶点变化会影响 BLAS，需要 Refit/更新或重建。
 
 ### 构建、Refit 与 Rebuild
 
@@ -192,6 +341,16 @@ Rebuild 重新划分几何，成本高但恢复质量。常见策略：
 - 对动态角色使用专门构建 Flag 和较低几何复杂度。
 
 加速结构构建还需要临时工作缓冲、临时峰值和同步，应计入帧预算。
+
+不同运动形态的几何在加速结构维护上的策略对比如下：
+
+| 几何与运动类型 | 推荐构建 / 更新策略 | 帧内构建开销 | 遍历质量与工程注意点 |
+| --- | --- | --- | --- |
+| 静态场景网格 | 离线或加载期 SAH 完整构建 BLAS | 极低（运行期零构建） | 树质量高，可开启压缩标志节省显存 |
+| 刚体移动实例 | 复用 BLAS，每帧仅更新或重建 TLAS | 很低 | 逆变换局部射线须保持 `t` 尺度一致，重点校验非均匀缩放 |
+| 轻度变形 / 蒙皮网格 | 保持拓扑，逐帧执行 BLAS Refit | 较低 | 长期大幅拉伸会放大兄弟节点重叠，需配合质量监控 |
+| 剧烈变形 / 拓扑增删 | 周期性或分帧异步 BLAS Rebuild | 中高 | 需预留 Scratch 临时缓冲与构建到追踪间的 UAV 屏障 |
+| GPU 实时海量动态图元 | Morton 码排序并行构建 LBVH | 低至中 | 构建吞吐高，上层常结合局部优化缓解重叠 |
 
 ### 光追管线
 

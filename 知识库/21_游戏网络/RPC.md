@@ -8,23 +8,54 @@ RPC 由 IDL/结构约束描述可调用消息，生成或手写 Stub 负责序�
 
 每个请求应有请求ID、权限上下文和超时。自动重试只适合幂等操作，或服务端用唯一事务号去重。`SetName(A)` 可以设计成幂等，`AddGold(100)` 若重复执行就会出错。关键交易最好表达为“提交事务 X”，并保存处理结果。
 
-客户端 RPC 只是请求，服务端必须重新验证位置、冷却、资源和身份。函数名叫 `ServerDealDamage` 并不会让传入伤害可信。
+客户端发起的 RPC 仅代表调用请求，服务端必须重新验证位置、冷却、资源和身份；即使接口命名为 `ServerDealDamage`，传入的伤害参数仍须经过服务端规则校验。
 
 HTTP/HTTPS 适合登录、配置、商城和内容清单等控制面请求；高频状态同步通常使用长连接或数据报形成实时数据面。两类流量可以采用不同的超时、重试、扩缩容和观测策略。
 
-TLS 在传输之上提供身份认证、机密性和完整性。客户端验证证书链与域名，握手协商密钥和算法，之后使用对称加密传输。TLS 不能替代应用权限检查，也不能防止已经取得合法会话的客户端发送作弊请求。
+TLS 在传输之上提供身份认证、机密性和完整性。客户端验证证书链与域名，握手协商密钥和算法，之后使用对称加密传输。应用层权限校验与作弊防范须由业务服务端独立执行，已持有合法会话的客户端同样受业务规则约束。
 
-Mirror 等引擎网络库把 RPC、对象生成和 SyncVar 封装为组件接口。SyncVar 只负责同步声明的数据变化，不会自动解决所有权、预测、权限和带宽预算。使用框架时仍要查看实际发送频率、序列化字节和服务端验证路径。
+Mirror 等引擎网络库把 RPC、对象生成和 SyncVar 封装为组件接口。SyncVar 负责同步声明的数据变化；对象所有权、客户端预测、权限校验和带宽预算须由项目显式设计。使用框架时仍要查看实际发送频率、序列化字节和服务端验证路径。
 
 ## 消息分发与超时
 
-一份请求封套保存协议版本、消息类型、请求ID、会话凭证、截止时间及有长度边界的载荷。接收端先验证封套和大小，再按版本选择结构解析器，解析后才分发到白名单处理函数；未知类型返回明确错误，不能把客户端字符串当作任意本地函数名。应答携带同一请求ID、结果或结构化错误。客户端待处理表以请求ID找到等待者，已结束请求的迟到应答直接丢弃；同一连接上的其他请求不受它影响。
+一份请求封套保存协议版本、消息类型、请求ID、会话凭证、截止时间及有长度边界的载荷。接收端先验证封套和大小，再按版本选择结构解析器，解析后才分发到白名单处理函数；未知类型返回明确错误，消息分发严格限定在显式注册的处理函数范围内。应答携带同一请求ID、结果或结构化错误。客户端待处理表以请求ID找到等待者，已结束请求的迟到应答直接丢弃；同一连接上的其他请求不受它影响。
 
-截止时间先明确时钟域。客户端的绝对单调时刻不能直接交给服务器比较；本协议传递有上限的剩余处理预算，服务器接收时以自己的单调时钟建立截止点，依赖调用再扣除本地已用时间。客户端自己的等待截止独立生效，网络传输时间可能已经耗尽客户端预算，因此服务端未到截止并不保证客户端仍在等待。业务有效期由服务端订单或票据时间控制，与这份处理预算分别检查。
+截止时间先明确时钟域。客户端与服务器各自维护独立的单调时钟域，客户端绝对时刻无法跨主机直接比较；本协议传递有上限的剩余处理预算，服务器接收时以自己的单调时钟建立截止点，依赖调用再扣除本地已用时间。客户端自己的等待截止在本地独立生效，网络传输时间可能已经耗尽客户端预算，客户端可能在服务端截止前即已放弃等待。业务有效期由服务端订单或票据时间控制，与这份处理预算分别检查。
 
-截止时间用于限制排队和依赖调用预算。处理器开始前发现已过期，可不执行并返回过期；执行中收到取消请求则在安全点检查。业务已经持久提交后，取消只能结束等待，不能撤销既有结果。客户端超时因此进入“结果未知”，用相同业务事务ID查询或重试，而不是换ID再提交。连接重建会换传输会话，已提交业务请求仍按账号与事务ID查询；旧连接包被拒绝，并不意味着已提交交易也被删除。
+截止时间用于限制排队和依赖调用预算。处理器开始前发现已过期，可跳过执行并返回过期；执行中收到取消请求则在安全点检查。业务已经持久提交后，取消仅结束调用方等待，已提交结果保持不变。客户端超时后进入“结果未知”状态，须使用相同的业务事务ID查询或重试，触发服务端幂等去重，禁止更换新ID重复提交。连接重建会切换传输会话，已提交业务请求继续按账号与事务ID查询；旧连接的数据包会被传输层拒绝，已提交的业务交易仍持久保留。
 
-请求ID与业务事务ID可以相同，也可以分别记录，但映射必须稳定。传输重试沿用业务ID和载荷摘要，不能每次新建业务ID。去重窗口结束以后，服务端需要拒绝已过业务有效期的旧操作，而不是删除去重记录后重新接受：例如把交易有效期写入经服务端签发的交易票据，或只允许服务端已登记的未过期订单。这样有限去重缓存与合法操作寿命相互对应。
+请求ID与业务事务ID可以相同，也可以分别记录，但映射必须稳定。传输重试沿用业务ID和载荷摘要，保持业务身份一致。去重窗口结束以后，服务端须依据业务有效期拒绝过期操作，防止去重记录清理后旧请求被重新接纳：例如把交易有效期写入经服务端签发的交易票据，或只允许服务端已登记的未过期订单。这样有限去重缓存与合法操作寿命相互对应。
+
+以下 C++ 机制片段接收字节流请求封套与本机单调时钟当前毫秒数 `nowMs`，执行版本、载荷长度上限、白名单分发与处理预算钳制（时间单位均为毫秒）：
+
+```cpp
+struct RpcEnvelope {
+    uint16_t version;
+    uint16_t msgType;
+    uint64_t requestId;
+    uint32_t remainingBudgetMs;
+    std::vector<uint8_t> payload;
+};
+
+struct DispatchContext { uint64_t sessionId; uint64_t deadlineMs; };
+using RpcHandler = std::function<RpcReply(const DispatchContext&, const std::vector<uint8_t>&)>;
+
+RpcReply DispatchRequest(const RpcEnvelope& env, uint64_t sessionId, uint64_t nowMs,
+                         const std::unordered_map<uint16_t, RpcHandler>& whitelist) {
+    constexpr uint32_t kMaxPayloadBytes = 64 * 1024;
+    constexpr uint32_t kMaxBudgetMs = 5000;
+    if (env.version != 1 || env.payload.size() > kMaxPayloadBytes)
+        return RpcReply::Error(env.requestId, RpcCode::InvalidEnvelope);
+    if (env.remainingBudgetMs == 0)
+        return RpcReply::Error(env.requestId, RpcCode::DeadlineExceeded);
+    auto it = whitelist.find(env.msgType);
+    if (it == whitelist.end())
+        return RpcReply::Error(env.requestId, RpcCode::UnknownMethod);
+    uint32_t clampedBudget = std::min(env.remainingBudgetMs, kMaxBudgetMs);
+    DispatchContext ctx{sessionId, nowMs + clampedBudget};
+    return it->second(ctx, env.payload);
+}
+```
 
 ## 安全边界
 
@@ -58,11 +89,33 @@ COMMIT;
 
 这是 SQLite 事务机制片段。`BEGIN IMMEDIATE` 取得写事务资格，其他写者按超时策略等待或失败重试。[完整实验](../examples/revision_16_21/reference.py)的 `credit` 在同一事务内更新余额与结果；同ID不同金额拒绝，避免错误复用请求号。测试在更新后、记录前注入异常，重试仍只增加一次。
 
-数据库提交与向外部服务发消息属于两个副作用。把待发送消息写进同一数据库事务的发件箱，再由发送器重试；接收方仍按消息ID幂等处理。事务不能自动把外部HTTP请求纳入原子提交。去重记录的保留时间也要覆盖允许重试的最长时间，过期会话的旧ID不能再次成为新操作。
+数据库提交与向外部服务发消息属于两个副作用。本地数据库事务的原子边界仅覆盖库内写入，须把待发送消息写进同一数据库事务的发件箱，再由发送器重试；接收方仍按消息ID幂等处理。去重记录的保留时间也要覆盖允许重试的最长时间，过期会话的旧ID按失效策略拒绝。
 
 ## 发件箱的交付状态
 
 一笔奖励同时需要更新余额并通知成就服务时，事务内写入余额、请求结果和outbox消息，三者一起提交。发送器只扫描已提交且未确认的消息。假设消息17已经被成就服务处理，但确认在网络中丢失，发送器仍会重发17；接收方以消息17为唯一键，把成就变化和接收记录放在同一事务中，第二次返回原结果。发送器收到确认后才标记完成。
+
+```mermaid
+sequenceDiagram
+    participant Client as 客户端
+    participant Svc as 业务服务
+    participant DB as 本地事务库
+    participant Relay as 发件箱发送器
+    participant Downstream as 成就服务
+
+    Client->>Svc: 提交请求 txId=17 与载荷摘要
+    Svc->>DB: 开启写事务 BEGIN IMMEDIATE
+    DB-->>Svc: 校验唯一键后原子写入余额、结果与 outbox#17
+    Note over Client,Svc: 首次应答在网络中丢失，客户端超时进入结果未知态
+    Client->>Svc: 沿用原 txId=17 与载荷摘要重试
+    Svc->>DB: 事务内查询已提交记录并核对载荷
+    DB-->>Svc: 返回已保存结果，保持余额单次变更
+    Svc-->>Client: 返回首次提交结果
+    Relay->>Downstream: 扫描已提交 outbox 投递 msgId=17
+    Downstream-->>Relay: 同事务去重落库后返回确认
+    Note over Relay,Downstream: 若确认丢失则重发 msgId=17，接收方按唯一键幂等返回
+    Relay->>DB: 收到确认后将 outbox#17 标记完成
+```
 
 发送前标记完成会在崩溃时丢通知；发送后标记完成则允许重复，因此需要接收方幂等。清理outbox之前，要确认完成状态耐久；接收方去重记录的寿命覆盖发送方允许的重试窗口。这里得到的是可重试交付与一次业务效果，传输本身仍可能发送多次。
 
@@ -70,15 +123,51 @@ COMMIT;
 
 重试查询与首次执行使用不同的状态判断。会话认证、账号归属和查询权限每次都验证；事务内先查稳定业务ID，存在时核对不可变载荷并返回保存结果，只有不存在时才检查余额、冷却和订单的当前有效期并执行。否则一次消费已扣完余额，响应丢失后重试会因“余额不足”失败，客户端便无法得到原来的成功结果。返回旧结果仍要求当前主体有读取该交易的权限，撤销会话不会变成越权查询入口。
 
+| 请求场景与阶段 | 优先校验顺序 | 服务端执行行为 | 持久与退休边界 |
+|---|---|---|---|
+| 首次执行（新 `txId`） | 认证与权限 → 业务有效期 → 余额与冷却 → 写入 | 原子事务更新状态、保存结果并写 outbox | 唯一键 `(accountId, requestId)` 锁定单次提交 |
+| 丢应答后同 ID 重试 | 认证与权限 → 查 `txId` → 核对不可变载荷摘要 | 直接返回已保存结果，跳过余额与冷却复检 | 同 ID 载荷摘要冲突时直接拒绝 |
+| 过期订单首次请求 | 认证与权限 → 查 `txId` 未命中 → 查业务有效期 | 拒绝首次执行并返回过期错误 | 防止去重缓存清理后旧请求重新生效 |
+| 记录退休后查询 | 认证与权限 → 查关闭纪元或订单终态区间 | 返回历史已归档提示，拒绝当作新请求执行 | 先停发件箱重试，确认迟到包无法生效后再清去重表 |
+| 跨服务发件箱重投 | 接收端校验消息 ID 与可执行窗口 | 同事务落库业务变更与接收去重记录 | 发送端收到确认并持久标记完成后再清理 outbox |
+
 有效期也分为执行与查询两种。过期订单禁止首次执行，已提交订单仍可按结果保留期查询。结果清理之后返回明确的“历史已归档/结果不可在线查询”，同时保留阻止再次执行的订单终态或关闭区间；不能把记录不存在解释成一个可重新执行的新请求。
 
 发件箱同理：发送重试结束与接收去重退休需要约定消息寿命，先停止所有发送者的旧ID重试，再退休接收记录。
 
 停止发送仍不能清除在途旧包，因此接收端还保存不可后退的关闭纪元或已关闭序号区间，并在查询去重表之前拒绝该范围的首次效果执行。另一种做法是在可信消息封套中给出执行到期时间，接收端按自己的可信时间拒绝过期首次执行；查历史结果仍沿独立查询入口。接收端只有确认旧ID即使迟到也不会重新执行，才删除逐条结果。
 
+以下 Python 参考实现以账号 ID、业务事务 ID、不可变载荷摘要与服务器单调时间戳 `now_ms`（毫秒）为输入，按“权限校验 → 去重查表 → 关闭区间与有效期校验 → 同事务写结果与发件箱”的顺序执行扣款：
+
+```python
+def execute_idempotent_spend(tx, account_id: int, tx_id: int, payload_digest: str,
+                             amount: int, order_expire_ms: int, now_ms: int,
+                             closed_max_tx_id: int) -> dict:
+    if not tx.has_permission(account_id, "spend"):
+        return {"status": "forbidden"}
+    stored = tx.get_tx_result(account_id, tx_id)
+    if stored is not None:
+        if stored["digest"] != payload_digest:
+            return {"status": "payload_conflict"}
+        return stored["result"]
+    if tx_id <= closed_max_tx_id:
+        return {"status": "archived_history"}
+    if now_ms > order_expire_ms:
+        return {"status": "order_expired"}
+    balance = tx.get_balance(account_id)
+    if amount <= 0 or balance < amount:
+        return {"status": "insufficient_balance"}
+    new_balance = balance - amount
+    result = {"status": "ok", "balance": new_balance}
+    tx.set_balance(account_id, new_balance)
+    tx.insert_tx_result(account_id, tx_id, payload_digest, result)
+    tx.append_outbox(msg_id=tx_id, topic="spend_done", payload=result)
+    return result
+```
+
 ## 验证方法
 
-在执行前后和响应前注入断线，重试应返回同一结果。测试权限、版本、非法长度及重复事务；TLS保护传输，不替代业务验证。
+在执行前后和响应前注入断线，重试应返回同一结果。测试权限、版本、非法长度及重复事务；TLS 仅保护传输通道，业务权限与合法性校验须独立覆盖。
 
 
 ## 实现与证据

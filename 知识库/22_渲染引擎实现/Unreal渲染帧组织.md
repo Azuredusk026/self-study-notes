@@ -8,30 +8,71 @@
 
 ## 数据与线程边界
 
-```text
-游戏线程：Component 与游戏状态
-  → SceneProxy / 场景更新
-渲染线程及任务：可见性、MeshBatch、通道组织
-  → RDG 声明与编译
-RHI 命令列表：资源、绘制与同步请求
-  → D3D12 / Vulkan / Metal 后端
-GPU 队列：执行与完成
+```mermaid
+flowchart TD
+    G["游戏线程：Component 与游戏状态"] --> P["SceneProxy / 场景更新"]
+    P --> RT["渲染线程及任务：可见性、MeshBatch、通道组织"]
+    RT --> RDG["RDG 声明与编译"]
+    RDG --> RHI["RHI 命令列表：资源、绘制与同步请求"]
+    RHI --> BE["D3D12 / Vulkan / Metal 后端"]
+    BE --> GPU["GPU 队列：执行与完成"]
 ```
 
-SceneProxy 是渲染侧表示，不能假设它是游戏组件的实时可变镜像。更新按引擎跨线程消息与资源生命周期完成。RHI 线程是软件任务分工，实际后端队列由平台能力决定。
+SceneProxy 是渲染侧持有的独立数据快照，通过引擎跨线程消息与游戏组件按帧同步，资源更新严格遵循跨线程生命周期。RHI 线程是软件任务分工，实际后端队列由平台能力决定。
 
 ## 状态快照与延迟销毁
 
 假设游戏线程把对象颜色从红色改为蓝色。渲染命令应携带蓝色这个值，渲染侧再写入自己的场景表示；若命令只保存组件指针，并在稍后读取其颜色，这时组件可能又变成绿色，甚至已经销毁。按值提交让本次更新对应一个确定状态，对象所有权则保证命令执行期间目标代理仍有效。
 
-```text
-游戏线程：构造更新包 {proxyId, generation, color, transform}
-提交队列：按引擎契约传递更新包并保留所需资源
-渲染侧：校验代理身份 → 应用快照 → 构建本帧命令
-销毁侧：停止新更新 → 注销代理 → 等待对应渲染工作完成 → 释放资源
+```mermaid
+flowchart TD
+    subgraph UP["跨线程更新路径"]
+        U1["游戏线程：构造更新包 (proxyId, generation, color, transform)"] --> U2["提交队列：按引擎契约传递并保留资源"]
+        U2 --> U3["渲染侧：校验代理身份"]
+        U3 --> U4["应用快照并构建本帧命令"]
+    end
+    subgraph DN["延迟销毁路径"]
+        D1["销毁侧：停止新更新"] --> D2["注销代理"]
+        D2 --> D3["等待对应渲染工作完成"]
+        D3 --> D4["释放资源"]
+    end
 ```
 
-这是所有权伪代码，`generation`用于说明防止槽位复用，不宣称UE内部每种代理都采用同一字段。UE5.4官方[Threaded Rendering](https://dev.epicgames.com/documentation/en-us/unreal-engine/threaded-rendering-in-unreal-engine?application_version=5.4)的线程数据结构与资源释放章节支持线程分属及延迟释放原则。CPU渲染任务结束与GPU使用资源结束是两种事件，涉及GPU资源回收时还要满足后端完成条件。
+上图为所有权机制示意，其中 `generation` 用于说明防止槽位复用的代次设计（UE 内部不同代理的具体字段命名以引擎源码为准）。UE5.4官方[Threaded Rendering](https://dev.epicgames.com/documentation/en-us/unreal-engine/threaded-rendering-in-unreal-engine?application_version=5.4)的线程数据结构与资源释放章节支持线程分属及延迟释放原则。CPU渲染任务结束与GPU使用资源结束是两种事件，涉及GPU资源回收时还要满足后端完成条件。
+
+下方 C++ 机制片段展示游戏线程向渲染线程提交状态快照与延迟注销代理的跨线程契约：输入为游戏线程当前颜色值（线性空间 `FLinearColor`）与单调递增版本号 `UpdateVersion`，按值捕获快照并通过渲染命令队列交付，销毁阶段待渲染线程解绑后再释放代理：
+
+```cpp
+struct FProxyColorSnapshot {
+    uint64       Version;
+    FLinearColor LinearColor;
+};
+
+// 游戏线程：按值拷贝颜色与版本号入队，避免渲染线程解引用可变组件指针
+void PushColorUpdateToRenderThread(FMySceneProxy* Proxy, FLinearColor NewColor, uint64 Version) {
+    if (!Proxy) return;
+    const FProxyColorSnapshot Snapshot{ Version, NewColor };
+    ENQUEUE_RENDER_COMMAND(UpdateProxyColorCmd)(
+        [Proxy, Snapshot](FRHICommandListImmediate& RHICmdList) {
+            if (Proxy->IsRegistered_RenderThread() && Snapshot.Version > Proxy->AppliedVersion) {
+                Proxy->AppliedColor   = Snapshot.LinearColor;
+                Proxy->AppliedVersion = Snapshot.Version;
+            }
+        });
+}
+
+// 游戏线程销毁组件时：先切断新更新，再将注销与释放投递至渲染线程队尾
+void BeginDeferredDestroyProxy(FMySceneProxy*& ProxyPtr) {
+    FMySceneProxy* ProxyToRelease = ProxyPtr;
+    ProxyPtr = nullptr; // 阻止游戏线程继续向旧代理投递更新
+    if (!ProxyToRelease) return;
+    ENQUEUE_RENDER_COMMAND(DestroyProxyCmd)(
+        [ProxyToRelease](FRHICommandListImmediate& RHICmdList) {
+            ProxyToRelease->Unregister_RenderThread();
+            delete ProxyToRelease; // GPU 资源的释放另需满足 RHI 延迟回收栅栏
+        });
+}
+```
 
 排查一帧滞后时记录游戏状态版本、代理应用版本与捕获帧号。版本连续而固定落后一帧可能是流水化结果；更新丢号或销毁后继续消费则是所有权问题。每帧强制等待渲染线程会压缩流水线，先用这些记录确认需求，再决定是否存在必须等待的边界。
 
@@ -39,7 +80,7 @@ SceneProxy 是渲染侧表示，不能假设它是游戏组件的实时可变镜
 
 网格通道常经过 MeshBatch、PassProcessor、MeshDrawCommand，再提交排序和缓存后的命令。后处理或计算功能常直接以 RDG 全屏或计算通道表达，两者可以使用同一帧的资源。
 
-`EMeshPass` 类型注册不自动决定运行时顺序；场景渲染器需要显式调度。源码改动应记录注册、处理器、Shader 类型、资源、消费者和执行位置。
+`EMeshPass` 类型注册仅声明通道标识，实际运行时顺序由场景渲染器显式调度决定。源码改动应记录注册、处理器、Shader 类型、资源、消费者和执行位置。
 
 ## Shader 与参数
 
@@ -47,25 +88,53 @@ Global Shader 适合独立的全屏或计算功能。Material Shader 与 VertexF
 
 参数结构让引擎生成绑定信息，RDG 参数还提供资源访问声明。静态开关会影响 Shader 组合，附件格式和深度混合状态进一步影响 PSO。减少组合需要同时检查构建日志、包体、运行内存和首用卡顿。
 
+下方 UE5.4 风格 C++ 机制片段演示全屏 `FGlobalShader` 的 RDG 参数结构体声明与 `ShouldCompilePermutation` 平台变体过滤，在编译阶段裁剪无效着色器组合。
+
+```cpp
+class FCustomCompositePS : public FGlobalShader
+{
+public:
+    DECLARE_GLOBAL_SHADER(FCustomCompositePS);
+    SHADER_USE_PARAMETER_STRUCT(FCustomCompositePS, FGlobalShader);
+
+    class FUseCustomMask : SHADER_PERMUTATION_BOOL("USE_CUSTOM_MASK");
+    using FPermutationDomain = TShaderPermutationDomain<FUseCustomMask>;
+
+    BEGIN_SHADER_PARAMETER_STRUCT(FParameters, )
+        SHADER_PARAMETER(float, BlendStrength)
+        SHADER_PARAMETER_RDG_TEXTURE(Texture2D, SceneColorTexture)
+        SHADER_PARAMETER_RDG_TEXTURE(Texture2D, CustomMaskTexture)
+        SHADER_PARAMETER_SAMPLER(SamplerState, LinearClampSampler)
+        RENDER_TARGET_BINDING_SLOTS()
+    END_SHADER_PARAMETER_STRUCT()
+
+    static bool ShouldCompilePermutation(const FGlobalShaderPermutationParameters& Params)
+    {
+        // 仅在满足 SM5 及以上特性的平台编译，减少包体与 PSO 变体数量
+        return IsFeatureLevelSupported(Params.Platform, ERHIFeatureLevel::SM5);
+    }
+};
+```
+
 ## 自定义功能的定位
 
 一个原型先确认输入和输出：后处理颜色、独立对象 buffer，还是参与 GBuffer 和光照。可用项目插件或现有扩展入口表达时，按该版本接口接入；涉及核心材质编码、网格通道注册与布局时，需要对照引擎源码。
 
-```text
-定义输入/输出
-  → 选择 Material / View Extension / RDG / Mesh Pass 入口
-  → 注册 Shader 与参数
-  → 声明资源消费者
-  → 捕获通道、参数和输出
+```mermaid
+flowchart TD
+    C1["定义输入/输出"] --> C2["选择 Material / View Extension / RDG / Mesh Pass 入口"]
+    C2 --> C3["注册 Shader 与参数"]
+    C3 --> C4["声明资源消费者"]
+    C4 --> C5["捕获通道、参数和输出"]
 ```
 
-这是接入步骤轮廓，具体入口可用范围需项目版本核对。不要把一种版本的类名当成所有 UE5 的统一配方。
+上图为接入步骤轮廓，具体入口可用范围与类名需按项目锁定的 UE5 版本源码核对。
 
 ### 材质生成与绘制
 
 Material Graph 生成目标 Shading Model 和 Pass 所需 Shader。Material Domain、Blend Mode、Shading Model、Two Sided 等设置会影响生成哪些变体和管线路径。
 
-Unlit Material 只表示不走常规受光模型，不代表没有 Base Pass、Depth、Translucency 或后处理成本。
+Unlit Material 仅跳过常规受光模型计算，仍会产生 Base Pass、Depth、Translucency 与后处理等管线成本。
 
 ### 对象遮罩与后处理
 
@@ -77,13 +146,45 @@ Unreal 可以让选定对象写 Custom Depth/Stencil，再在 Post Process Mater
 
 通过 Blendable Location 插入后处理。不同位置提供不同 Scene Color 状态：HDR、Tone Mapping 前后、Translucency 前后可能不同。
 
-例如场景线性值4在色调映射以后已被压到显示范围。在后处理材质里读取不同位置的Scene Color，再套同一亮度阈值，会选择不同的像素。先用恒等输出核对输入含义，再添加运算；若效果需要HDR亮度，应选择保留该信息的阶段，而不是在显示颜色上提高阈值。材质必须明确读取的Scene Texture是否在当前路径可用。
+例如场景线性值4在色调映射以后已被压到显示范围。在后处理材质里读取不同位置的Scene Color，再套同一亮度阈值，会选择不同的像素。先用恒等输出核对输入含义，再添加运算；若效果依赖 HDR 亮度，应直接接入保留线性 HDR 信息的后处理阶段（色调映射前）。材质必须明确读取的Scene Texture是否在当前路径可用。
 
 ### CPU反馈与GPU完成
 
 渲染功能若需要把GPU统计交回Gameplay，记录命令时还没有统计结果。读取必须等待对应GPU工作及回读传输完成，再以帧号或请求ID交付。游戏线程用当前帧状态解释迟到的上一帧计数，可能把已经删除对象的结果应用到新对象，因此交付还需核对对象身份与结果年龄。
 
 每帧同步等待回读会把GPU延迟直接加到游戏线程关键路径；可延迟消费的调试与统计应采用在途请求与完成查询。必须同帧获得的权威结果则需要重新评估是否适合由GPU异步功能产生。粒子内部模拟与透明成本由 [[10_VFX与模拟/GPU粒子系统]] 解释，本页关注帧之间的数据交接。
+
+下方 UE5.4 风格 C++ 参考实现以在途回读请求槽位（含提交帧号、对象 ID 与生成代数）为输入，演示经由 `FRHIGPUBufferReadback::IsReady()` 非阻塞轮询并在交付前核验对象身份与结果年龄。
+
+```cpp
+struct FGpuCoverageStat { uint32 VisiblePixels; uint32 TotalPixels; };
+struct FPendingReadbackSlot {
+    TUniquePtr<FRHIGPUBufferReadback> Readback;
+    uint64 FrameSubmitted = 0;
+    uint32 ObjectId = 0, ObjectGen = 0;
+};
+
+// 渲染线程每帧轮询已就绪的回读请求，校验年龄后投递回游戏线程
+void PollReadyReadbacks_RenderThread(TArray<FPendingReadbackSlot>& InFlight,
+                                     uint64 CurrentFrame, uint64 MaxAgeFrames,
+                                     TFunctionRef<void(uint32, uint32, FGpuCoverageStat)> DeliverToGame)
+{
+    for (int32 i = InFlight.Num() - 1; i >= 0; --i) {
+        FPendingReadbackSlot& Slot = InFlight[i];
+        if (!Slot.Readback || !Slot.Readback->IsReady()) continue; // GPU 未完成则下一帧再查
+
+        const void* Mapped = Slot.Readback->Lock(sizeof(FGpuCoverageStat));
+        FGpuCoverageStat Stat = *static_cast<const FGpuCoverageStat*>(Mapped);
+        Slot.Readback->Unlock();
+
+        const uint64 Age = CurrentFrame - Slot.FrameSubmitted;
+        if (Age <= MaxAgeFrames) {
+            DeliverToGame(Slot.ObjectId, Slot.ObjectGen, Stat); // 游戏线程侧再核对对象代次
+        }
+        InFlight.RemoveAtSwap(i);
+    }
+}
+```
 
 ## 配置与观测
 

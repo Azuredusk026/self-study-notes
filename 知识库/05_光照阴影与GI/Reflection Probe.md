@@ -10,6 +10,21 @@ Reflection Probe 保存局部环境反射，通常是预过滤 Cubemap。它主�
 
 ## 局部反射查询
 
+局部反射探针的盒投影修正、多探针权重混合与全局环境回退流程如下：
+
+```mermaid
+flowchart LR
+    Input["着色点 P 与反射方向 R"] --> Check{"P 是否位于探针盒内"}
+    Check -->|"否"| Global["回退至其他探针或全局环境 Cg"]
+    Check -->|"是"| Box["求射线 P + tR 与包围盒交点 Q"]
+    Box --> Dir["计算修正采样方向\nnormalize(Q - capturePos)"]
+    Dir --> Sample["按粗糙度 Mip 采样预过滤 Cubemap\n(读取线性 HDR 颜色 Ci)"]
+    Sample --> Weight["按盒内距最近面距离 d\n计算权重 wi = saturate(d / b)"]
+    Weight --> Blend["多探针与全局剩余权重混合\n(W = sum(wi), 剩余 max(1-W, 0) 给 Cg)"]
+    Global --> Blend
+    Blend --> IBL["送入 IBL 结合 Fresnel 与 BRDF LUT 求值"]
+```
+
 捕获中心 $C$ 与着色点 $P$ 不同。直接以反射方向 $R$ 查询 Cubemap，隐含两条平行射线看见同一环境；室内墙面距离有限，这个假设会产生位置偏差。盒投影先求 $P+tR$ 与代表房间的盒边界交点 $Q$，再以 $Q-C$ 查询捕获图，使两次查询指向同一个近似墙面位置。
 
 以下 HLSL 机制函数用于轴对齐包围盒，位置均为世界坐标且单位一致。`P` 位于盒内，`R` 为单位方向；盒外查询返回失败，由调用端使用其他探针或全局环境。
@@ -41,7 +56,7 @@ bool BoxProjectedDirection(float3 P, float3 R, float3 boxMin,
 
 ## 探针混合与更新
 
-每个探针先用自己的盒和捕获中心完成查询，再混合得到的线性HDR颜色。把两个捕获方向平均后只采一次图，并不能表示两份环境。可用着色点到盒最近面的内部距离 $d$ 和正的混合宽度 $b$ 构造 $w=\mathrm{saturate}(d/b)$，多个探针以 $w_i/\sum w_i$ 混合时，权重只控制探针之间的相对占比。只有一个探针时，任意非零权重都会被归一化成 1，直到盒边界才突然切到全局环境。
+每个探针先用自己的盒和捕获中心完成查询，再混合得到的线性HDR颜色。平均两个捕获方向后仅采一次图，会丢失两份独立环境的真实反射内容。可用着色点到盒最近面的内部距离 $d$ 和正的混合宽度 $b$ 构造 $w=\mathrm{saturate}(d/b)$，多个探针以 $w_i/\sum w_i$ 混合时，权重只控制探针之间的相对占比。只有一个探针时，任意非零权重都会被归一化成 1，直到盒边界才突然切到全局环境。
 
 需要连续过渡到全局环境时，可为全局颜色 $C_g$ 保留剩余权重。令 $W=\sum_i w_i$，采用
 
@@ -53,11 +68,92 @@ $$
 
 捕获图应固定曝光或恢复为统一的场景线性值。移动物体和灯光可能使缓存过期，六面捕获与粗糙度预过滤的更新需要一并调度。详见 [[04_光照模型与PBR/Cubemap环境采样]] 和 [[04_光照模型与PBR/IBL]]。
 
-盒投影把环境近似为盒表面，不能表示盒内任意物体的深度和遮挡。粗糙反射还涉及一簇方向，单一投影方向只是近似；因此墙面视差改善不等于得到了真实反射追踪。
+以下 C++ 参考实现描述局部反射探针的分帧更新状态机，输入每帧允许执行的子任务配额 `stepBudget`，按六面捕获、粗糙度预过滤与双缓冲交换的顺序推进并保护正在采样的读取槽：
+
+```cpp
+// 参考实现：反射探针六面捕获与预过滤分帧调度状态机
+enum class ProbeStage : uint8_t { Idle, CaptureFaces, PrefilterMips, ReadyToSwap };
+
+struct ProbeUpdateJob {
+    uint32_t probeId = 0;
+    ProbeStage stage = ProbeStage::Idle;
+    uint8_t nextFace = 0;        // [0..5] 依次渲染 +X/-X/+Y/-Y/+Z/-Z
+    uint8_t nextMip = 1;         // [1..mipCount-1] 逐级执行 GGX 预过滤
+    uint8_t mipCount = 6;
+    uint32_t activeReadSlot = 0; // 当前着色器读取的缓冲槽（双缓冲 0/1）
+};
+
+uint32_t StepProbeUpdate(ProbeUpdateJob& job, uint32_t stepBudget) {
+    uint32_t used = 0;
+    while (used < stepBudget && job.stage != ProbeStage::Idle) {
+        if (job.stage == ProbeStage::CaptureFaces) {
+            if (++job.nextFace >= 6) {
+                job.nextFace = 0;
+                job.nextMip = 1;
+                job.stage = ProbeStage::PrefilterMips;
+            }
+            ++used;
+        } else if (job.stage == ProbeStage::PrefilterMips) {
+            if (++job.nextMip >= job.mipCount)
+                job.stage = ProbeStage::ReadyToSwap;
+            ++used;
+        } else if (job.stage == ProbeStage::ReadyToSwap) {
+            job.activeReadSlot ^= 1u; // 完成全部面与 Mip 后原子切换读槽
+            job.stage = ProbeStage::Idle;
+        }
+    }
+    return used;
+}
+```
+
+盒投影把环境近似为盒表面，无法表示盒内任意物体的深度和遮挡。粗糙反射涉及一簇方向，单一投影方向只是近似；因此盒投影改善的是墙面级别的视差对齐，仍属于代理几何近似，距离真实反射追踪的任意遮挡和宽波瓣精度仍有差距。
 
 单个局部探针颜色为(4,2,1)、全局环境为(1,1,1)，局部权重w=0.25时，剩余全局权重为0.75，结果为(1.75,1.25,1)。若只对局部权重归一化，结果仍是(4,2,1)，到w=0才突然切回全局；这个例子直接暴露单探针归一化造成的边界跳变。两份颜色必须位于同一曝光与线性颜色空间。
 
+以下 HLSL 最小参考实现基于世界空间轴对齐探针体积列表与统一线性 HDR 曝光空间，先按盒内距最近面的距离计算单探针权重，再执行多探针归一化与全局环境剩余权重平滑回退：
+
+```hlsl
+// 最小参考实现：局部反射探针盒内距离权重与全局环境剩余权重混合
+struct ReflectionProbeVolume
+{
+    float3 boxMin;
+    float blendDistance; // 盒内过渡宽度 b（世界长度单位，正值）
+    float3 boxMax;
+    uint cubemapIndex;
+    float3 capturePosition;
+    float maxMipLevel;
+};
+
+float ComputeBoxInnerWeight(float3 P, float3 boxMin, float3 boxMax, float blendDistance)
+{
+    float3 distToFaces = min(P - boxMin, boxMax - P);
+    float minDist = min(distToFaces.x, min(distToFaces.y, distToFaces.z));
+    if (minDist <= 0.0)
+        return 0.0;
+    return saturate(minDist / max(blendDistance, 1e-4));
+}
+
+float3 BlendLocalAndGlobalReflections(
+    float3 localWeightedColorSum,
+    float localWeightSum,
+    float3 globalEnvColor)
+{
+    float globalWeight = max(1.0 - localWeightSum, 0.0);
+    float normFactor = max(1.0, localWeightSum);
+    return (localWeightedColorSum + globalWeight * globalEnvColor) / normFactor;
+}
+```
+
 ## 验证方法
+
+下表总结了三种局部环境反射查询与混合策略的几何对齐效果与边界行为：
+
+| 对比维度 | 无限远 Cubemap 直接查询 | 单探针盒投影（仅局部归一化） | 多探针盒投影 + 全局剩余权重混合 |
+|---|---|---|---|
+| 采样方向计算 | 直接使用反射向量 $R$ | 射线与代理盒求交点 $Q$，取 $\mathrm{normalize}(Q-C)$ | 各探针独立盒投影并采样，再混合线性 HDR 颜色 |
+| 室内视差对齐 | 墙面视为无限远，近墙反射明显错位 | 对齐代理盒表面的墙面视差，忽略盒内任意遮挡 | 保持各探针独立环境内容，避免混合方向导致图像失真 |
+| 边界过渡行为 | 全局统一环境，无局部切换 | 单探针任意非零权重归一化为 1，盒边界出现硬跳变 | 总权重 $W<1$ 时将 $1-W$ 分配给全局环境 $C_g$，实现平滑过渡 |
+| 适用前提与约束 | 室外开阔天穹等远距离环境 | 封闭单房间且镜面粗糙度较低 | 各探针与全局环境保持统一曝光与线性空间，留足重叠宽度 $b$ |
 
 把镜面球从捕获中心移向墙面，比较未修正与盒投影。六面方向标签、混合边界和动态更新延迟分别检查，过滤与BRDF LUT约定见IBL。
 

@@ -1,8 +1,18 @@
 # Shader接口与数据流
 
-CPU上传了一组参数，Shader却读到错位的值，类型名字相似并不能保证布局相同。阶段接口、常量对齐、资源视图和采样方式构成一份契约。沿着数据从顶点或缓冲进入Shader，再输出到后续阶段，能把编译问题与运行数据问题分开。
+CPU上传了一组参数，Shader却读到错位的值，根源常在于两端的内存对齐与打包规则存在差异，即便字段类型名称相似。阶段接口、常量对齐、资源视图和采样方式构成一份契约。沿着数据从顶点或缓冲进入Shader，再输出到后续阶段，能把编译问题与运行数据问题分开。
 
 ## 接口与布局
+
+```mermaid
+flowchart LR
+    CPU["CPU 结构体与数据上传\n按 16B 边界对齐与频率分槽"] -->|"cbuffer / StructuredBuffer"| Bind["资源视图与状态契约\nSRV 只读 / UAV 读写 / Sampler"]
+    VB["Vertex Buffer + Input Layout\n格式与步长校验"] --> VS["Vertex Shader\n读取属性与常量，输出 Varying"]
+    Bind --> VS
+    Bind --> PS["Pixel / Fragment Shader\n采样纹理，消费内建系统值"]
+    VS -->|"Semantic / Location\n透视插值或 flat"| PS
+    PS -->|"RTV / DSV 与深度写约束"| Out["颜色与深度附件输出"]
+```
 
 ### HLSL、GLSL 和 ShaderLab
 
@@ -11,7 +21,7 @@ CPU上传了一组参数，Shader却读到错位的值，类型名字相似并�
 - Vulkan 常使用 SPIR-V 中间表示，源语言可以是 GLSL、HLSL 或其他前端。
 - Unity ShaderLab 负责声明 SubShader、Pass、状态和属性；其中的 HLSL 才是 GPU 程序。
 
-语言语法不是主要差异。资源绑定、坐标约定、编译目标和引擎生成代码更容易造成跨平台问题。
+跨平台适配的核心摩擦集中在资源绑定模型、坐标约定、编译目标和引擎生成代码，着色语言本身的语法差异相对容易映射。
 
 ### 顶点输入
 
@@ -23,7 +33,7 @@ Vertex Shader 通常读取：
 - Skin Weight 和 Bone Index；
 - Instance ID 或自定义实例数据。
 
-数据来自 Vertex Buffer。Input Layout/Vertex Declaration 说明每个属性的格式、步长和位置。Shader 声明与 Buffer 实际布局不一致时，结果可能完全错误，但 API 不一定能替你发现语义问题。
+数据来自 Vertex Buffer。Input Layout/Vertex Declaration 说明每个属性的格式、步长和位置。Shader 声明与 Buffer 实际布局不一致时，渲染结果会直接出错，而图形 API 通常只检查字节边界，语义错位需开发者主动核对。
 
 ### Constant、Uniform 和 Buffer
 
@@ -38,9 +48,11 @@ GPU 读取常量时偏好对齐后的连续布局。HLSL传统Constant Buffer按
 
 大量结构化数据可以使用 Structured Buffer、Byte Address Buffer 或 Storage Buffer。它们比普通常量灵活，但访问成本、缓存行为和平台支持不同。
 
-HLSL 用 `cbuffer` 声明常量缓冲区，并可用 `register(b0)` 指定绑定槽位。CPU 侧需要创建同样大小和布局的 Buffer，把数据写入后绑定到对应 Shader Stage。D3D11动态资源常用`Map/Unmap`：`WRITE_DISCARD` 取得一段可重新分配的写入区域，适合整块替换；`NO_OVERWRITE` 保证不会覆盖 GPU 尚未读取的区间，适合环形缓冲中的追加写入。NO_OVERWRITE在常量缓冲等用途上的支持受D3D11版本与能力标志限制。D3D12上传堆和Vulkan映射内存使用不同的接口；共同要求是避免覆盖GPU仍在读取的区间。
+HLSL 用 `cbuffer` 声明常量缓冲区，并可用 `register(b0)` 指定绑定槽位。CPU 侧需要创建同样大小和布局的 Buffer，把数据写入后绑定到对应 Shader Stage。
 
-常量应按更新频率分组，而不是把所有参数塞进一个大 Buffer：
+D3D11动态资源常用`Map/Unmap`：`WRITE_DISCARD` 取得一段可重新分配的写入区域，适合整块替换；`NO_OVERWRITE` 保证不会覆盖 GPU 尚未读取的区间，适合环形缓冲中的追加写入。NO_OVERWRITE在常量缓冲等用途上的支持受D3D11版本与能力标志限制。D3D12上传堆和Vulkan映射内存使用不同的接口；共同要求是避免覆盖GPU仍在读取的区间。
+
+常量应按更新频率拆分为多个独立 Buffer，避免低频全局数据随高频逐对象参数一起反复上传：
 
 - Per-frame：时间、全局环境；
 - Per-view：相机、投影和曝光；
@@ -76,7 +88,7 @@ struct alignas(16) PerViewConstants
 static_assert(sizeof(PerViewConstants) % 16 == 0);
 ```
 
-本例32位float和4×4矩阵下，偏移依次为0、64、76、80、88字节，总大小96字节。`static_assert`仅检查16的倍数并不足够，还要用offsetof和Shader反射核对每个字段。row_major说明缓冲中的矩阵排列；`mul`的操作数顺序另行决定向量变换约定。GLSL 的 `std140`、HLSL `cbuffer` 与结构化 Buffer 使用的布局规则也不能混用。
+本例32位float和4×4矩阵下，偏移依次为0、64、76、80、88字节，总大小96字节。`static_assert` 仅能校验总字节数对齐到 16 的倍数，还须用 `offsetof` 和 Shader 反射逐字段核对偏移。row_major说明缓冲中的矩阵排列；`mul`的操作数顺序另行决定向量变换约定。GLSL 的 `std140`、HLSL `cbuffer` 与结构化 Buffer 使用的布局规则也不能混用。
 
 ### 字节错位的定位
 
@@ -95,7 +107,15 @@ static_assert(sizeof(PerViewConstants) % 16 == 0);
 - RTV（Render Target View）：作为颜色输出；
 - DSV（Depth Stencil View）：作为深度模板输出。
 
-视图决定格式解释、Mip、数组层和允许的访问方式，不等于复制一份资源。资源从 Render Target 写入转为 Shader 读取时，现代显式 API 还需要正确的 Resource State、Barrier 和同步范围。在缺少合法读写模型与同步时，对重叠子资源的并发读写会形成冲突；调试时应同时检查视图、槽位和状态转换。
+视图决定同一底层资源的格式解释、Mip、数组层和允许的访问方式，底层物理内存保持共享。资源从 Render Target 写入转为 Shader 读取时，现代显式 API 还需要正确的 Resource State、Barrier 和同步范围。在缺少合法读写模型与同步时，对重叠子资源的并发读写会形成冲突；调试时应同时检查视图、槽位和状态转换。
+
+| 绑定与视图类型 | Shader 访问权限 | 布局与同步契约 | 典型数据与排查重点 |
+| :--- | :--- | :--- | :--- |
+| Constant Buffer (`cbuffer` / UBO) | 只读小块常量 | 16 字节向量边界装填，禁止跨界打包 | 按 Per-frame/view/material/draw 分频；核对 `offsetof` 与反射偏移 |
+| Structured / Storage Buffer | 只读 (SRV) 或读写 (UAV) | 遵循结构化元素步长，独立于 `cbuffer`/`std140` 规则 | 大规模实例、骨骼与计算缓冲；核查元素 stride 与读写状态 |
+| Texture + Sampler (SRV) | 只读采样与过滤 | 明确格式解码、sRGB 线性化、Mip 与寻址模式 | 分离纹理数据与采样状态；三线性/各向异性触发多笔显存读取 |
+| Unordered Access View (UAV) | 随机并发读写 | 读写切换与并发区段配置显式 Barrier 同步 | Compute 输出与图像写入；排查竞态与写后读屏障缺失 |
+| RTV / DSV 附件视图 | 光栅化阶段颜色/深度输出 | 转为后续 SRV 读取前执行 Resource State 转换 | 核对深度约定与 `gl_FragDepth` 对 Early-Z 的影响 |
 
 ### Texture 和 Sampler
 
@@ -112,7 +132,7 @@ Texture 保存数据。Sampler 描述如何读取：过滤、寻址、LOD 等。
 5. 对sRGB颜色先转换到线性域，再执行所需过滤；
 6. 返回采样结果。
 
-因此“只采了一张纹理”并不等于只读一次显存。
+因此单次纹理采样指令在三线性或各向异性过滤下可能触发多次显存与缓存读取。
 
 ## 阶段数据
 
@@ -127,11 +147,40 @@ Vertex Shader 输出会在三角形内部插值，再进入 Pixel Shader。常�
 - `flat/nointerpolation` 不做插值，适合 ID 等离散数据；
 - `noperspective` 使用屏幕线性插值，不做透视修正。
 
+以下是展示 HLSL 顶点到片元阶段语义、系统值与插值修饰符的机制片段：`materialId` 通过 `nointerpolation` 保持离散整数，`screenUV` 通过 `noperspective` 执行屏幕线性插值，世界法线在片元阶段依据 `SV_IsFrontFace` 校正朝向并重新归一化。
+
+```hlsl
+struct VSInput
+{
+    float3 positionOS : POSITION;
+    float3 normalOS   : NORMAL;
+    float2 uv         : TEXCOORD0;
+    uint   instanceId : SV_InstanceID;
+};
+
+struct VSOutput
+{
+    float4               positionCS : SV_Position;
+    float3               normalWS   : TEXCOORD0;
+    float2               uv         : TEXCOORD1;
+    noperspective float2 screenUV   : TEXCOORD2;
+    nointerpolation uint materialId : TEXCOORD3;
+};
+
+float4 PSMain(VSOutput input, bool isFrontFace : SV_IsFrontFace) : SV_Target0
+{
+    float3 n = normalize(input.normalWS);
+    n = isFrontFace ? n : -n;
+    // 将法线方向映射到 [0, 1] 作为阶段契约与正反面诊断输出
+    return float4(n * 0.5f + 0.5f, (float)(input.materialId & 255u) / 255.0f);
+}
+```
+
 ### Semantic 和 Location
 
 HLSL 常用 `POSITION`、`TEXCOORD0`、`SV_Position` 等 Semantic 连接阶段。GLSL/Vulkan 常用显式 Location。
 
-System Value 表示管线提供的特殊数据，例如 Vertex ID、Instance ID、Position、Depth。它们不是普通顶点属性。
+System Value 是图形管线固定阶段自动提供的内置数据（例如 Vertex ID、Instance ID、Position、Depth），由硬件或管线直接注入，独立于用户提供的普通顶点属性。
 
 #### GLSL 接口块与片元内建输入
 
@@ -187,7 +236,7 @@ void main()
 
 条件在运行时判断。若同一 Wave 中线程走不同路径，GPU 可能依次执行两边并屏蔽不参与的 Lane。
 
-运行时分支不一定慢：
+运行时分支的实际开销取决于控制流一致性与分支体量，以下场景通常具备较高效率：
 
 - 条件在整个 Draw 中一致时，通常不会产生像素间发散；
 - 分支能跳过很重的工作时可能值得；
@@ -195,13 +244,13 @@ void main()
 
 ### Shader Graph
 
-Shader Graph 是生成 Shader 代码的前端，不是另一种 GPU 管线。节点最终仍会变成采样、算术、分支、Varying 和 Pass。
+Shader Graph 是生成 Shader 源码的可视化前端，最终仍编译并运行在同一条 GPU 管线上。所有节点最终都会展开为采样、算术、分支、Varying 和 Pass。
 
-检查 Shader Graph 性能时，要看生成代码、变体、纹理采样数和最终编译指令，不能只数节点。
+检查 Shader Graph 性能时，应直接核查生成代码、变体数量、纹理采样数和最终编译指令，画布上的节点数本身无法反映真实 GPU 开销。
 
 ## 调试方法
 
-- 检查编译后的 HLSL、SPIR-V 或 ISA，而不只看源代码。
+- 结合编译后的 HLSL、SPIR-V 或 ISA 核对最终指令与寄存器分配，补足纯源码阅读的盲区。
 - 在 RenderDoc 中检查资源绑定、Constant Buffer 和 Shader Input/Output。
 - 用纯色或方向 RGB 逐段验证中间结果。
 - 对比引擎坐标转换函数和手写矩阵结果。

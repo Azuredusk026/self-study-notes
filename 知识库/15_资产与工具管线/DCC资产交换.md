@@ -10,9 +10,16 @@
 - **Interchange Format**：FBX、USD、glTF 等，在工具间传递约定范围的数据；
 - **运行时资产**：引擎 Cook 后的网格、纹理、Animation、材质和资源包，针对加载、内存和平台优化。
 
-FBX 适合作为交换边界，不适合直接作为游戏运行时格式。运行时通常需要预转换布局、压缩、分包、依赖和平台数据。
+FBX 适合作为工具间的交换边界；游戏运行时则由引擎将交换文件 Cook 为目标平台专用的网格、纹理与资源包，完成预转换布局、压缩和分包。
 
-制作源应保留以便返修，但构建机器不一定每次重新执行整个 DCC 历史。是否提交导出中间产物取决于团队能否稳定、快速、合法地在 CI 重建。
+制作源应保留以便返修，构建机器通常会按需跳过完整的 DCC 历史重算。是否提交导出中间产物取决于团队能否稳定、快速、合法地在 CI 重建。
+
+```mermaid
+flowchart LR
+    A["Authoring 源数据\n(.ma/.blend/.hip/.spp)"] -->|"Preset 导出 (坐标系/枢轴/切线/骨架)"| B["Interchange 交换层\n(FBX / glTF / OpenUSD)"]
+    B -->|"附属清单 + SDK 校验"| C["引擎导入与 Cook\n(层级遍历/纹理去重/材质映射)"]
+    C --> D["运行时资产\n(平台优化网格/贴图/资源包)"]
+```
 
 ## 交换数据契约
 
@@ -20,7 +27,7 @@ FBX 适合作为交换边界，不适合直接作为游戏运行时格式。运�
 
 制作流程常由多种工具协作。Maya 和 Blender 可承担建模、绑定与动画；Houdini 适合程序化几何和批处理；Substance 工具常用于材质与烘焙。工具分工应按项目资产类型和团队流程确定。
 
-管线不应要求所有软件采用同一内部结构。应统一的是交付契约：
+管线允许各软件保留自身内部结构，核心在于统一跨工具的交付契约：
 
 - 哪些对象进入导出集；
 - 名称、类型和稳定 ID；
@@ -44,13 +51,47 @@ FBX 适合作为交换边界，不适合直接作为游戏运行时格式。运�
 
 例如采用列向量，以正交矩阵C把源坐标变到目标坐标，位置按p目标=Cp源，节点变换按M目标=CM源C逆转换。源子节点先局部变换再父变换，转换后仍应满足这个复合关系。若只交换顶点坐标而保留原关节旋转矩阵，静态网格可能正确，播放动画就绕错轴。长度从厘米到米再乘0.01，方向向量只做方向变换并归一化。
 
-轴转换不是只交换位置分量。法线、切线、Animation、相机、光源、约束和 Negative 缩放都要按同一变换处理。
+轴转换覆盖所有空间量：位置、法线、切线、Animation、相机、光源、约束和 Negative 缩放均须按同一变换矩阵统一处理。
 
 若坐标转换改变手性，三角形绕序与切线手性需要分别按目标约定转换。否则会出现背面剔除、法线贴图方向和动画镜像错误。
 
+下方 C++ 机制片段演示带单位换算（例如厘米到米 `unitScale = 0.01f`）与手性检测的正交基转换：同步变换顶点、节点矩阵与法线切线，并在 `det(C) < 0` 时翻转三角形绕序与切线手性符号：
+
+```cpp
+struct AxisConversion {
+    Mat3 C;               // 正交基转换矩阵（源空间 -> 目标空间），C^-1 == transpose(C)
+    float unitScale;      // 长度单位换算系数，例如 cm -> m 取 0.01f
+    bool flipsHandedness; // Determinant(C) < 0.0f 时为 true
+};
+
+Mat4 ConvertNodeTransform(const Mat4& srcM, const AxisConversion& conv) {
+    Mat4 C4 = FromMat3(conv.C);
+    Mat4 dstM = C4 * srcM * Transpose(C4); // 列向量约定：M_dst = C * M_src * C^-1
+    dstM.col3.xyz *= conv.unitScale;       // 仅平移分量按长度单位缩放
+    return dstM;
+}
+
+void ConvertMeshGeometry(std::vector<Vec3>& positions, std::vector<Vec3>& normals,
+                         std::vector<Vec4>& tangents, std::vector<uint32_t>& indices,
+                         const AxisConversion& conv) {
+    for (size_t i = 0; i < positions.size(); ++i) {
+        positions[i] = (conv.C * positions[i]) * conv.unitScale;
+        Vec3 n = conv.C * normals[i];
+        normals[i] = (LengthSq(n) > 1e-12f) ? Normalize(n) : Vec3{0.0f, 1.0f, 0.0f};
+        Vec3 t = conv.C * tangents[i].xyz;
+        tangents[i].xyz = (LengthSq(t) > 1e-12f) ? Normalize(t) : Vec3{1.0f, 0.0f, 0.0f};
+        if (conv.flipsHandedness) tangents[i].w = -tangents[i].w;
+    }
+    if (conv.flipsHandedness) {
+        for (size_t i = 0; i + 2 < indices.size(); i += 3)
+            std::swap(indices[i + 1], indices[i + 2]); // 反转绕序以维持正面朝向
+    }
+}
+```
+
 ### 变换与枢轴
 
-Freeze/Apply 变换会把对象变换烘进几何，但也可能改变子层级、Rig 和动画语义。工具需要区分静态网格、蒙皮网格、Socket 和组节点，不能对全部对象执行同一清理命令。
+Freeze/Apply 变换会把对象变换烘进几何，但也可能改变子层级、Rig 和动画语义。工具需要区分静态网格、蒙皮网格、Socket 和组节点，按对象类型分别执行清理命令。
 
 枢轴决定摆放、旋转、物理和工具交互。常见约定：
 
@@ -66,7 +107,7 @@ Freeze/Apply 变换会把对象变换烘进几何，但也可能改变子层级�
 
 交换内容至少包括位置、索引、法线、切线、UV、颜色、材质槽和 Skin 数据。
 
-DCC 的一个 Point 可能因硬边、UV 缝或材质边界在引擎拆成多个顶点。导出前统计与导入后统计应分别记录，不能用源点数直接判断运行时预算。
+DCC 的一个 Point 可能因硬边、UV 缝或材质边界在引擎拆成多个顶点。导出前统计与导入后统计应分别记录，运行时顶点预算必须以引擎导入后的实测顶点数为准。
 
 是否三角化需要明确。不同 DCC/导入器对 N-gon 的三角化可能不同，导致法线、烘焙和形状目标不一致。关键资产通常在受控步骤三角化，并保留可编辑源版本。
 
@@ -113,7 +154,7 @@ FBX 生态广、DCC 与引擎支持成熟，适合网格/骨架/Animation 交换
 - Embed Media 是否禁止；
 - 导出选择集和命名。
 
-不要让艺术家每次手工点一遍选项。工具应保存 Preset，导出后生成清单，并在引擎侧验证实际结果。
+导出流程应通过工具固化 Preset，避免艺术家每次手工勾选选项；导出后自动生成清单，并在引擎侧验证实际结果。
 
 ### glTF
 
@@ -121,22 +162,22 @@ glTF 面向高效传输和运行时场景表达，常见内容包括网格、PBR
 
 它的金属度-粗糙度材质语义较清楚，适合 Viewer、Web 和跨工具预览。但复杂 DCC 历史、项目自定义着色器、完整 Rig 和引擎特性仍需要扩展或额外数据。
 
-使用扩展前要确认生产端、消费端和验证器都支持。文件符合 glTF 数据模式不代表目标引擎正确实现该扩展。
+使用扩展前要确认生产端、消费端和验证器都支持。文件通过 glTF 数据模式校验与目标引擎正确实现对应扩展属于两件独立事项，均需分别验证。
 
 ### USD
 
-OpenUSD 不只是一个“更大的 FBX”。它提供场景描述、层、Reference、Payload、Variant、Composition 和数据模式，用于大型内容协作与非破坏组合。
+OpenUSD 定位为面向大型内容协作与非破坏组合的场景描述框架，提供层、Reference、Payload、Variant、Composition 和数据模式。
 
 典型价值：
 
-- 布局引用建模资产，而不复制几何；
-- LookDev 层覆盖材质，不修改模型层；
+- 布局层直接引用建模资产，保持几何数据源唯一；
+- LookDev 层通过独立覆盖层调整材质，保持模型层原样；
 - Variant Set 切换造型、LOD 或材质；
 - Payload 延迟加载重内容；
 - 命名空间和 Prim 路径提供稳定场景地址；
 - 多部门通过层栈组合意见。
 
-USD 的强项是场景组合与数据治理，不保证所有 DCC/引擎支持相同数据模式、MaterialX、Rig 或实时行为。项目需要定义支持子集和 Flatten/Cook 边界。
+USD 的强项在于场景组合与数据治理；不同 DCC 与引擎对数据模式、MaterialX、Rig 和实时行为的支持范围存在差异，项目需要明确支持子集和 Flatten/Cook 边界。
 
 ### 材质与贴图
 
@@ -148,7 +189,7 @@ DCC 着色器图很少能一比一转换成引擎着色器。交换时传递有�
 - 法线贴图类型与通道；
 - 通道打包布局；
 - UDIM、纹理集和 Tile 命名；
-- Relative 路径/资产 ID，而不是某台机器绝对路径；
+- 使用 Relative 路径或稳定资产 ID，确保跨机器可解析；
 - 源数据纹理与平台压缩产物的关系。
 
 #### Assimp 场景遍历与纹理去重
@@ -169,7 +210,7 @@ void VisitNode(const aiScene& scene, const aiNode& node,
 }
 ```
 
-矩阵乘法顺序取决于库与引擎的向量约定。导入后可用一个带父子旋转和非均匀缩放的测试层级核对结果。Assimp 材质纹理类型是来源格式的语义提示，例如 Diffuse、Normals、Metalness；它不保证与项目 PBR 槽位一一对应。导入层应建立明确映射，并保留无法识别的属性供诊断。
+矩阵乘法顺序取决于库与引擎的向量约定。导入后可用一个带父子旋转和非均匀缩放的测试层级核对结果。Assimp 材质纹理类型是来源格式的语义提示，例如 Diffuse、Normals、Metalness；不同来源格式的语义定义存在差异，与项目 PBR 槽位往往需要显式映射，同时保留无法识别的属性供诊断。
 
 同一纹理可能被多个网格和材质引用。去重键应使用规范化后的资源标识，例如模型目录加相对路径、内嵌纹理 ID 和颜色空间语义。只按文件名缓存会把不同目录的同名纹理合并；只按完整路径缓存又可能把同图的基础色与 Linear 数据视图错误复用。验证时统计场景声明的纹理引用数、唯一资源数和实际 GPU 资源数。
 
@@ -215,7 +256,7 @@ float t = chf("threshold");
 
 Houdini 数字资产（HDA）把一个节点网络封装成可复用资产，只暴露选定参数。它是 Houdini 与引擎之间的交付单元。
 
-设计 HDA 时的核心判断是**暴露哪些参数**。暴露过少则美术无法调整，暴露过多则工具退化为难用的节点面板。合理的做法是暴露有美术含义的参数——楼层数、密度、风格档位——而非底层的节点属性。
+设计 HDA 时的核心判断是**暴露哪些参数**。暴露过少则美术无法调整，暴露过多则工具退化为难用的节点面板。合理的做法是将底层节点属性封装在内部，对外暴露具有明确美术含义的参数，如楼层数、密度、风格档位。
 
 引擎侧的对接需要确认：单位与坐标系转换、材质与属性名的映射约定、生成结果是烘焙成静态资产还是保持实时求值、以及 HDA 版本与引擎插件版本的兼容关系。跨版本兼容是实践中最常见的问题来源，工具链版本应当与项目版本一同锁定。
 
@@ -234,13 +275,43 @@ Houdini 数字资产（HDA）把一个节点网络封装成可复用资产，只
 
 元数据名称与类型应有数据模式。随意塞字符串会把解析和兼容问题推迟到下游。
 
+下方 JSON 参考实现给出跨 DCC 导出附属清单的数据模式示例，用于固化来源版本、坐标契约、产物哈希与贴图色彩空间语义：
+
+```json
+{
+  "schema_version": "1.2",
+  "asset_id": "chr_hero_01",
+  "asset_type": "skeletal_mesh",
+  "provenance": {
+    "source_file": "art/characters/hero/chr_hero_01.ma",
+    "dcc_version": "Maya-2025.2",
+    "exporter_preset": "fbx_binary_2020_mikkt",
+    "exported_utc": "2026-11-28T00:00:00Z"
+  },
+  "coordinate_contract": {
+    "handedness": "left_handed",
+    "up_axis": "+Y",
+    "unit_scale_to_meter": 0.01,
+    "tangent_space": "MikkTSpace",
+    "normal_y_convention": "DirectX"
+  },
+  "outputs": [
+    { "path": "interchange/chr_hero_01.fbx", "sha256": "<hex-digest>" }
+  ],
+  "material_slots": [
+    { "slot": "M_Hero_Body", "base_color_space": "sRGB", "orm_color_space": "Linear" }
+  ],
+  "dependencies": ["rig_humanoid_v3", "tex_hero_body_set"]
+}
+```
+
 ### 引用、复制与往返转换
 
 跨工具传递时先决定是引用还是复制。Reference 保留来源关系、文件小，但下游必须能解析路径、版本和权限；Copy/Snapshot 自包含，适合交付，却容易与原始资产分叉。
 
-不应默认承诺无损往返转换。FBX 从 Maya 导入 Blender、修改后再回 Maya，节点、约束、材质和切线可能已经改变。每类数据应指定维护源和发布方向。例如绑定由 DCC 工程维护，贴图由材质工具发布，引擎保存导入设置与运行时实例。修改应返回对应维护源，再生成派生产物。
+跨工具格式转换通常伴随语义损耗：FBX 从 Maya 导入 Blender、修改后再回 Maya，节点、约束、材质和切线可能已经改变。每类数据应指定唯一维护源和单向发布方向，例如绑定由 DCC 工程维护，贴图由材质工具发布，引擎保存导入设置与运行时实例。修改应返回对应维护源，再生成派生产物。
 
-确实需要双向编辑时，应使用稳定 ID 和明确冲突规则，而不是按对象名称猜映射。每次回写生成变更预览，区分新增、修改、删除和无法表达的数据。
+确实需要双向编辑时，应依靠稳定 ID 与明确冲突规则建立映射，避开易变的名称匹配。每次回写生成变更预览，区分新增、修改、删除和无法表达的数据。
 
 ### 版本兼容
 
@@ -254,7 +325,7 @@ DCC 场景、插件与交换格式都存在版本。新版本保存的源文件�
 - 在 DCC 导出后与引擎导入后比较包围范围、顶点、法线、UV、骨骼、动画片段和材质槽。
 - 输出坐标轴、切线标架、骨架和根运动可视化。
 - 固定 DCC、插件、导出器和导入器版本，在升级前批量回归基准资产。
-- 对 FBX/glTF/USD 使用官方验证器或 SDK 读取测试，不只检查文件存在。
+- 对 FBX/glTF/USD 使用官方验证器或 SDK 执行结构读取测试，同时验证文件存在性与数据完整性。
 
 ## 相关主题
 

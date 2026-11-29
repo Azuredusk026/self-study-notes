@@ -26,13 +26,45 @@ GPU 执行后，还要处理顶点、光栅化、像素着色器、深度和混�
 
 这些目标可能冲突，需要按场景权衡。
 
+下面的最小参考实现演示 64 位渲染排序键的位域打包（输入 `viewDepthNorm` 为归一化线性视图深度 $[0, 1]$，`psoId` 与 `materialId` 为 16 位索引；不透明物体优先按 PSO 与材质聚合后再由近到远排序，透明物体优先由远到近排序以保障混合顺序）：
+
+```cpp
+struct DrawSortInput {
+    uint8_t  passId;        // 渲染通道编号（高 4 位）
+    bool     transparent;   // 透明通道标记
+    uint16_t psoId;         // 管线状态对象索引
+    uint16_t materialId;    // 材质实例索引
+    float    viewDepthNorm; // 归一化线性深度 [0, 1]
+};
+
+uint64_t BuildDrawSortKey(const DrawSortInput& in)
+{
+    uint32_t qDepth = static_cast<uint32_t>(std::clamp(in.viewDepthNorm, 0.0f, 1.0f) * 65535.0f);
+    uint64_t key = (static_cast<uint64_t>(in.passId & 0x0Fu) << 60)
+                 | (static_cast<uint64_t>(in.transparent ? 1u : 0u) << 59);
+    if (!in.transparent) {
+        // 不透明：PSO -> 材质 -> 近到远深度（兼顾状态复用与 Early-Z）
+        key |= (static_cast<uint64_t>(in.psoId) << 43)
+            |  (static_cast<uint64_t>(in.materialId) << 27)
+            |  (static_cast<uint64_t>(qDepth) << 11);
+    } else {
+        // 透明：远到近深度优先 -> PSO -> 材质
+        uint32_t invDepth = 65535u - qDepth;
+        key |= (static_cast<uint64_t>(invDepth) << 43)
+            |  (static_cast<uint64_t>(in.psoId) << 27)
+            |  (static_cast<uint64_t>(in.materialId) << 11);
+    }
+    return key;
+}
+```
+
 ## 静态合批
 
 把静态网格变换到统一空间并合并缓冲，减少提交。
 
 优点：
 
-- 运行时不需要逐对象变换；
+- 运行时省去逐对象的顶点世界变换计算；
 - 可以减少小网格 Draw。
 
 代价：
@@ -46,17 +78,17 @@ GPU 执行后，还要处理顶点、光栅化、像素着色器、深度和混�
 
 CPU 每帧把少量动态网格转换并合并。它只适合很小的网格和有限属性。
 
-现代平台上，CPU 变换和拷贝成本可能比节省的 Draw 更贵。不同 Unity 版本和 SRP 支持也不同，不能把它当默认优化。
+现代平台上，CPU 变换和拷贝成本可能高于节省的 Draw 开销。动态合批在不同 Unity 版本和 SRP 中的支持度与收益差异较大，需针对具体场景实测后再决定是否启用。
 
 ## SRP Batcher
 
 Unity SRP Batcher 的重点是减少相同着色器 Variant 间材质常量设置和 CPU 状态准备。它把引擎内置数据和材质数据按稳定布局组织，让 Draw 间只更新必要内容。
 
-它通常**不会把多个对象变成一个 Draw Call**。Profiler 中 Draw 数可能不变，但 CPU 渲染线程时间下降。
+它通常**保持原有 Draw Call 数量不变**。Profiler 中 Draw 数往往持平，但 CPU 渲染线程的状态准备时间下降。
 
 材质着色器的 Constant 缓冲布局、兼容 Pass 和 Keyword 会影响是否进入 SRP Batcher。
 
-它的前提是**相同着色器 Variant**，而不是相同材质。同一着色器的不同材质可以进入同一批，因为材质数据被组织成稳定布局的常量缓冲，切换材质只需换绑定偏移，不必重新设置全部状态。
+它的前提是**相同着色器 Variant**（跨材质兼容）。同一着色器的不同材质可以进入同一批：材质数据被组织成稳定布局的常量缓冲，切换材质时只需更新绑定偏移，省去整套渲染状态的重复设置。
 
 ### 与 GPU Instancing 的取舍
 
@@ -79,9 +111,37 @@ SRP Batcher > GPU Instancing > Dynamic Batching
 
 这是一个容易踩的坑：开发者为大量重复物体写好 Instancing 支持，却发现 Frame Debugger 显示它们走的是 SRP Batcher，Draw Call 数毫无变化。
 
+```mermaid
+flowchart TD
+    Obj["待绘制渲染对象集合"]
+    Static{"静态网格且允许合并顶点缓冲?"}
+    SB["静态合批 (Static Batching)\n合并网格缓冲, 省去逐对象世界变换"]
+    SRP{"着色器兼容 SRP Batcher\n且位于自动 Renderer 路径?"}
+    SRPB["SRP Batcher\n保持 Draw 数, 降低 CPU 材质与状态准备开销"]
+    Inst{"同屏大量相同网格与材质\n且具备逐实例数据?"}
+    GPUC{"实例规模庞大且需省去 CPU 回读?"}
+    Ind["GPU Culling + 间接绘制\n(Compute 剔除写入 Indirect Argument)"]
+    InstDraw["GPU Instancing\n(单次 Draw 提交多实例, 按 SV_InstanceID 索引)"]
+    Dyn{"极小动态网格且平台实测有效?"}
+    DynB["动态合批 (Dynamic Batching)"]
+    Single["独立 Draw Call\n(按 PSO / 材质与深度排序减少状态切换)"]
+
+    Obj --> Static
+    Static -->|"是"| SB
+    Static -->|"否"| SRP
+    SRP -->|"是 (自动路径优先)"| SRPB
+    SRP -->|"否或使用显式实例化入口"| Inst
+    Inst -->|"是"| GPUC
+    GPUC -->|"是"| Ind
+    GPUC -->|"否"| InstDraw
+    Inst -->|"否"| Dyn
+    Dyn -->|"是"| DynB
+    Dyn -->|"否"| Single
+```
+
 可先检查目标 URP 版本中所用着色器的 SRP Batcher 兼容状态，再比较 CPU 提交时间。大量同网格、同材质对象适合评估实例化，但最终选择取决于可见实例数、材质变体、剔除粒度和数据上传成本。
 
-本节自动 Renderer 路径的优先关系以 Unity 6000.0 的 GPU Instancing 文档为范围。显式 `Graphics.RenderMeshInstanced`、间接绘制及其他批渲染入口各有自己的调度方式，不能由自动 Renderer 的优先关系推断全部 API。验证时保留实际调用入口、渲染管线与着色器兼容原因，再解释 Draw 数量。
+本节自动 Renderer 路径的优先关系以 Unity 6000.0 的 GPU Instancing 文档为范围。显式 `Graphics.RenderMeshInstanced`、间接绘制及其他批渲染入口各自遵循独立的调度规则，需与自动 Renderer 路径的优先关系分别评估。验证时保留实际调用入口、渲染管线与着色器兼容原因，再解释 Draw 数量。
 
 ## GPU Instancing
 
@@ -93,9 +153,7 @@ SRP Batcher > GPU Instancing > Dynamic Batching
 - LOD/可见性；
 - 自定义属性。
 
-CPU 可以用一次 Instanced Draw 提交多个实例。主要收益是减少 Draw Call 和 CPU-GPU 命令交互，不是因为“只画一次模型”或自动减少像素工作。
-
-GPU 仍会为每个实例处理对应顶点和片元。
+CPU 可以用一次 Instanced Draw 提交多个实例，主要收益体现在减少 Draw Call 数量与 CPU-GPU 命令交互开销。GPU 侧仍会为每个实例独立执行顶点处理与片元着色，几何与像素计算量保持与实例数成正比。
 
 顶点着色器可以使用系统提供的实例ID 索引实例缓冲。下面的例子让一个网格共享顶点数据，只为每个实例读取一份变换和颜色：
 
@@ -122,6 +180,42 @@ Draw 的 `startInstance`、缓冲中的基址和 `SV_InstanceID` 语义需要按
 
 实例属性应连续存储，避免每实例随机访问多个缓冲。
 
+下面的机制片段演示以 32 字节紧凑 TRS 结构替代 64 字节 4x4 矩阵的实例数据布局与着色器解码（输入 `posOS` 为模型空间坐标，单位为米；`posScale.xyz` 为世界空间平移、`posScale.w` 为统一正缩放，`rotQuat` 为 `(x, y, z, w)` 旋转四元数并带零长度归一化保护）：
+
+```hlsl
+struct CompactInstanceTRS
+{
+    float4 posScale; // xyz: 世界空间位置（米）, w: 统一正缩放系数
+    float4 rotQuat;  // xyzw: 模型到世界旋转四元数
+}; // 共 32 字节，连续存储以减少实例缓冲带宽
+
+StructuredBuffer<CompactInstanceTRS> CompactInstances : register(t0);
+
+float4 SafeNormalizeQuat(float4 q)
+{
+    float lenSq = dot(q, q);
+    // 零长度四元数保护，避免异常实例数据产生 NaN
+    return (lenSq > 1e-8) ? (q * rsqrt(lenSq)) : float4(0.0, 0.0, 0.0, 1.0);
+}
+
+float3 TransformPositionByTRS(float3 posOS, CompactInstanceTRS inst)
+{
+    float4 q = SafeNormalizeQuat(inst.rotQuat);
+    float3 scaled = posOS * inst.posScale.w;
+    float3 t = 2.0 * cross(q.xyz, scaled);
+    float3 rotated = scaled + q.w * t + cross(q.xyz, t);
+    return rotated + inst.posScale.xyz;
+}
+
+float3 TransformNormalByTRS(float3 normalOS, CompactInstanceTRS inst)
+{
+    float4 q = SafeNormalizeQuat(inst.rotQuat);
+    float3 t = 2.0 * cross(q.xyz, normalOS);
+    float3 n = normalOS + q.w * t + cross(q.xyz, t);
+    return (dot(n, n) > 1e-8) ? normalize(n) : float3(0.0, 1.0, 0.0);
+}
+```
+
 ## GPU 动画纹理
 
 把每帧骨骼矩阵或变换烘焙到纹理/缓冲。每个实例保存动画 ID、时间和混合权重，顶点着色器采样骨骼数据完成蒙皮。
@@ -138,11 +232,11 @@ Draw 的 `startInstance`、缓冲中的基址和 `SV_InstanceID` 语义需要按
 
 Unity MPB 可以为 Renderer 提供每对象参数而不克隆材质。它是否与 SRP Batcher、GPU Instancing 兼容取决于属性声明、管线和 Unity 版本。
 
-不能只看“没有生成材质实例”。需要在 Frame Debugger/Profiler 检查实际 Batcher 原因。
+评估 MPB 效果时，除确认未生成材质克隆外，还需在 Frame Debugger/Profiler 检查实际的 Batcher 归属与打断原因。
 
 ## 间接绘制
 
-GPU Culling 后把可见实例数量和参数写入 Indirect Argument 缓冲，再由 GPU 发起 Draw。CPU 不需要回读可见列表。
+GPU Culling 后把可见实例数量和参数直接写入 Indirect Argument 缓冲，再由 GPU 发起 Draw，省去了 CPU 侧的可见列表回读与同步。
 
 这能进一步减少大量实例的 CPU 工作，但需要：
 
@@ -152,7 +246,40 @@ GPU Culling 后把可见实例数量和参数写入 Indirect Argument 缓冲，�
 - 资源屏障；
 - 避免读回同步。
 
-以1000棵相同网格的树为例，每棵100个顶点，合为一次1000实例Draw后，理想情况下顶点工作仍约为10万次，减少的是命令与状态准备。若把整片森林作为一个不能细分剔除的批次，只有100棵可见时仍可能处理更多隐藏实例；实例化与可见列表需结合，不能用Draw从1000降到1推断GPU工作缩小1000倍。
+以1000棵相同网格的树为例，每棵100个顶点，合为一次1000实例Draw后，理想情况下顶点工作仍约为10万次，减少的是命令与状态准备。若把整片森林作为一个无法细分剔除的批次，只有100棵可见时仍可能处理更多隐藏实例；实例化需配合可见性剔除列表使用，Draw 数量从 1000 降至 1 仅代表提交次数下降，GPU 顶点与片元工作量仍取决于实际提交的实例总数。
+
+下面的机制片段展示 GPU 视锥剔除并紧凑写入间接绘制参数的 Compute 阶段（输入包围球位于世界空间且半径单位为米，6 个视锥平面法线朝向视锥内部；调用前须在 CPU 或前置 Clear Pass 中将 `IndirectArgs[0].instanceCount` 归零，调用后须插入 `UAV -> IndirectArgument` 屏障）：
+
+```hlsl
+struct InstanceBounds { float3 centerWS; float radius; };
+struct DrawIndexedIndirectArgs {
+    uint indexCountPerInstance;
+    uint instanceCount;
+    uint startIndexLocation;
+    int  baseVertexLocation;
+    uint startInstanceLocation;
+};
+
+cbuffer CullParams : register(b0) { float4 FrustumPlanes[6]; uint TotalInstances; };
+StructuredBuffer<InstanceBounds>      AllBounds          : register(t0);
+RWStructuredBuffer<uint>              VisibleInstanceIds : register(u0);
+RWStructuredBuffer<DrawIndexedIndirectArgs> IndirectArgs : register(u1);
+
+[numthreads(64, 1, 1)]
+void CSCullAndCompact(uint3 tid : SV_DispatchThreadID)
+{
+    uint id = tid.x;
+    if (id >= TotalInstances) return;
+    InstanceBounds b = AllBounds[id];
+    [unroll] for (uint p = 0; p < 6; ++p) {
+        if (dot(FrustumPlanes[p].xyz, b.centerWS) + FrustumPlanes[p].w < -b.radius)
+            return; // 位于视锥外侧，跳过该实例
+    }
+    uint slot = 0;
+    InterlockedAdd(IndirectArgs[0].instanceCount, 1u, slot);
+    VisibleInstanceIds[slot] = id;
+}
+```
 
 ## 合批中断条件
 
@@ -164,7 +291,7 @@ GPU Culling 后把可见实例数量和参数写入 Indirect Argument 缓冲，�
 - 排序或透明顺序不能合并；
 - 负缩放、特殊渲染层或 Renderer Feature 分开绘制。
 
-还要留意“合批成功但不是期望的那一种”：Frame Debugger 会标明每个批次采用的路径，看到 SRP Batcher 而非 Instancing 时，通常是优先级而非兼容性问题。
+此外还需核查实际命中的合批路径：Frame Debugger 会标明每个批次采用的策略；当对象进入 SRP Batcher 却未走 Instancing 时，根因往往在于内置优先级高于 Instancing，应先排查优先级规则再检查兼容性。
 
 ## 验证方法
 
@@ -172,7 +299,7 @@ GPU Culling 后把可见实例数量和参数写入 Indirect Argument 缓冲，�
 - Frame Debugger 查看为什么一个对象没有进入目标 Batcher。
 - RenderDoc 检查一次 Draw 的实例 Count。
 - 分别统计 Draw、SetPass/PSO Switch、顶点和像素成本。
-- 比较合批前后内存、剔除粒度和 GPU 时间，不只比较 Draw 数。
+- 综合对比合批前后的内存占用、剔除粒度、Draw 数与 GPU 耗时。
 
 ## 相关主题
 

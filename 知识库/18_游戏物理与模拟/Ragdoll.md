@@ -8,6 +8,39 @@
 
 关节的两个局部锚点分别属于相邻刚体。约束比较它们变到世界空间后的位置和轴向；肘关节只开放合理自由度，角度范围使用引擎规定单位。相邻碰撞体若在初始姿态互相穿透，接触与关节会给出冲突修正，因此先检查资产几何与碰撞过滤，再增加迭代次数。
 
+以下参考实现以无缩放刚体变换（平移单位：米，旋转为单位四元数）完成骨骼世界姿态与刚体质心姿态之间的双向映射：
+
+```cpp
+struct RigidTransform {
+    Quat rotation;    // 单位四元数
+    Vec3 translation; // 空间平移 (m)
+};
+
+RigidTransform Combine(const RigidTransform& a, const RigidTransform& b) {
+    return { Normalize(a.rotation * b.rotation),
+             a.translation + Rotate(a.rotation, b.translation) };
+}
+
+RigidTransform InvertRigid(const RigidTransform& t) {
+    Quat invR = Conjugate(t.rotation);
+    return { invR, Rotate(invR, -t.translation) };
+}
+
+// 切入布娃娃：由骨骼世界变换 T_WB 与离线偏移 T_BC 计算刚体世界姿态 T_WC
+RigidTransform BoneToBodyWorld(const RigidTransform& boneWorld,
+                               const RigidTransform& bodyInBone) {
+    return Combine(boneWorld, bodyInBone);
+}
+
+// 回写动画：由刚体世界姿态 T_WC 还原骨骼局部变换（相对父骨骼世界变换）
+RigidTransform BodyToBoneLocal(const RigidTransform& bodyWorld,
+                               const RigidTransform& bodyInBone,
+                               const RigidTransform& parentBoneWorld) {
+    RigidTransform boneWorld = Combine(bodyWorld, InvertRigid(bodyInBone));
+    return Combine(InvertRigid(parentBoneWorld), boneWorld);
+}
+```
+
 ## 继承线速度与角速度
 
 使用最近两个正时间间隔采样的刚体质心位置，线速度为 $(p_1-p_0)/\Delta t$。旋转用归一化四元数计算世界空间增量 $q_d=q_1q_0^{-1}$，将其符号调整到标量部分非负，选择短弧。
@@ -39,6 +72,13 @@ enable dynamics after every body and joint has been initialized
 
 纯表现过渡保存物理骨架的局部姿态A，并每帧取起身动作姿态B(t)，用随时间从0到1的权重插值位置、短弧插值旋转。权重为0复现捕获姿态，权重为1交给动画；混合期间碰撞控制权按前述策略保持唯一。关节驱动方案则把B(t)转换成相邻刚体的目标相对旋转，驱动求解由 [[18_游戏物理与模拟/刚体物理求解]] 维护，不能将表现插值当作力矩求解。
 
+| 状态或恢复路线 | 碰撞权威表示 | 骨骼姿态数据来源 | 工程约束与切换边界 |
+| --- | --- | --- | --- |
+| 动画控制态 | 主角色胶囊承担阻挡，肢体刚体运动学同步 | 动画状态机与蒙皮直接输出 | 切入物理前按 `T_WC = T_WB * T_BC` 同步质心与短弧速度 |
+| 物理布娃娃态 | 肢体动态刚体与关节权威，主胶囊停用 | 物理求解器回写 `T_WB = T_WC * inv(T_BC)` | 需排除初始碰撞自穿透并对传送差分执行速度限幅 |
+| 纯表现混合起身 | 主角色胶囊启用，肢体碰撞退出角色阻挡 | 捕获物理局部姿态与起身动画按权重 0 到 1 插值 | 混合骨骼跳过动态关节约束；受击或挤墙时重建刚体切回物理 |
+| 关节力矩驱动起身 | 肢体保持动态刚体权威，主胶囊持续停用 | 动画转关节目标相对旋转，PD 扭矩与接触联合求解 | 力矩饱和时允许跟随滞后，待误差收敛且胶囊复检通过后再切换 |
+
 ### 关节目标与驱动力矩
 
 动态恢复需要把动画旋转转换到物理关节坐标。先按骨骼到刚体的固定偏移求每个目标刚体旋转，再乘各自离线保存的关节局部旋转，得到目标关节框架`qA_target`与`qB_target`。目标相对旋转为`qTarget=inverse(qA_target)*qB_target`；当前值同样由物理刚体与关节框架求得`qRel=inverse(qA)*qB`。省略关节局部框架会把正确的动画肘角施加到错误轴上。
@@ -47,15 +87,104 @@ enable dynamics after every body and joint has been initialized
 
 把tauA转到世界后，对B施加正扭矩、A施加相反扭矩，步长dt对应角冲量`tau*dt`。这些冲量与接触、关节位置约束在同一物理步求解，主角色胶囊保持停用；动画只提供目标。若直接给B施加扭矩而遗漏A的反作用，内部起身动作会凭空改变整个人的角动量。目标误差大、力矩已饱和时允许跟随滞后，不能随后把刚体瞬移到动画位置。
 
+以下最小参考实现演示单关节在父刚体 A 局部框架内求解比例阻尼驱动力矩并输出等大反向世界角冲量的机制片段；四元数均为单位归一化表示，角速度单位为弧度/秒，`kp` 单位为牛顿·米/弧度，`kd` 单位为牛顿·米·秒/弧度：
+
+```cpp
+struct JointDriveInput {
+    Quat qBodyA, qBodyB;             // 当前世界空间刚体旋转
+    Quat qLocalJointA, qLocalJointB; // 离线保存的关节局部框架旋转
+    Quat qTargetRel;                 // 目标动画转换得到的关节相对旋转
+    Vec3 omegaA, omegaB;             // 当前世界空间角速度 (rad/s)
+    Vec3 omegaTargetA;               // A 关节框架下的目标相对角速度 (rad/s)
+    float kp, kd, maxTorque, dt;     // 刚度、阻尼、最大力矩上限与步长 (s)
+};
+
+void ComputeJointDriveImpulse(const JointDriveInput& in,
+                              Vec3& outImpulseOnA, Vec3& outImpulseOnB) {
+    Quat qA = Normalize(in.qBodyA * in.qLocalJointA);
+    Quat qB = Normalize(in.qBodyB * in.qLocalJointB);
+    Quat qRel = Conjugate(qA) * qB;
+    Quat qErr = Normalize(in.qTargetRel * Conjugate(qRel));
+    if (qErr.w < 0.0f) qErr = -qErr; // 统一选取短弧旋转误差
+
+    float sinHalf = Length(qErr.xyz);
+    Vec3 errorVec = (sinHalf > 1e-6f)
+        ? (qErr.xyz / sinHalf) * (2.0f * Atan2(sinHalf, qErr.w))
+        : Vec3(0.0f, 0.0f, 0.0f);
+
+    Vec3 omegaRelA = Rotate(Conjugate(qA), in.omegaB - in.omegaA);
+    Vec3 tauA = in.kp * errorVec + in.kd * (in.omegaTargetA - omegaRelA);
+    float tauLen = Length(tauA);
+    if (tauLen > in.maxTorque && tauLen > 1e-6f) {
+        tauA *= (in.maxTorque / tauLen); // 力矩饱和限幅
+    }
+    Vec3 worldImpulse = Rotate(qA, tauA) * in.dt;
+    outImpulseOnB = worldImpulse;
+    outImpulseOnA = -worldImpulse;       // 等大反向作用力矩保持角动量守恒
+}
+```
+
 驱动权重从零升高时同时缩放刚度和最大力矩，并保留阻尼；刚度很大而物理步过长会造成过冲，使用子步或宿主的隐式驱动求解。连续一段时间骨盆、关节误差和速度都低于阈值后，重新验证主胶囊空间，才在一个写入阶段停用肢体权威碰撞并启用胶囊。空间检查失败就继续由物理驱动维持姿态或回到倒地，避免手臂尚撑在墙上时强行切换。
 
 ## 控制权切换与恢复门禁
+
+```mermaid
+stateDiagram-v2
+    [*] --> AnimCtrl
+    state "动画控制态" as AnimCtrl
+    state "物理布娃娃态" as RagdollDyn
+    state "平稳与落点门禁" as StableGate
+    state "纯表现混合起身" as VisualBlend
+    state "关节驱动起身" as JointDrive
+
+    AnimCtrl --> RagdollDyn : 同一写入阶段初始化全部刚体并移交权威
+    AnimCtrl --> AnimCtrl : 任一肢体初始化失败保留动画控制
+    RagdollDyn --> StableGate : 持续窗内骨盆线速度与角速度达标
+    StableGate --> RagdollDyn : 胶囊落点被阻或处于侧卧等待区
+    StableGate --> VisualBlend : 落点有效进入表现插值路径
+    StableGate --> JointDrive : 落点有效进入力矩驱动路径
+    VisualBlend --> RagdollDyn : 过渡期受击按显示骨骼重建速度切回
+    JointDrive --> RagdollDyn : 空间复检失败回退倒地
+    VisualBlend --> AnimCtrl : 权重到达1释放捕获姿态
+    JointDrive --> AnimCtrl : 误差收敛且主胶囊复检通过
+```
 
 从动画进入物理在同一个物理写入阶段提交：先冻结当前动画姿态与前次连续采样，更新所有运动学刚体到相应质心姿态，设置关节锚点、继承速度和碰撞过滤，最后同时启用动态状态并停用主角色胶囊。若某个肢体初始化失败，整次切换保留动画控制；部分骨骼已动态、部分仍由动画直接写入，会让关节连续修正两套目标。
 
 以骨盆高度和速度判断平稳时，同时要求持续窗口，例如0.5秒内骨盆速度小于0.1米/秒、角速度小于0.2弧度/秒，且没有持续外力事件，再提出恢复候选。阈值是起身策略，不能代替胶囊落点检查。将资产标定的胸部朝外轴变到世界，和Up点积大于0.2选择仰卧，小于−0.2选择俯卧；接近侧卧的中间区保持当前候选并等待，避免连续切换起身动作。
 
 恢复落点确定后先以目标胶囊查询空间，结果有效才开始过渡。纯表现路线将肢体碰撞切为不参与角色阻挡的运动学表示，启用角色胶囊；动画插值只写渲染骨骼。过渡中被推入墙或再次受到打击时，取消起身动作，按当前显示骨骼重建全部刚体姿态和连续速度样本，再统一切回物理。完成过渡后释放捕获姿态，控制权交给动画；失败或取消也必须使肢体与胶囊只有一套权威阻挡表示。
+
+以下机制片段在世界空间中按持续平稳窗（线速度单位：米/秒，角速度单位：弧度/秒，时间单位：秒）判定起身恢复门禁与仰卧/俯卧迟滞区：
+
+```cpp
+enum class GetUpPose { Pending, Supine, Prone };
+
+struct RecoveryGateState {
+    float stableDuration = 0.0f; // 连续平稳累计时长 (s)
+    GetUpPose candidate = GetUpPose::Pending;
+};
+
+bool EvaluateRecoveryGate(RecoveryGateState& state, Vec3 pelvisLinVel,
+                          Vec3 pelvisAngVel, Vec3 chestWorldForward,
+                          Vec3 worldUp, bool hasExternalForce, float dt)
+{
+    const bool quiet = !hasExternalForce &&
+                       Length(pelvisLinVel) < 0.1f &&
+                       Length(pelvisAngVel) < 0.2f;
+    state.stableDuration = quiet ? (state.stableDuration + dt) : 0.0f;
+    if (state.stableDuration < 0.5f) return false;
+
+    float upDot = Dot(Normalize(chestWorldForward), worldUp);
+    if (upDot > 0.2f) {
+        state.candidate = GetUpPose::Supine;
+    } else if (upDot < -0.2f) {
+        state.candidate = GetUpPose::Prone;
+    }
+    // 中间侧卧区保留上一候选，避免仰卧与俯卧状态抖动切换
+    return state.candidate != GetUpPose::Pending;
+}
+```
 
 ## 验证方法
 

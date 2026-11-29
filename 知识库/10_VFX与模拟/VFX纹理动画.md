@@ -16,13 +16,42 @@ $$
 
 图集每格需要边缘扩展。Mipmap 和双线性过滤会跨格采到相邻帧，产生边缘串色。可以扩边、使用专用 Mip，或在着色器中收紧单格 UV。
 
+以下 HLSL 机制片段演示左上起点图集的相邻帧混合采样：输入局部坐标 `localUV` 位于 $[0,1]^2$，`gridSize` 为列数与行数 `(C, R)`，`frameFloat` 为连续浮点帧号，`padUV` 为单格内部收缩边距（归一化单格比例，用于抑制双线性过滤跨格串色）。
+
+```hlsl
+// 机制片段：Flipbook 相邻帧混合与单格边距收紧
+float4 SampleFlipbookBlended(
+    Texture2D atlasTex, SamplerState linearClamp,
+    float2 localUV, uint2 gridSize, float frameFloat, float padUV)
+{
+    uint totalFrames = gridSize.x * gridSize.y;
+    float wrappedFrame = fmod(max(frameFloat, 0.0), (float)totalFrames);
+    uint idx0 = (uint)floor(wrappedFrame);
+    uint idx1 = (idx0 + 1u) % totalFrames;
+    float blendT = frac(wrappedFrame);
+
+    float2 safeUV = lerp(padUV, 1.0 - padUV, saturate(localUV));
+    float2 cellScale = 1.0 / (float2)gridSize;
+
+    float2 cell0 = float2(idx0 % gridSize.x, idx0 / gridSize.x);
+    float2 cell1 = float2(idx1 % gridSize.x, idx1 / gridSize.x);
+
+    float2 uv0 = (cell0 + safeUV) * cellScale;
+    float2 uv1 = (cell1 + safeUV) * cellScale;
+
+    float4 c0 = atlasTex.Sample(linearClamp, uv0);
+    float4 c1 = atlasTex.Sample(linearClamp, uv1);
+    return lerp(c0, c1, blendT);
+}
+```
+
 ## 极坐标 UV、流向与噪声
 
 圆形冲击波可把中心化 UV 转为极坐标：半径控制环形推进，角度控制沿圆周的纹理采样。
 
 流向图用 RG 表示二维流向，按时间偏移 UV。单次滚动在周期重置时会跳变；常用两组相差半周期的采样，再用三角权重交叉淡入淡出。
 
-噪声不要无目的叠加。区分用途：
+噪声分层应明确各自视觉职责，按尺度拆分用途：
 
 - 大尺度噪声改变整体轮廓；
 - 中尺度噪声控制密度和卷动；
@@ -31,7 +60,59 @@ $$
 
 多层噪声会增加采样和 Alias，应为远距离准备简化版本。
 
+以下 HLSL 机制片段演示环形冲击波的极坐标 UV 映射与接缝 Mip 保护：输入 `[0,1]^2` 局部纹理坐标 `uv`、径向推进量 `radialOffset` 与圆周重复数 `angleTiles`，通过比较半周错位方位角的屏幕导数消除 `atan2` 跳变线上的 Mip 伪影。
+
+```hlsl
+// 机制片段：极坐标 UV 冲击波映射与 atan2 接缝导数保护（归一化 UV 空间）
+float4 SamplePolarShockwave(
+    Texture2D noiseTex, SamplerState linearWrap,
+    float2 uv, float radialOffset, float angleTiles, float radialScale)
+{
+    float2 centered = uv * 2.0 - 1.0;
+    float radius = length(centered);
+    float safeRadius = max(radius, 1e-4);
+
+    // 连续方位角与错位半周的参考角，取导数较小者规避 -PI/PI 跳变触发高级 Mip
+    float angleA = atan2(centered.y, centered.x) * (0.5 / PI) + 0.5;
+    float angleB = frac(angleA + 0.5);
+
+    float2 polarA = float2(radius * radialScale - radialOffset, angleA * angleTiles);
+    float2 polarB = float2(radius * radialScale - radialOffset, angleB * angleTiles);
+
+    float2 ddxA = ddx(polarA), ddyA = ddy(polarA);
+    float2 ddxB = ddx(polarB), ddyB = ddy(polarB);
+    float2 gradX = (abs(ddxA.y) < abs(ddxB.y)) ? ddxA : ddxB;
+    float2 gradY = (abs(ddyA.y) < abs(ddyB.y)) ? ddyA : ddyB;
+
+    float4 texSample = noiseTex.SampleGrad(linearWrap, polarA, gradX, gradY);
+    float centerMask = smoothstep(0.02, 0.12, safeRadius);
+    return texSample * centerMask;
+}
+```
+
+| 动画方案 | 坐标映射方式 | 单像素采样开销 | 典型边界与工程要点 |
+|---|---|---|---|
+| Flipbook 逐帧切换 | 局部 UV 缩放到单格并加 `(x/C, y/R)` 偏移 | 1 次纹理采样 | 低帧率时易顿挫；需核对原点方向与扩边防 Mip 串色 |
+| Flipbook 帧间混合 | 取相邻两帧索引并按帧号小数插值 | 2 次纹理采样 | 过渡更平滑，但采样翻倍且快速变形帧易出现重影 |
+| 极坐标 UV | 中心化 UV 映射为 `(半径, 角度)` 滚动 | 1 次采样 + 三角运算 | 适合冲击波等环形扩散；需处理角度接缝与中心畸变 |
+| 双相流向图 | RG 存二维流向，两路半周期偏移配三角权重 | 2 次目标纹理 + 1 次流向图 | 周期回绕跳变被零权重屏蔽；权重和需保持为 1 |
+| 多层噪声叠加 | 按大/中/小尺度分别驱动轮廓、卷动与细节 | 随层数线性上升 | 高频细节易产生混叠，远距离需切换低层简化版 |
+
 ## 双相流动
+
+```mermaid
+flowchart LR
+    Input["输入: UV、flow、time"] --> P0["相位 0\nphase0 = frac(time)"]
+    Input --> P1["相位 1 (偏移 0.5 周期)\nphase1 = frac(time + 0.5)"]
+    P0 --> S0["采样 c0\nUV0 = uv - flow * phase0"]
+    P0 --> W0["三角权重 w0\n1 - abs(2 * phase0 - 1)"]
+    P1 --> S1["采样 c1\nUV1 = uv - flow * phase1"]
+    P1 --> W1["三角权重 w1\n1 - abs(2 * phase1 - 1)"]
+    S0 --> Mix["加权输出\nc0 * w0 + c1 * w1\n(w0 + w1 = 1)"]
+    W0 --> Mix
+    S1 --> Mix
+    W1 --> Mix
+```
 
 伪代码输入UV、二维流向和时间，两个相位用周期权重交叉淡化，避免单次回绕跳变。
 
@@ -47,7 +128,36 @@ color = c0*weight0 + c1*weight1
 
 例如周期时间0.25时，两相位为0.25、0.75，权重均为0.5；时间到1时第一相位从接近1跳回0，但它的权重同时趋零，第二相位为0.5且权重为1，遮住了第一份UV的跳变。这要求纹理采样本身在第二相位附近连续，资产里的UV缝仍须单独处理。
 
-每个相位在回绕到零时权重也为零，纹理坐标的跳变因而不直接进入输出。两组相差半周期，三角权重之和为一；若改成两个任意正弦权重，必须重新归一化，否则整张纹理会周期性明暗。这里 `time` 表示已乘流动频率的周期数，`flow` 表示每周期的 UV 位移。
+每个相位在回绕到零时权重同步降至零，该相位的纹理坐标跳变被权重完全屏蔽。两组相差半周期，三角权重之和为一；若改成两个任意正弦权重，必须重新归一化，否则整张纹理会周期性明暗。这里 `time` 表示已乘流动频率的周期数，`flow` 表示每周期的 UV 位移。
+
+以下 HLSL 参考实现演示双相流向图采样与相位权重归一化：输入归一化纹理坐标 `uv`、已乘频率的周期时间 `cycleTime`、单周期最大 UV 偏移幅度 `flowStrength`（无量纲 UV 单位）及流向贴图 `flowMap`（RG 通道以 `[0,1]` 编码二维流向），用错位半周期的两路采样消除周期回绕跳变。
+
+```hlsl
+// 参考实现：双相流向图采样、RG 解码与半周期三角权重混合（归一化 UV 空间）
+float4 SampleDualPhaseFlow(
+    Texture2D colorTex, Texture2D flowMap, SamplerState linearWrap,
+    float2 uv, float cycleTime, float flowStrength, float flowJumpBias)
+{
+    // 将流向图 RG 通道从 [0, 1] 解码至 [-1, 1] 二维流向向量，B 通道可选作相位抖动
+    float3 flowSample = flowMap.Sample(linearWrap, uv).rgb;
+    float2 flowDir = (flowSample.rg * 2.0 - 1.0) * flowStrength;
+    float timeShifted = cycleTime + flowSample.b * flowJumpBias;
+
+    float phase0 = frac(timeShifted);
+    float phase1 = frac(timeShifted + 0.5);
+
+    float2 uv0 = uv - flowDir * phase0;
+    float2 uv1 = uv - flowDir * phase1;
+
+    float4 c0 = colorTex.Sample(linearWrap, uv0);
+    float4 c1 = colorTex.Sample(linearWrap, uv1);
+
+    float weight0 = 1.0 - abs(2.0 * phase0 - 1.0);
+    float weight1 = 1.0 - abs(2.0 * phase1 - 1.0);
+    float weightSum = max(weight0 + weight1, 1e-4);
+    return (c0 * weight0 + c1 * weight1) / weightSum;
+}
+```
 
 ## 验证方法
 

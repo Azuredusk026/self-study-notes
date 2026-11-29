@@ -55,9 +55,49 @@ readMask = 0xF0, reference = 0x30, compare = GreaterEqual
 
 模板失败时执行 `sfail`；模板通过但深度失败时执行 `dpfail`；两者都通过时执行 `dppass`。选中Replace分支后仍受写掩码约束。对象分类通常只在深度通过时写入，否则后方对象会覆盖前方表面的类别。
 
+以下 C++ 机制片段以 8 位模板的高 4 位对象类别掩码与低 4 位局部效果掩码为输入，通过写掩码隔离几何分类写入与局部标记清理：
+
+```cpp
+constexpr uint8_t kCategoryMask    = 0xF0; // 高 4 位：全局对象大类
+constexpr uint8_t kLocalEffectMask = 0x0F; // 低 4 位：光体积/描边等临时标记
+constexpr uint8_t kCatCharacter    = 0x10;
+constexpr uint8_t kCatLit          = 0x20;
+constexpr uint8_t kCatTerrain      = 0x30;
+constexpr uint8_t kCatSky          = 0x80;
+
+// GBuffer 几何 Pass：仅在深度通过时写入高 4 位对象类别，保留低 4 位临时标记
+void BindCategoryWriteState(uint8_t categoryBits) {
+    glEnable(GL_STENCIL_TEST);
+    glStencilFunc(GL_ALWAYS, categoryBits & kCategoryMask, kCategoryMask);
+    glStencilOp(GL_KEEP, GL_KEEP, GL_REPLACE);
+    glStencilMask(kCategoryMask);
+}
+
+// 局部效果清理：仅对低 4 位清零，保持高 4 位全局分类完整
+void ClearLocalStencilBits(uint8_t localMask) {
+    glStencilMask(localMask & kLocalEffectMask);
+    glClearStencil(0);
+    glClear(GL_STENCIL_BUFFER_BIT);
+}
+```
+
+```mermaid
+flowchart TD
+    In["输入样本\n(旧模板值 s, 参考值 ref, 读掩码 rMask, 写掩码 wMask)"] --> ST{"模板测试\n(ref AND rMask) op (s AND rMask)"}
+    ST -->|"失败"| SFail["执行 sfail 操作\n生成候选值 v"]
+    ST -->|"通过"| DT{"深度测试\n(关闭时视为通过)"}
+    DT -->|"失败"| DPFail["执行 dpfail 操作\n生成候选值 v"]
+    DT -->|"通过"| DPPass["执行 dppass 操作\n生成候选值 v"]
+    SFail --> Mask["写掩码合成\nnewS = (s AND NOT wMask) OR (v AND wMask)"]
+    DPFail --> Mask
+    DPPass --> Mask
+    Mask --> Out["写回 Stencil Buffer\n(仅更新 wMask 为 1 的位)"]
+    DPPass -->|"样本可见"| Color["继续着色与颜色及深度写入"]
+```
+
 ### 模板描边的执行顺序
 
-模板描边需要两次绘制同一对象。第一遍正常绘制并把可见样本的模板值写成 1；第二遍略微放大几何，只在模板值不等于 1 的位置输出描边颜色：
+模板描边需要两次绘制同一对象。第一遍正常绘制并把可见样本的模板值写成 1；第二遍略微放大几何，只在模板值不为 1（`GL_NOTEQUAL`）的位置输出描边颜色：
 
 ```cpp
 // 独立演示通道独占8位模板；FBO已具备模板附件；关闭Scissor以清理整个附件
@@ -85,9 +125,9 @@ glStencilFunc(GL_ALWAYS, 0, 0xFF);
 glDisable(GL_STENCIL_TEST);
 ```
 
-该C++片段要求当前有效OpenGL上下文、已绑定FBO和着色程序；`DrawObject`封装网格绑定与绘制。演示通道使用已知初始状态，并在退出后由下一通道重新设置状态。共享模板附件时按位分配清理，不能照搬全位清空。输入是同一网格、正常材质 Pass 和扩张描边 Pass；输出写入当前颜色附件和共享 Depth/Stencil Attachment。第一遍的 `GL_REPLACE` 只应发生在通过所选测试的样本上。第二遍关闭模板写入，防止描边区域污染后续对象。
+该 C++ 片段要求当前有效 OpenGL 上下文、已绑定 FBO 和着色程序；`DrawObject` 封装网格绑定与绘制。演示通道使用已知初始状态，并在退出后由下一通道重新设置状态。共享模板附件时需按位分配执行局部清理，避免全位清空破坏其他系统的标签。输入是同一网格、正常材质 Pass 和扩张描边 Pass；输出写入当前颜色附件和共享 Depth/Stencil Attachment。第一遍的 `GL_REPLACE` 只应发生在通过所选测试的样本上。第二遍关闭模板写入，防止描边区域污染后续对象。
 
-第二遍关闭深度测试时，所有未标成1的扩张样本都能着色。第一遍只标记可见部分，所以遮挡区域的原物体内部也保留0；第二遍会把这部分填满，不能保证只得到透视遮挡后的外轮廓。要让描边服从场景遮挡，可在第二遍保留深度测试。要得到完整物体轮廓的透视显示，则先单独绘制原网格的完整模板遮罩，关闭颜色写入与深度测试，再以扩张形状减去这份遮罩。
+第二遍关闭深度测试时，所有未标成 1 的扩张样本都能着色。第一遍只标记可见部分，所以遮挡区域的原物体内部也保留 0；第二遍会把这部分被遮挡的内部区域一并填满，产生实心填充效果，因此难以直接得到仅含外轮廓的透视描边。要让描边服从场景遮挡，可在第二遍保留深度测试。要得到完整物体轮廓的透视显示，则先单独绘制原网格的完整模板遮罩，关闭颜色写入与深度测试，再以扩张形状减去这份遮罩。
 
 沿对象空间法线扩张在非均匀缩放、尖角和远近透视下会宽度不稳，扩张计算见[[11_NPR与风格化渲染/描边]]。验证时放一面墙遮住对象中部，逐次查看两遍 Draw 的模板输入、模板输出和颜色输出：遮挡内区是否着色可以直接区分“扩张形状填充”与“轮廓线”。
 
@@ -100,6 +140,32 @@ glDisable(GL_STENCIL_TEST);
 - 在捕获中分别查看模板输入、比较值和三种更新操作。
 - 组合描边、贴花和角色分类，检查位写入不会互相覆盖。
 - 为数值区间比较枚举全部类别，确认天空和未标记像素被正确处理。
+
+以下 HLSL 诊断视图参考实现以屏幕像素坐标 `SV_Position` 和只读模板纹理（`.g` 分量承载 8 位模板值）为输入，将高 4 位对象分类与低 4 位局部标记叠加着色输出：
+
+```hlsl
+// 诊断视图：解码 DXGI_FORMAT_X24_TYPELESS_G8_UINT 模板纹理的高/低 4 位
+Texture2D<uint2> g_StencilSRV : register(t0); // .g 分量保存 8 位模板值
+
+float4 DebugStencilPS(float4 svPos : SV_Position) : SV_Target
+{
+    uint stencil = g_StencilSRV.Load(int3(int2(svPos.xy), 0)).g;
+    uint category = stencil & 0xF0u;
+    uint localBits = stencil & 0x0Fu;
+
+    float3 catColor = float3(0.08, 0.08, 0.08); // 0x00 未标记背景
+    if      (category == 0x10u) catColor = float3(0.95, 0.35, 0.25); // Character
+    else if (category == 0x20u) catColor = float3(0.25, 0.75, 0.40); // Lit
+    else if (category == 0x30u) catColor = float3(0.65, 0.55, 0.30); // Terrain
+    else if (category == 0x80u) catColor = float3(0.25, 0.55, 0.95); // Sky
+    else if (category != 0x00u) catColor = float3(1.00, 0.00, 1.00); // 越界类别高亮
+
+    // 低 4 位存在局部标记时叠加高亮条纹，便于检出跨系统覆写
+    float stripe = ((int(svPos.x) + int(svPos.y)) & 4) ? 1.0 : 0.4;
+    float3 outColor = (localBits != 0u) ? lerp(catColor, float3(1.0, 1.0, 0.2), 0.45 * stripe) : catColor;
+    return float4(outColor, 1.0);
+}
+```
 
 ## 相关主题
 

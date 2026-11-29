@@ -28,6 +28,35 @@ $$
 
 Auto Exposure 通常从亮度直方图或平均对数亮度估计目标，再按不同明暗适应速度平滑变化。直方图需要排除极端高亮和黑边，否则结果会被少数像素拉走。
 
+以下 HLSL 机制片段给出摄影式曝光参数（光圈值 `N`、秒级快门 `t`、感光度 `ISO`）到线性倍率的换算，以及线性 sRGB 颜色到对数亮度直方图桶索引的边界映射：
+
+```hlsl
+// 机制片段：EV100 换算曝光倍率与对数亮度直方图桶映射
+static const float3 kRec709Luma = float3(0.2126, 0.7152, 0.0722);
+
+float ComputeEV100(float apertureFNumber, float shutterSeconds, float iso)
+{
+    float ev = (apertureFNumber * apertureFNumber) / max(shutterSeconds, 1e-6);
+    return log2(ev * 100.0 / max(iso, 1.0));
+}
+
+float ExposureFromEV100(float ev100, float calibrationConst)
+{
+    // calibrationConst 对应传感器标定系数（如 SBS 约定下常取 1.2）
+    return 1.0 / max(calibrationConst * exp2(ev100), 1e-6);
+}
+
+uint LuminanceToHistogramBin(
+    float3 sceneLinearRGB, float minLog2Lum, float invLog2LumRange, uint binCount)
+{
+    float lum = dot(max(sceneLinearRGB, 0.0), kRec709Luma);
+    if (lum < 1e-5)
+        return 0u; // 极暗像素单独归入 0 号桶，便于测光阶段剔除黑边
+    float norm = saturate((log2(lum) - minLog2Lum) * invLog2LumRange);
+    return min(uint(norm * float(binCount - 2u) + 1.0), binCount - 1u);
+}
+```
+
 ### 测光与时间适应
 
 以下是明确的简化测光模型。在线性sRGB原色下，亮度 $Y=0.2126R+0.7152G+0.0722B$；换工作原色时需要对应的亮度系数。对有效像素使用权重 $w_i$，计算
@@ -41,6 +70,37 @@ $k$ 是目标中灰，例如本模型取0.18。直方图方案先限制亮度范
 
 在对数曝光 $x=\log_2 e$ 上采用 $a=1-e^{-\Delta t/\tau}$、$x_t=(1-a)x_{t-1}+a x_{target}$，再取 $e_t=2^{x_t}$。$\Delta t$ 与 $\tau$ 使用秒，明适应和暗适应可选择不同的正时间常数。这个模型按经过的时间响应，固定目标时两个半步与一个整步相等；每帧使用固定混合系数则会随帧率改变速度。
 
+以下 HLSL 机制片段以对数亮度加权和 `weightedLogLumSum`、有效权重和 `weightSum`、上一帧线性曝光 `prevExposure` 及秒级步长 `deltaTime` 为输入，执行明暗分设时间常数的对数域平滑适应与极值边界保护：
+
+```hlsl
+// 机制片段：对数域帧率无关自动曝光适应（含空集合回退与极值钳制）
+struct AutoExposureConfig
+{
+    float middleGrey;  // 目标中灰系数 k（如 0.18）
+    float minExposure; // 防止高亮画面发散的曝光下限
+    float maxExposure; // 防止全黑画面发散的曝光上限
+    float tauBright;   // 明适应时间常数（秒，正值）
+    float tauDark;     // 暗适应时间常数（秒，正值）
+};
+
+float AdaptExposureLog2(
+    float prevExposure, float weightedLogLumSum, float weightSum,
+    float deltaTime, AutoExposureConfig cfg)
+{
+    float safePrev = clamp(prevExposure, cfg.minExposure, cfg.maxExposure);
+    if (weightSum <= 1e-6 || !isfinite(weightedLogLumSum))
+        return safePrev; // 有效像素集合为空时保持上一帧曝光
+
+    float avgLum = exp(weightedLogLumSum / weightSum);
+    float targetExp = clamp(cfg.middleGrey / max(avgLum, 1e-5), cfg.minExposure, cfg.maxExposure);
+    float prevLog2 = log2(safePrev);
+    float targetLog2 = log2(targetExp);
+    float tau = (targetLog2 < prevLog2) ? cfg.tauBright : cfg.tauDark;
+    float alpha = 1.0 - exp(-max(deltaTime, 0.0) / max(tau, 1e-4));
+    return exp2(lerp(prevLog2, targetLog2, alpha));
+}
+```
+
 ### Pre-Exposure
 
 预曝光把场景颜色乘以管线定义的曝光缩放，让HDR值保持在更适合存储的范围。不同引擎参数可能以曝光值或其倒数表达，核对目标代码和前后解码再确定乘除方向。后处理和历史 Buffer 需要理解这个缩放，否则不同帧的值不能直接比较。
@@ -50,6 +110,21 @@ $k$ 是目标中灰，例如本模型取0.18。直方图方案先限制亮度范
 目标倍率变大意味着场景被提亮。在对数曝光上，从当前倍率1向目标4适应，若本步权重a=0.5，先混合log2倍率0与2，得到1，再指数还原成2；直接在线性倍率混合则为2.5，两者具有不同的响应定义。
 
 ## 历史曝光换算
+
+场景线性颜色在预曝光存储、自动测光适应、历史缓冲对齐与显示曝光换算之间的数据流如下：
+
+```mermaid
+flowchart LR
+    Scene["场景真实线性光照 Ct"] --> PreExp["乘以当前预曝光倍率 pt\n存入 HDR Buffer St = pt * Ct"]
+    PreExp --> Meter["还原场景亮度并测光\n(对数均值或百分位直方图)"]
+    Meter --> Adapt["对数域时间适应\nxt = (1-a)*x(t-1) + a*x_target\net = 2^xt"]
+    PrevHist["前帧历史缓冲\nH(t-1) = p(t-1) * C(t-1)"] --> Rescale["历史尺度对齐\nH_aligned = H(t-1) * (pt / p(t-1))"]
+    PreExp --> Post["时域重建 / Bloom 等 HDR 后处理"]
+    Rescale --> Post
+    Post --> DispScale["换算至显示曝光尺度\nC_disp = St * (et / pt)"]
+    Adapt --> DispScale
+    DispScale --> TM["送入 Tone Mapping 曲线"]
+```
 
 令当前场景真实线性颜色为 $C_t$，写入缓冲的正预曝光倍率为 $p_t$，则 $S_t=p_tC_t$。前帧历史为 $H_{t-1}=p_{t-1}C_{t-1}$，重投影后换到当前存储尺度时应乘 $p_t/p_{t-1}$。显示曲线所需的倍率为 $e_t$，当前存储值只需再乘 $e_t/p_t$。
 
@@ -69,6 +144,15 @@ float3 ExposureForDisplay(float3 storedScene, float currentScale, float displayE
 Unreal 5.6官方文档描述在写入场景颜色前应用前帧曝光。上面的 $p_t$ 表示当前缓冲实际采用的倍率，其来源可为上一帧曝光估计，不能仅凭变量含“current”或“previous”推断乘除方向。
 
 ## 验证方法
+
+下表归纳了常用 HDR 缓冲格式与曝光换算环节的数值能力及排查要点：
+
+| 缓冲格式 / 换算环节 | 数值特性与表达式 | 典型适用环节 | 工程边界与排查要点 |
+|---|---|---|---|
+| `R11G11B10_FLOAT` | 32 bit 无符号浮点，无 Alpha，仅支持非负值 | 常规场景颜色与带宽敏感的 Bloom 金字塔 | 负值会被截断为 0，广色域变换或负权滤波可能失真 |
+| `RGBA16F` | 64 bit 半精度浮点，带 Alpha，支持负值 | 保留负值或 Alpha 语义的滤波、色域变换与 UI 合成 | 显存与带宽翻倍，移动端需权衡 Tile Attachment 成本 |
+| 历史缓冲尺度对齐 | $H_{aligned} = H_{t-1} \cdot (p_t / p_{t-1})$ | TAA、动态 GI 与跨帧重投影后处理 | 核对乘除方向，前帧倍率为零、无效或切换相机时拒绝历史 |
+| 显示曲线曝光换算 | $C_{disp} = S_t \cdot (e_t / p_t)$ | Tone Mapping 前置缩放及 Bloom 阈值同步 | 预曝光下测光与 Bloom 阈值需保持统一尺度，避免命名误判方向 |
 
 固定曝光检查线性灯光比例，再开自动曝光观察直方图、目标与适应曲线。切换相机或曝光时核对历史缩放，前帧系数为零或无效时拒绝历史。格式动态范围和GPU支持按平台核对。
 
