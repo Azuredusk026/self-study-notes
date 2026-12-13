@@ -3676,7 +3676,7 @@
   "completion": {
     "baseline": "fcf4de0",
     "original_pages": 113,
-    "pages": 221,
+    "pages": 230,
     "articles": [
       {
         "path": "知识库/00_知识库说明/学习与维护方法.md",
@@ -3696,59 +3696,63 @@
         "path": "知识库/00_知识库说明/技术中文写作规范.md",
         "source": "知识库/00_知识库说明/技术中文写作规范.md",
         "actions": [
-          "KEEP"
+          "KEEP",
+          "DEEPEN"
         ],
-        "final_sha256": "3f6ce2b344c2258a075b96d3e4b495655bc792d5b1174972b9489f15c84b810a",
+        "final_sha256": "ce1e013865bfa70c169f71a6172ade6cfd30cf81a5fd9ec46e1dd2f668b2a201",
         "reason": [
-          "既有PASS页面保持正文；同步必要引用"
+          "如何以输入动作因果组织自然且可验证的技术解释"
         ],
-        "primary_question": "技术中文写作规范",
+        "primary_question": "如何以输入动作因果组织自然且可验证的技术解释",
         "article_type": "SUPPORT",
-        "review_scope": "最终正文与来源章节复读，输入输出、主归属、标题覆盖、机制和验证检查"
+        "review_scope": "全文、主机制正常输入与失败反例、代码和相关引用两轮复读"
       },
       {
         "path": "知识库/00_知识库说明/术语表.md",
         "source": "知识库/00_知识库说明/术语表.md",
         "actions": [
-          "KEEP"
+          "KEEP",
+          "DEEPEN"
         ],
-        "final_sha256": "bed07899029cc25706505b501890b720108842e5d2bbccefdbecccd49809c6da",
+        "final_sha256": "7297bd9502577e92226da5c728040162a5fec4f86adf6224be44075c0d1fb4d8",
         "reason": [
-          "既有PASS页面保持正文；同步必要引用"
+          "如何统一知识库术语与主归属入口"
         ],
-        "primary_question": "读者如何统一技术叫法",
+        "primary_question": "如何统一知识库术语与主归属入口",
         "article_type": "SUPPORT",
-        "review_scope": "最终正文与来源章节复读，输入输出、主归属、标题覆盖、机制和验证检查",
+        "review_scope": "全文、主机制正常输入与失败反例、代码和相关引用两轮复读",
         "remaining_review": "references/remaining-review-2026-10-24.md"
       },
       {
         "path": "知识库/00_知识库说明/知识地图.md",
         "source": "知识库/00_知识库说明/知识地图.md",
         "actions": [
-          "REWRITE"
+          "KEEP",
+          "RESTRUCTURE"
         ],
-        "final_sha256": "caa60a91f7cec063e8ac7c6486374e56c0d12f9971f1a12c63d59f74b16639ab",
+        "final_sha256": "ff4596d64f4bf1af0da533afab227e827d593d97bb2786011129ce55b2516d80",
         "reason": [
-          "既有PASS页面保持正文；同步必要引用"
+          "如何按领域与任务找到前置知识、机制和实现入口"
         ],
-        "primary_question": "读者如何按问题找到学习路线",
+        "primary_question": "如何按领域与任务找到前置知识、机制和实现入口",
         "article_type": "SUPPORT",
-        "review_scope": "最终正文与来源章节复读，输入输出、主归属、标题覆盖、机制和验证检查",
+        "review_scope": "全文、主机制正常输入与失败反例、代码和相关引用两轮复读",
         "remaining_review": "references/remaining-review-2026-10-24.md"
       },
       {
         "path": "知识库/00_知识库说明/知识库实施规范.md",
         "source": "知识库/00_知识库说明/知识库实施规范.md",
         "actions": [
-          "KEEP"
+          "KEEP",
+          "DEEPEN"
         ],
-        "final_sha256": "355364e96113ee024abab9803e94480d3b97734b63b31e4b54522fd773781f68",
+        "final_sha256": "d2133b48130664636948e3adfeac0c1384c7cea3c7aab8fafa4b4d06f9a8a675",
         "reason": [
-          "既有PASS页面保持正文；同步必要引用"
+          "如何执行文章边界命名归属与九维验收"
         ],
-        "primary_question": "知识库实施规范",
+        "primary_question": "如何执行文章边界命名归属与九维验收",
         "article_type": "SUPPORT",
-        "review_scope": "最终正文与来源章节复读，输入输出、主归属、标题覆盖、机制和验证检查"
+        "review_scope": "全文、主机制正常输入与失败反例、代码和相关引用两轮复读"
       },
       {
         "path": "知识库/01_数学与采样/Monte Carlo采样.md",
@@ -4340,15 +4344,17 @@
         "path": "知识库/05_光照阴影与GI/Shadow Map.md",
         "source": "知识库/05_光照阴影与GI/Shadow Map.md",
         "actions": [
-          "REWRITE"
+          "KEEP",
+          "DEEPEN",
+          "FACT-CHECK"
         ],
-        "final_sha256": "e5f03b2faf393fe55bda9a0ce1b6a1e726608a0dc139250d166242a2671ea6cb",
+        "final_sha256": "a1dad936f404653bcc65bc6c06fe315479460e05a8794fdeae534d940b432eac",
         "reason": [
-          "既有PASS页面保持正文；同步必要引用"
+          "如何从光源深度得到可见性并过滤实时阴影"
         ],
-        "primary_question": "如何生成、过滤和调试光源可见性",
-        "article_type": "ARTICLE",
-        "review_scope": "最终正文与来源章节复读，输入输出、主归属、标题覆盖、机制和验证检查",
+        "primary_question": "如何从光源深度得到可见性并过滤实时阴影",
+        "article_type": "DEEP_DIVE",
+        "review_scope": "全文、主机制正常输入与失败反例、代码和相关引用两轮复读",
         "fullread_review": "references/fullread-batch-02-2026-10-24.md"
       },
       {
@@ -4453,15 +4459,17 @@
         "path": "知识库/06_纹理技术/纹理采样与过滤.md",
         "source": "知识库/06_纹理技术/纹理采样与过滤.md",
         "actions": [
-          "REWRITE"
+          "KEEP",
+          "DEEPEN",
+          "FACT-CHECK"
         ],
-        "final_sha256": "a66c0318466dd5cb2446337deec89543c3a49dd686324ea2013527c9ac0d9387",
+        "final_sha256": "3737766bdd4c4f23ba416bc53dca428b6bde245edaac5bfb20004515711f27cc",
         "reason": [
-          "既有PASS页面保持正文；同步必要引用"
+          "如何按采样足迹过滤纹理并选择Mip等级"
         ],
-        "primary_question": "如何从采样足迹选择Mip和过滤",
-        "article_type": "ARTICLE",
-        "review_scope": "最终正文与来源章节复读，输入输出、主归属、标题覆盖、机制和验证检查",
+        "primary_question": "如何按采样足迹过滤纹理并选择Mip等级",
+        "article_type": "DEEP_DIVE",
+        "review_scope": "全文、主机制正常输入与失败反例、代码和相关引用两轮复读",
         "fullread_review": "references/fullread-batch-02-2026-10-24.md"
       },
       {
@@ -4746,17 +4754,16 @@
         "path": "知识库/09_动画系统/动画姿态混合.md",
         "source": "知识库/09_动画系统/动画状态、混合与IK.md",
         "actions": [
-          "REWRITE",
-          "RESTRUCTURE",
-          "DEEPEN"
+          "KEEP",
+          "RESTRUCTURE"
         ],
-        "final_sha256": "594a5e7019ebdc9b831f4b800303e5cfe7f58858c1c63337e98ab7b95e041660",
+        "final_sha256": "7ed9af12df7e59e3d9a3bc0e54b462791f712cbc3435394eb2cdc32448bf1c5d",
         "reason": [
-          "姿态合成、末端反求与跨骨架映射是独立输入和求解。"
+          "如何从动作状态与层权重生成连续局部姿态"
         ],
         "primary_question": "如何从动作状态与层权重生成连续局部姿态",
-        "article_type": "ARTICLE",
-        "review_scope": "最终正文与来源章节复读，输入输出、主归属、标题覆盖、机制和验证检查",
+        "article_type": "DEEP_DIVE",
+        "review_scope": "全文、主机制正常输入与失败反例、代码和相关引用两轮复读",
         "fullread_review": "references/fullread-batch-03-2026-10-24.md"
       },
       {
@@ -4812,16 +4819,16 @@
         "path": "知识库/09_动画系统/角色动画导读.md",
         "source": "知识库/09_动画系统/动画压缩、面部、布料与毛发.md",
         "actions": [
-          "REWRITE",
+          "KEEP",
           "RESTRUCTURE"
         ],
-        "final_sha256": "abd38bca6e939261e4cd9d876481a40d68ac1ec0869450616b33f13258dd09a9",
+        "final_sha256": "28a461c7dd37ed7b3676467744c545075b41d5c7ec0cda4e8770d23cb3c51a76",
         "reason": [
-          "原量化代码已有动画压缩主归属，导读不再保留完整实现。"
+          "这些专题如何按输入与工程问题衔接"
         ],
         "primary_question": "这些专题如何按输入与工程问题衔接",
         "article_type": "OVERVIEW",
-        "review_scope": "最终正文与来源章节复读，输入输出、主归属、标题覆盖、机制和验证检查",
+        "review_scope": "全文、主机制正常输入与失败反例、代码和相关引用两轮复读",
         "cleanup_reason": "删除空的阅读与选择H2，保留专题路线",
         "remaining_review": "references/remaining-review-2026-10-24.md"
       },
@@ -4846,30 +4853,32 @@
         "path": "知识库/09_动画系统/面部动画.md",
         "source": "知识库/09_动画系统/面部动画.md",
         "actions": [
-          "REWRITE"
+          "KEEP",
+          "RESTRUCTURE"
         ],
-        "final_sha256": "93eba65c4962051ccfeef3890e87c48e8ae591c20171efeb56878fabb1a9f7b6",
+        "final_sha256": "3b93320d097497d7dfab252ac9ae55ef0063a00be2f838b6dbd1b75ef53a65cf",
         "reason": [
-          "既有PASS页面保持正文；同步必要引用"
+          "如何组合面部形状目标得到可用表情"
         ],
         "primary_question": "如何组合面部形状目标得到可用表情",
-        "article_type": "ARTICLE",
-        "review_scope": "最终正文与来源章节复读，输入输出、主归属、标题覆盖、机制和验证检查",
+        "article_type": "DEEP_DIVE",
+        "review_scope": "全文、主机制正常输入与失败反例、代码和相关引用两轮复读",
         "fullread_review": "references/fullread-batch-03-2026-10-24.md"
       },
       {
         "path": "知识库/09_动画系统/骨骼动画与蒙皮.md",
         "source": "知识库/09_动画系统/骨骼动画与蒙皮.md",
         "actions": [
-          "KEEP"
+          "KEEP",
+          "DEEPEN"
         ],
-        "final_sha256": "320b0efd99a2bc96abad6c13648845862b3e0fccfa20e40de483e48d3fa63b6b",
+        "final_sha256": "fd2d8dd0ba829f434b610bccae4191ca1cb1666828338d49673dabd05466f7b4",
         "reason": [
-          "既有PASS页面保持正文；同步必要引用"
+          "如何从局部姿态得到蒙皮顶点"
         ],
         "primary_question": "如何从局部姿态得到蒙皮顶点",
-        "article_type": "ARTICLE",
-        "review_scope": "最终正文与来源章节复读，输入输出、主归属、标题覆盖、机制和验证检查",
+        "article_type": "DEEP_DIVE",
+        "review_scope": "全文、主机制正常输入与失败反例、代码和相关引用两轮复读",
         "fullread_review": "references/fullread-batch-03-2026-10-24.md"
       },
       {
@@ -5724,17 +5733,16 @@
         "path": "知识库/16_编程与数据结构/容器选择.md",
         "source": "知识库/16_编程与数据结构/算法设计、树、图与空间划分.md",
         "actions": [
-          "REWRITE",
-          "RESTRUCTURE",
-          "DEEPEN"
+          "KEEP",
+          "RESTRUCTURE"
         ],
-        "final_sha256": "d6444e64ee0eb3eac92c7ca2a38a3f4bed1e5f7f56c0a5035243e041ea35d55e",
+        "final_sha256": "a153d33d7605020515287bc8b8491405fed9cca2a246d3861bdcbbf5399cb458",
         "reason": [
-          "原页职责是选择路线，完整算法、容器、图与空间查询分别独立维护。"
+          "如何按操作模式与引用稳定性选择容器"
         ],
-        "primary_question": "如何按查找更新顺序与稳定性选择数据结构",
-        "article_type": "ARTICLE",
-        "review_scope": "最终正文与来源章节复读，输入输出、主归属、标题覆盖、机制和验证检查",
+        "primary_question": "如何按操作模式与引用稳定性选择容器",
+        "article_type": "DEEP_DIVE",
+        "review_scope": "全文、主机制正常输入与失败反例、代码和相关引用两轮复读",
         "fullread_review": "references/fullread-batch-04-2026-10-24.md"
       },
       {
@@ -6122,15 +6130,17 @@
         "path": "知识库/19_Gameplay与游戏框架/输入与动作状态.md",
         "source": "知识库/19_Gameplay与游戏框架/输入与动作状态.md",
         "actions": [
-          "REWRITE"
+          "KEEP",
+          "DEEPEN",
+          "FACT-CHECK"
         ],
-        "final_sha256": "134c8cb4ebc63054e53aaae38ef3328ccf343d4c022af45a1761e59192d7d615",
+        "final_sha256": "a3a84fd61479d1c75603e855c26d570ebe2539e7e896ce43a4f8b558d191292e",
         "reason": [
-          "既有PASS页面保持正文；同步必要引用"
+          "如何将设备输入变成按逻辑Tick消费的动作请求与状态"
         ],
-        "primary_question": "如何从输入请求推进角色动作并驱动表现",
-        "article_type": "ARTICLE",
-        "review_scope": "最终正文与来源章节复读，输入输出、主归属、标题覆盖、机制和验证检查"
+        "primary_question": "如何将设备输入变成按逻辑Tick消费的动作请求与状态",
+        "article_type": "DEEP_DIVE",
+        "review_scope": "全文、主机制正常输入与失败反例、代码和相关引用两轮复读"
       },
       {
         "path": "知识库/20_游戏AI/MCTS.md",
@@ -7235,6 +7245,141 @@
         "article_type": "ARTICLE",
         "review_scope": "源章对照与目标全文复读",
         "fullread_review": "references/fullread-batch-03-2026-10-24.md"
+      },
+      {
+        "path": "知识库/09_动画系统/Motion Matching.md",
+        "primary_question": "如何用一致的特征契约选择连续且符合意图的动画播放位置",
+        "actions": [
+          "DEEPEN",
+          "FACT-CHECK",
+          "RESTRUCTURE"
+        ],
+        "review_scope": "全文、主机制正常输入与失败反例、代码和相关引用两轮复读",
+        "final_sha256": "fd55a4c31f2eabe94aed7fd7b4c529d98923215585ed909c8d7d203d4d21d59f",
+        "article_type": "DEEP_DIVE",
+        "reason": [
+          "如何用一致的特征契约选择连续且符合意图的动画播放位置"
+        ]
+      },
+      {
+        "path": "知识库/09_动画系统/Distance Matching.md",
+        "primary_question": "如何根据实际位移或剩余距离反求动画播放时间",
+        "actions": [
+          "DEEPEN",
+          "FACT-CHECK",
+          "RESTRUCTURE"
+        ],
+        "review_scope": "全文、主机制正常输入与失败反例、代码和相关引用两轮复读",
+        "final_sha256": "04b40547bd1b7edcba8588addabe22035eae7f8065d44fface8d9a7a343da477",
+        "article_type": "DEEP_DIVE",
+        "reason": [
+          "如何根据实际位移或剩余距离反求动画播放时间"
+        ]
+      },
+      {
+        "path": "知识库/09_动画系统/动画惯性化.md",
+        "primary_question": "如何在目标动作立即接管时保持位置与速度的过渡连续",
+        "actions": [
+          "DEEPEN",
+          "FACT-CHECK",
+          "RESTRUCTURE"
+        ],
+        "review_scope": "全文、主机制正常输入与失败反例、代码和相关引用两轮复读",
+        "final_sha256": "5efa02a0f9104d22baf637d547db9c0fb9e3bec0143b63cadcf7c10cf2bc4a43",
+        "article_type": "DEEP_DIVE",
+        "reason": [
+          "如何在目标动作立即接管时保持位置与速度的过渡连续"
+        ]
+      },
+      {
+        "path": "知识库/09_动画系统/Unreal动画层与节点更新.md",
+        "primary_question": "如何将UE动画状态层实现资产配置和安全数据更新连接起来",
+        "actions": [
+          "DEEPEN",
+          "FACT-CHECK",
+          "RESTRUCTURE"
+        ],
+        "review_scope": "全文、主机制正常输入与失败反例、代码和相关引用两轮复读",
+        "final_sha256": "a59e487a8d81591082bb37362bc763f25a1b0c364abd33913ad13611461b2dbd",
+        "article_type": "DEEP_DIVE",
+        "reason": [
+          "如何将UE动画状态层实现资产配置和安全数据更新连接起来"
+        ]
+      },
+      {
+        "path": "知识库/09_动画系统/接触式交互动画.md",
+        "primary_question": "如何用环境锚点与动作检索完成可取消的接触交互",
+        "actions": [
+          "DEEPEN",
+          "FACT-CHECK",
+          "RESTRUCTURE"
+        ],
+        "review_scope": "全文、主机制正常输入与失败反例、代码和相关引用两轮复读",
+        "final_sha256": "fb4117d3ae0b23a5ea54414525596601c87fcc88d08d19221f6f17d9ca3a8c66",
+        "article_type": "CASE_STUDY",
+        "reason": [
+          "如何用环境锚点与动作检索完成可取消的接触交互"
+        ]
+      },
+      {
+        "path": "知识库/09_动画系统/学习型角色动画.md",
+        "primary_question": "PFNN与Learned Motion Matching分别怎样表达和推进角色运动",
+        "actions": [
+          "DEEPEN",
+          "FACT-CHECK",
+          "RESTRUCTURE"
+        ],
+        "review_scope": "全文、主机制正常输入与失败反例、代码和相关引用两轮复读",
+        "final_sha256": "a31f4d4095cc3d750fc98f39bf523fca0ddbe1d603917d7d549408efc4447a99",
+        "article_type": "DEEP_DIVE",
+        "reason": [
+          "PFNN与Learned Motion Matching分别怎样表达和推进角色运动"
+        ]
+      },
+      {
+        "path": "知识库/09_动画系统/动画数据采集与标注.md",
+        "primary_question": "如何为数据驱动动画提供覆盖完整且空间一致的动作与接触标签",
+        "actions": [
+          "DEEPEN",
+          "FACT-CHECK",
+          "RESTRUCTURE"
+        ],
+        "review_scope": "全文、主机制正常输入与失败反例、代码和相关引用两轮复读",
+        "final_sha256": "2c17d0e261267c7ad735fc0d116070875c6e7d5eb5e22953a7628cf3396a3644",
+        "article_type": "DEEP_DIVE",
+        "reason": [
+          "如何为数据驱动动画提供覆盖完整且空间一致的动作与接触标签"
+        ]
+      },
+      {
+        "path": "知识库/09_动画系统/蒙皮修形.md",
+        "primary_question": "如何用姿态驱动残差或学习模型修正基础蒙皮的形状误差",
+        "actions": [
+          "DEEPEN",
+          "FACT-CHECK",
+          "RESTRUCTURE"
+        ],
+        "review_scope": "全文、主机制正常输入与失败反例、代码和相关引用两轮复读",
+        "final_sha256": "cf4ac54ac75b6f53bb815419626457ed12c01ed8da64b9c3c4985955961c2714",
+        "article_type": "DEEP_DIVE",
+        "reason": [
+          "如何用姿态驱动残差或学习模型修正基础蒙皮的形状误差"
+        ]
+      },
+      {
+        "path": "知识库/16_编程与数据结构/C++模板与转发.md",
+        "primary_question": "如何在模板包装中保留值类别并选择合法的泛型操作",
+        "actions": [
+          "DEEPEN",
+          "FACT-CHECK",
+          "RESTRUCTURE"
+        ],
+        "review_scope": "全文、主机制正常输入与失败反例、代码和相关引用两轮复读",
+        "final_sha256": "4a9f793a5a13ec9a34adcd1029825f0c66f45312acf5a530b7d215d7bd846fc9",
+        "article_type": "DEEP_DIVE",
+        "reason": [
+          "如何在模板包装中保留值类别并选择合法的泛型操作"
+        ]
       }
     ],
     "status": "COMPLETE",

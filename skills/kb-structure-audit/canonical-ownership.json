@@ -11,14 +11,14 @@
       "concept": "技术中文写作规范",
       "path": "知识库/00_知识库说明/技术中文写作规范.md",
       "article_type": "SUPPORT",
-      "primary_question": "技术中文写作规范",
+      "primary_question": "如何以输入动作因果组织自然且可验证的技术解释",
       "source_sections": []
     },
     {
       "concept": "术语表",
       "path": "知识库/00_知识库说明/术语表.md",
       "article_type": "SUPPORT",
-      "primary_question": "读者如何统一技术叫法",
+      "primary_question": "如何统一知识库术语与主归属入口",
       "source_sections": [],
       "remaining_review": "references/remaining-review-2026-10-24.md"
     },
@@ -26,7 +26,7 @@
       "concept": "知识地图",
       "path": "知识库/00_知识库说明/知识地图.md",
       "article_type": "SUPPORT",
-      "primary_question": "读者如何按问题找到学习路线",
+      "primary_question": "如何按领域与任务找到前置知识、机制和实现入口",
       "source_sections": [],
       "remaining_review": "references/remaining-review-2026-10-24.md"
     },
@@ -34,7 +34,7 @@
       "concept": "知识库实施规范",
       "path": "知识库/00_知识库说明/知识库实施规范.md",
       "article_type": "SUPPORT",
-      "primary_question": "知识库实施规范",
+      "primary_question": "如何执行文章边界命名归属与九维验收",
       "source_sections": []
     },
     {
@@ -480,8 +480,8 @@
     {
       "concept": "Shadow Map",
       "path": "知识库/05_光照阴影与GI/Shadow Map.md",
-      "article_type": "ARTICLE",
-      "primary_question": "如何生成、过滤和调试光源可见性",
+      "article_type": "DEEP_DIVE",
+      "primary_question": "如何从光源深度得到可见性并过滤实时阴影",
       "source_sections": []
     },
     {
@@ -559,8 +559,8 @@
     {
       "concept": "纹理采样与过滤",
       "path": "知识库/06_纹理技术/纹理采样与过滤.md",
-      "article_type": "ARTICLE",
-      "primary_question": "如何从采样足迹选择Mip和过滤",
+      "article_type": "DEEP_DIVE",
+      "primary_question": "如何按采样足迹过滤纹理并选择Mip等级",
       "source_sections": []
     },
     {
@@ -787,23 +787,9 @@
     {
       "concept": "动画姿态混合",
       "path": "知识库/09_动画系统/动画姿态混合.md",
-      "article_type": "ARTICLE",
+      "article_type": "DEEP_DIVE",
       "primary_question": "如何从动作状态与层权重生成连续局部姿态",
-      "source_sections": [
-        [
-          "知识库/09_动画系统/动画状态、混合与IK.md",
-          [
-            "怎样生成基础姿态",
-            "Crossfade",
-            "Blend Tree",
-            "Motion Matching",
-            "Additive Animation",
-            "Layer 与 Bone Mask",
-            "Root Motion",
-            "Crossfade 的局部姿态混合"
-          ]
-        ]
-      ]
+      "source_sections": []
     },
     {
       "concept": "动画重定向",
@@ -845,12 +831,7 @@
       "path": "知识库/09_动画系统/角色动画导读.md",
       "article_type": "OVERVIEW",
       "primary_question": "这些专题如何按输入与工程问题衔接",
-      "source_sections": [
-        [
-          "知识库/09_动画系统/动画压缩、面部、布料与毛发.md",
-          []
-        ]
-      ],
+      "source_sections": [],
       "cleanup_reason": "删除空的阅读与选择H2，保留专题路线",
       "remaining_review": "references/remaining-review-2026-10-24.md"
     },
@@ -872,14 +853,14 @@
     {
       "concept": "面部动画",
       "path": "知识库/09_动画系统/面部动画.md",
-      "article_type": "ARTICLE",
+      "article_type": "DEEP_DIVE",
       "primary_question": "如何组合面部形状目标得到可用表情",
       "source_sections": []
     },
     {
       "concept": "骨骼动画与蒙皮",
       "path": "知识库/09_动画系统/骨骼动画与蒙皮.md",
-      "article_type": "ARTICLE",
+      "article_type": "DEEP_DIVE",
       "primary_question": "如何从局部姿态得到蒙皮顶点",
       "source_sections": []
     },
@@ -1502,16 +1483,9 @@
     {
       "concept": "容器选择",
       "path": "知识库/16_编程与数据结构/容器选择.md",
-      "article_type": "ARTICLE",
-      "primary_question": "如何按查找更新顺序与稳定性选择数据结构",
-      "source_sections": [
-        [
-          "知识库/16_编程与数据结构/算法设计、树、图与空间划分.md",
-          [
-            "操作决定容器"
-          ]
-        ]
-      ]
+      "article_type": "DEEP_DIVE",
+      "primary_question": "如何按操作模式与引用稳定性选择容器",
+      "source_sections": []
     },
     {
       "concept": "对象池",
@@ -1851,8 +1825,8 @@
     {
       "concept": "输入与动作状态",
       "path": "知识库/19_Gameplay与游戏框架/输入与动作状态.md",
-      "article_type": "ARTICLE",
-      "primary_question": "如何从输入请求推进角色动作并驱动表现",
+      "article_type": "DEEP_DIVE",
+      "primary_question": "如何将设备输入变成按逻辑Tick消费的动作请求与状态",
       "source_sections": []
     },
     {
@@ -2944,6 +2918,69 @@
           ]
         ]
       ]
+    },
+    {
+      "path": "知识库/09_动画系统/Motion Matching.md",
+      "primary_question": "如何用一致的特征契约选择连续且符合意图的动画播放位置",
+      "concept": "Motion Matching",
+      "article_type": "DEEP_DIVE",
+      "source_sections": []
+    },
+    {
+      "path": "知识库/09_动画系统/Distance Matching.md",
+      "primary_question": "如何根据实际位移或剩余距离反求动画播放时间",
+      "concept": "Distance Matching",
+      "article_type": "DEEP_DIVE",
+      "source_sections": []
+    },
+    {
+      "path": "知识库/09_动画系统/动画惯性化.md",
+      "primary_question": "如何在目标动作立即接管时保持位置与速度的过渡连续",
+      "concept": "动画惯性化",
+      "article_type": "DEEP_DIVE",
+      "source_sections": []
+    },
+    {
+      "path": "知识库/09_动画系统/Unreal动画层与节点更新.md",
+      "primary_question": "如何将UE动画状态层实现资产配置和安全数据更新连接起来",
+      "concept": "Unreal动画层与节点更新",
+      "article_type": "DEEP_DIVE",
+      "source_sections": []
+    },
+    {
+      "path": "知识库/09_动画系统/接触式交互动画.md",
+      "primary_question": "如何用环境锚点与动作检索完成可取消的接触交互",
+      "concept": "接触式交互动画",
+      "article_type": "CASE_STUDY",
+      "source_sections": []
+    },
+    {
+      "path": "知识库/09_动画系统/学习型角色动画.md",
+      "primary_question": "PFNN与Learned Motion Matching分别怎样表达和推进角色运动",
+      "concept": "学习型角色动画",
+      "article_type": "DEEP_DIVE",
+      "source_sections": []
+    },
+    {
+      "path": "知识库/09_动画系统/动画数据采集与标注.md",
+      "primary_question": "如何为数据驱动动画提供覆盖完整且空间一致的动作与接触标签",
+      "concept": "动画数据采集与标注",
+      "article_type": "DEEP_DIVE",
+      "source_sections": []
+    },
+    {
+      "path": "知识库/09_动画系统/蒙皮修形.md",
+      "primary_question": "如何用姿态驱动残差或学习模型修正基础蒙皮的形状误差",
+      "concept": "蒙皮修形",
+      "article_type": "DEEP_DIVE",
+      "source_sections": []
+    },
+    {
+      "path": "知识库/16_编程与数据结构/C++模板与转发.md",
+      "primary_question": "如何在模板包装中保留值类别并选择合法的泛型操作",
+      "concept": "C++模板与转发",
+      "article_type": "DEEP_DIVE",
+      "source_sections": []
     }
   ],
   "policy": "完整机制在唯一专篇或明确主归属章节维护，导读只连接关系"

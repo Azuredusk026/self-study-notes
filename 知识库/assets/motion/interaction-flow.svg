@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="360" viewBox="0 0 1000 360" role="img" aria-labelledby="title description">
+<title id="title">接触式交互的数据与运动所有权</title><desc id="description">对象提供版本入口与动态锚点，角色接近后确认会话和对象版本再进入接触，结束或取消归还玩家运动所有权。</desc>
+<defs><marker id="arrow" markerWidth="10" markerHeight="8" refX="9" refY="4" orient="auto"><path d="M0 0L10 4L0 8" fill="#28566e"/></marker></defs><rect width="1000" height="360" fill="#fafcfd"/>
+<g fill="#eaf2f8" stroke="#7595aa"><rect x="35" y="35" width="260" height="80" rx="9"/><rect x="375" y="35" width="260" height="80" rx="9"/><rect x="710" y="35" width="245" height="80" rx="9"/><rect x="80" y="210" width="250" height="75" rx="9"/><rect x="460" y="210" width="420" height="75" rx="9"/></g>
+<g font-family="Microsoft YaHei, sans-serif" font-size="18" fill="#163b50" text-anchor="middle"><text x="165" y="68">对象版本、入口、锚点</text><text x="165" y="95" font-size="15">动态锚点随对象变换</text><text x="505" y="68">Approach / Align</text><text x="505" y="95" font-size="15">会话ID、距离与朝向误差</text><text x="832" y="68">Contact / Release</text><text x="832" y="95" font-size="15">检索、姿态、接触约束</text><text x="205" y="242">结束或取消</text><text x="205" y="268" font-size="15">释放对象并归还玩家控制</text><text x="670" y="242">任何旧结果先核对会话和对象版本</text><text x="670" y="268" font-size="15">同一步位移只由一个运动所有者消费</text></g>
+<g fill="none" stroke="#28566e" stroke-width="3" marker-end="url(#arrow)"><path d="M295 75H375"/><path d="M635 75H710"/><path d="M832 115V165H205V210"/><path d="M505 115V150H670V210"/></g>
+</svg>

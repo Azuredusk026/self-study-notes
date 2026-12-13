@@ -26,7 +26,7 @@
     },
     {
       "path": "知识库/00_知识库说明/技术中文写作规范.md",
-      "primary_question": "技术中文写作规范",
+      "primary_question": "如何以输入动作因果组织自然且可验证的技术解释",
       "article_boundary": "标题对应本页输入、输出与主要机制；导读只保留关系与路线",
       "candidates": [],
       "review_basis": "H1“技术中文写作规范”与文件名一致，覆盖主问题；全部围栏外标题为客观内容或操作名称。",
@@ -39,16 +39,16 @@
       "adoption_status": "已采用",
       "pending_split": false,
       "deferred_title": false,
-      "title_reason": "现有标题准确表达主概念，保留",
+      "title_reason": "标题使用读者常用的核心概念，H1与文件一致，全文范围覆盖",
       "primary_concept": "技术中文写作规范",
       "boundary_action": "KEEP",
-      "content_sha256": "2aa55f0268d4e7d2d8794b79f06b7356bf6edc34084d1ee050e39489166c6150",
+      "content_sha256": "ce1e013865bfa70c169f71a6172ade6cfd30cf81a5fd9ec46e1dd2f668b2a201",
       "historical_content_sha256": "3f6ce2b344c2258a075b96d3e4b495655bc792d5b1174972b9489f15c84b810a",
       "current_review_date": "2026-10-23"
     },
     {
       "path": "知识库/00_知识库说明/术语表.md",
-      "primary_question": "读者如何统一技术叫法",
+      "primary_question": "如何统一知识库术语与主归属入口",
       "article_boundary": "标题对应本页输入、输出与主要机制；导读只保留关系与路线",
       "candidates": [],
       "review_basis": "references/longpage-review-2026-10-24.md",
@@ -61,10 +61,10 @@
       "adoption_status": "已采用",
       "pending_split": false,
       "deferred_title": false,
-      "title_reason": "现有标题准确表达主概念，保留",
+      "title_reason": "标题使用读者常用的核心概念，H1与文件一致，全文范围覆盖",
       "primary_concept": "术语表",
       "boundary_action": "KEEP",
-      "content_sha256": "bed07899029cc25706505b501890b720108842e5d2bbccefdbecccd49809c6da",
+      "content_sha256": "7297bd9502577e92226da5c728040162a5fec4f86adf6224be44075c0d1fb4d8",
       "historical_content_sha256": "e89244c9a204500ce628f2c3b88908e93d49282b1beda90164846b9d73ef665b",
       "current_review_date": "2026-10-23",
       "heading_outline": [
@@ -75,7 +75,7 @@
     },
     {
       "path": "知识库/00_知识库说明/知识地图.md",
-      "primary_question": "读者如何按问题找到学习路线",
+      "primary_question": "如何按领域与任务找到前置知识、机制和实现入口",
       "article_boundary": "标题对应本页输入、输出与主要机制；导读只保留关系与路线",
       "candidates": [],
       "review_basis": "references/longpage-review-2026-10-24.md",
@@ -88,10 +88,10 @@
       "adoption_status": "已采用",
       "pending_split": false,
       "deferred_title": false,
-      "title_reason": "现有标题准确表达主概念，保留",
+      "title_reason": "标题使用读者常用的核心概念，H1与文件一致，全文范围覆盖",
       "primary_concept": "知识地图",
       "boundary_action": "KEEP",
-      "content_sha256": "caa60a91f7cec063e8ac7c6486374e56c0d12f9971f1a12c63d59f74b16639ab",
+      "content_sha256": "ff4596d64f4bf1af0da533afab227e827d593d97bb2786011129ce55b2516d80",
       "historical_content_sha256": "0c4d44ad0f1ac6c30138c01f8687536635db694de2da4a9eaa4c0ae176568042",
       "current_review_date": "2026-10-23",
       "heading_outline": [
@@ -136,7 +136,7 @@
     },
     {
       "path": "知识库/00_知识库说明/知识库实施规范.md",
-      "primary_question": "知识库实施规范",
+      "primary_question": "如何执行文章边界命名归属与九维验收",
       "article_boundary": "标题对应本页输入、输出与主要机制；导读只保留关系与路线",
       "candidates": [],
       "review_basis": "H1“知识库实施规范”与文件名一致，覆盖主问题；全部围栏外标题为客观内容或操作名称。",
@@ -149,10 +149,10 @@
       "adoption_status": "已采用",
       "pending_split": false,
       "deferred_title": false,
-      "title_reason": "现有标题准确表达主概念，保留",
+      "title_reason": "标题使用读者常用的核心概念，H1与文件一致，全文范围覆盖",
       "primary_concept": "知识库实施规范",
       "boundary_action": "KEEP",
-      "content_sha256": "8f12d8d8c31cd90baa2d5a2150f1c7c5faacd76ec3a10b943278711de1d75ea4",
+      "content_sha256": "d2133b48130664636948e3adfeac0c1384c7cea3c7aab8fafa4b4d06f9a8a675",
       "historical_content_sha256": "355364e96113ee024abab9803e94480d3b97734b63b31e4b54522fd773781f68",
       "current_review_date": "2026-10-23"
     },
@@ -1865,7 +1865,7 @@
     },
     {
       "path": "知识库/05_光照阴影与GI/Shadow Map.md",
-      "primary_question": "如何生成、过滤和调试光源可见性",
+      "primary_question": "如何从光源深度得到可见性并过滤实时阴影",
       "article_boundary": "标题对应本页输入、输出与主要机制；导读只保留关系与路线",
       "candidates": [],
       "review_basis": "H1 与文件名相同，标题采用客观内容名称；小标题调整见 heading_mapping。",
@@ -1878,10 +1878,10 @@
       "adoption_status": "已采用",
       "pending_split": false,
       "deferred_title": false,
-      "title_reason": "PCF、PCSS和CSM为覆盖/过滤实现，主概念有明确预期",
+      "title_reason": "标题使用读者常用的核心概念，H1与文件一致，全文范围覆盖",
       "primary_concept": "Shadow Map",
       "boundary_action": "KEEP",
-      "content_sha256": "e5f03b2faf393fe55bda9a0ce1b6a1e726608a0dc139250d166242a2671ea6cb",
+      "content_sha256": "a1dad936f404653bcc65bc6c06fe315479460e05a8794fdeae534d940b432eac",
       "historical_content_sha256": "c94919664a6d16c315c56afd9f02f908d15c94cc34511baa171dc27e79a16216",
       "current_review_date": "2026-10-23",
       "fullread_review": "references/fullread-batch-02-2026-10-24.md"
@@ -2086,7 +2086,7 @@
     },
     {
       "path": "知识库/06_纹理技术/纹理采样与过滤.md",
-      "primary_question": "如何从采样足迹选择Mip和过滤",
+      "primary_question": "如何按采样足迹过滤纹理并选择Mip等级",
       "primary_concept": "纹理采样与过滤",
       "article_boundary": "标题对应本页输入、输出与主要机制；导读只保留关系与路线",
       "input_output": {
@@ -2121,24 +2121,7 @@
       ],
       "title_type": "概念型",
       "current_title": "纹理采样与过滤",
-      "candidates": [
-        {
-          "title": "纹理采样",
-          "reason": "定位统一读取与过滤过程"
-        },
-        {
-          "title": "纹理过滤与Mipmap",
-          "reason": "机制名，较偏缩小采样"
-        },
-        {
-          "title": "斜面纹理为什么变糊",
-          "reason": "问题式但范围过窄"
-        },
-        {
-          "title": "纹理采样与过滤",
-          "reason": "采用前保留过滤限定，准确覆盖Mip、采样足迹与过滤模式"
-        }
-      ],
+      "candidates": [],
       "suggested_title": "纹理采样与过滤",
       "title_review": "PASS",
       "boundary_action": "KEEP",
@@ -2152,7 +2135,7 @@
       "reason": "过滤和Mip是采样选择，压缩正文已链接专篇，标题移除不属于主轴的词。",
       "review_batch": "第二批跨领域样本",
       "confidence": "命名建议可供采用评审",
-      "content_sha256": "a66c0318466dd5cb2446337deec89543c3a49dd686324ea2013527c9ac0d9387",
+      "content_sha256": "3737766bdd4c4f23ba416bc53dca428b6bde245edaac5bfb20004515711f27cc",
       "heading_outline": [
         "# 纹理采样、过滤、Mipmap 与压缩",
         "## 专题阅读",
@@ -2185,7 +2168,7 @@
       "reviewed_content_sha256": "8d06c5a21c360afb7259315ee9d647f588428483a2d842e5648c90fa2f8a1d04",
       "pending_split": false,
       "deferred_title": false,
-      "title_reason": "现有标题准确表达主概念，保留",
+      "title_reason": "标题使用读者常用的核心概念，H1与文件一致，全文范围覆盖",
       "historical_content_sha256": "c68dcd35f5027f111c966c8b1ed02a4cef8647fe3e488359ac4f04c4bf135b19",
       "current_review_date": "2026-10-23",
       "fullread_review": "references/fullread-batch-02-2026-10-24.md"
@@ -3193,20 +3176,7 @@
       "path": "知识库/09_动画系统/动画姿态混合.md",
       "primary_question": "如何从动作状态与层权重生成连续局部姿态",
       "article_boundary": "标题对应本页输入、输出与主要机制；导读只保留关系与路线",
-      "candidates": [
-        {
-          "title": "动画姿态混合",
-          "reason": "准确对应当前主问题"
-        },
-        {
-          "title": "如何从动作状态与层权重生成连续局部姿态",
-          "reason": "问题式检索候选，较长"
-        },
-        {
-          "title": "动画姿态混合导读",
-          "reason": "只适合关系路线页，技术专篇保持主概念名"
-        }
-      ],
+      "candidates": [],
       "review_basis": "H1“动画姿态混合”与文件一致，全文H2—H6无疑问标题；作者更名及本轮新增章节分别登记。",
       "content_actions": [
         "REWRITE",
@@ -3219,10 +3189,10 @@
       "adoption_status": "已采用",
       "pending_split": false,
       "deferred_title": false,
-      "title_reason": "边界或导读任务保留原标题，不在标题阶段拆分",
+      "title_reason": "标题使用读者常用的核心概念，H1与文件一致，全文范围覆盖",
       "primary_concept": "动画姿态混合",
       "boundary_action": "KEEP",
-      "content_sha256": "594a5e7019ebdc9b831f4b800303e5cfe7f58858c1c63337e98ab7b95e041660",
+      "content_sha256": "7ed9af12df7e59e3d9a3bc0e54b462791f712cbc3435394eb2cdc32448bf1c5d",
       "historical_content_sha256": "5177dbed697e6265e97238f350410656e99498448e5467bea9d6c1b09eb0f960",
       "current_review_date": "2026-10-23",
       "fullread_review": "references/fullread-batch-03-2026-10-24.md"
@@ -3438,20 +3408,7 @@
       "path": "知识库/09_动画系统/角色动画导读.md",
       "primary_question": "这些专题如何按输入与工程问题衔接",
       "article_boundary": "标题对应本页输入、输出与主要机制；导读只保留关系与路线",
-      "candidates": [
-        {
-          "title": "角色动画导读",
-          "reason": "准确对应当前主问题"
-        },
-        {
-          "title": "这些专题如何按输入与工程问题衔接",
-          "reason": "问题式检索候选，较长"
-        },
-        {
-          "title": "角色动画导读导读",
-          "reason": "只适合关系路线页，技术专篇保持主概念名"
-        }
-      ],
+      "candidates": [],
       "review_basis": "H1“角色动画导读”与文件名一致，覆盖主问题；全部围栏外标题为客观内容或操作名称。",
       "content_actions": [
         "REWRITE",
@@ -3463,10 +3420,10 @@
       "adoption_status": "已采用",
       "pending_split": false,
       "deferred_title": false,
-      "title_reason": "边界或导读任务保留原标题，不在标题阶段拆分",
+      "title_reason": "标题使用读者常用的核心概念，H1与文件一致，全文范围覆盖",
       "primary_concept": "角色动画导读",
       "boundary_action": "OVERVIEW",
-      "content_sha256": "abd38bca6e939261e4cd9d876481a40d68ac1ec0869450616b33f13258dd09a9",
+      "content_sha256": "28a461c7dd37ed7b3676467744c545075b41d5c7ec0cda4e8770d23cb3c51a76",
       "cleanup_reason": "删除空的阅读与选择H2，保留专题路线",
       "historical_content_sha256": "0a8290f15312f178896d29ef11551906f61e99748669fdb99e47ac327b772ad0",
       "current_review_date": "2026-10-23",
@@ -3610,10 +3567,10 @@
       "adoption_status": "已采用",
       "pending_split": false,
       "deferred_title": false,
-      "title_reason": "形状目标、Rig和口型控制围绕表情求值",
+      "title_reason": "标题使用读者常用的核心概念，H1与文件一致，全文范围覆盖",
       "primary_concept": "面部动画",
       "boundary_action": "KEEP",
-      "content_sha256": "93eba65c4962051ccfeef3890e87c48e8ae591c20171efeb56878fabb1a9f7b6",
+      "content_sha256": "3b93320d097497d7dfab252ac9ae55ef0063a00be2f838b6dbd1b75ef53a65cf",
       "historical_content_sha256": "545c2562b39d587727fdc67d57d5fb0b9acddc4b5bfc7779459bbd6c3fa3065a",
       "current_review_date": "2026-10-23",
       "fullread_review": "references/fullread-batch-03-2026-10-24.md"
@@ -3633,10 +3590,10 @@
       "adoption_status": "已采用",
       "pending_split": false,
       "deferred_title": false,
-      "title_reason": "GPU编码是姿态与蒙皮消费路径",
+      "title_reason": "标题使用读者常用的核心概念，H1与文件一致，全文范围覆盖",
       "primary_concept": "骨骼动画与蒙皮",
       "boundary_action": "KEEP",
-      "content_sha256": "320b0efd99a2bc96abad6c13648845862b3e0fccfa20e40de483e48d3fa63b6b",
+      "content_sha256": "fd2d8dd0ba829f434b610bccae4191ca1cb1666828338d49673dabd05466f7b4",
       "historical_content_sha256": "74740a47420ab78a00e0069926f8e0dd6e7267175e2fa05690fa2a7a81cf71fd",
       "current_review_date": "2026-10-23",
       "fullread_review": "references/fullread-batch-03-2026-10-24.md"
@@ -6120,7 +6077,7 @@
     },
     {
       "path": "知识库/16_编程与数据结构/容器选择.md",
-      "primary_question": "如何按查找更新顺序与稳定性选择数据结构",
+      "primary_question": "如何按操作模式与引用稳定性选择容器",
       "primary_concept": "容器选择",
       "article_boundary": "标题对应本页输入、输出与主要机制；导读只保留关系与路线",
       "input_output": {
@@ -6155,20 +6112,7 @@
       ],
       "title_type": "导读型",
       "current_title": "容器选择",
-      "candidates": [
-        {
-          "title": "容器选择",
-          "reason": "准确对应当前主问题"
-        },
-        {
-          "title": "如何按查找更新顺序与稳定性选择数据结构",
-          "reason": "问题式检索候选，较长"
-        },
-        {
-          "title": "容器选择导读",
-          "reason": "只适合关系路线页，技术专篇保持主概念名"
-        }
-      ],
+      "candidates": [],
       "suggested_title": "容器选择",
       "title_review": "PASS",
       "boundary_action": "KEEP",
@@ -6184,7 +6128,7 @@
       "reason": "排序、KMP、图搜索和空间索引不能共享一套实施与诊断；联合页应定位选型路线并归集专篇。",
       "review_batch": "第二批跨领域样本",
       "confidence": "命名建议可供采用评审",
-      "content_sha256": "d6444e64ee0eb3eac92c7ca2a38a3f4bed1e5f7f56c0a5035243e041ea35d55e",
+      "content_sha256": "a153d33d7605020515287bc8b8491405fed9cca2a246d3861bdcbbf5399cb458",
       "heading_outline": [
         "# 算法设计、树、图与空间划分",
         "## 渐进复杂度",
@@ -6220,7 +6164,7 @@
       "split_recommendation": [],
       "pending_split": false,
       "deferred_title": false,
-      "title_reason": "边界或导读任务保留原标题，不在标题阶段拆分",
+      "title_reason": "标题使用读者常用的核心概念，H1与文件一致，全文范围覆盖",
       "historical_content_sha256": "232ddc3de61d0fd2e10e5792ae8394dabe7a6a48ed2f247d6541d7f6d133cb49",
       "current_review_date": "2026-10-23",
       "fullread_review": "references/fullread-batch-04-2026-10-24.md"
@@ -7433,7 +7377,7 @@
     },
     {
       "path": "知识库/19_Gameplay与游戏框架/输入与动作状态.md",
-      "primary_question": "如何从输入请求推进角色动作并驱动表现",
+      "primary_question": "如何将设备输入变成按逻辑Tick消费的动作请求与状态",
       "article_boundary": "标题对应本页输入、输出与主要机制；导读只保留关系与路线",
       "candidates": [],
       "review_basis": "现行独立问题与主归属见references/independent-review-2026-10-24.md",
@@ -7446,10 +7390,10 @@
       "adoption_status": "已采用",
       "pending_split": false,
       "deferred_title": false,
-      "title_reason": "表现框架为命令推进支撑",
+      "title_reason": "标题使用读者常用的核心概念，H1与文件一致，全文范围覆盖",
       "primary_concept": "输入与动作状态",
       "boundary_action": "KEEP",
-      "content_sha256": "134c8cb4ebc63054e53aaae38ef3328ccf343d4c022af45a1761e59192d7d615",
+      "content_sha256": "a3a84fd61479d1c75603e855c26d570ebe2539e7e896ce43a4f8b558d191292e",
       "historical_content_sha256": "c6eafd7f4e95169c448516d649d62cf185e2c9fac1961fcc7a0789f13be7cbb2",
       "current_review_date": "2026-10-23",
       "heading_outline": [
@@ -10416,6 +10360,123 @@
       "review_basis": "独立输入、计算与验证；候选和迁移见references/fullread-batch-03-2026-10-24.md",
       "content_sha256": "9b914f65997d431be17a8258fd559a3ed3b11ebaedf8d6c752a58da1298e2370",
       "fullread_review": "references/fullread-batch-03-2026-10-24.md"
+    },
+    {
+      "path": "知识库/09_动画系统/Motion Matching.md",
+      "primary_question": "如何用一致的特征契约选择连续且符合意图的动画播放位置",
+      "current_title": "Motion Matching",
+      "suggested_title": "Motion Matching",
+      "title_review": "PASS",
+      "adoption_status": "已采用",
+      "pending_split": false,
+      "deferred_title": false,
+      "content_sha256": "fd55a4c31f2eabe94aed7fd7b4c529d98923215585ed909c8d7d203d4d21d59f",
+      "title_reason": "标题使用读者常用的核心概念，H1与文件一致，全文范围覆盖",
+      "candidates": []
+    },
+    {
+      "path": "知识库/09_动画系统/Distance Matching.md",
+      "primary_question": "如何根据实际位移或剩余距离反求动画播放时间",
+      "current_title": "Distance Matching",
+      "suggested_title": "Distance Matching",
+      "title_review": "PASS",
+      "adoption_status": "已采用",
+      "pending_split": false,
+      "deferred_title": false,
+      "content_sha256": "04b40547bd1b7edcba8588addabe22035eae7f8065d44fface8d9a7a343da477",
+      "title_reason": "标题使用读者常用的核心概念，H1与文件一致，全文范围覆盖",
+      "candidates": []
+    },
+    {
+      "path": "知识库/09_动画系统/动画惯性化.md",
+      "primary_question": "如何在目标动作立即接管时保持位置与速度的过渡连续",
+      "current_title": "动画惯性化",
+      "suggested_title": "动画惯性化",
+      "title_review": "PASS",
+      "adoption_status": "已采用",
+      "pending_split": false,
+      "deferred_title": false,
+      "content_sha256": "5efa02a0f9104d22baf637d547db9c0fb9e3bec0143b63cadcf7c10cf2bc4a43",
+      "title_reason": "标题使用读者常用的核心概念，H1与文件一致，全文范围覆盖",
+      "candidates": []
+    },
+    {
+      "path": "知识库/09_动画系统/Unreal动画层与节点更新.md",
+      "primary_question": "如何将UE动画状态层实现资产配置和安全数据更新连接起来",
+      "current_title": "Unreal动画层与节点更新",
+      "suggested_title": "Unreal动画层与节点更新",
+      "title_review": "PASS",
+      "adoption_status": "已采用",
+      "pending_split": false,
+      "deferred_title": false,
+      "content_sha256": "a59e487a8d81591082bb37362bc763f25a1b0c364abd33913ad13611461b2dbd",
+      "title_reason": "标题使用读者常用的核心概念，H1与文件一致，全文范围覆盖",
+      "candidates": []
+    },
+    {
+      "path": "知识库/09_动画系统/接触式交互动画.md",
+      "primary_question": "如何用环境锚点与动作检索完成可取消的接触交互",
+      "current_title": "接触式交互动画",
+      "suggested_title": "接触式交互动画",
+      "title_review": "PASS",
+      "adoption_status": "已采用",
+      "pending_split": false,
+      "deferred_title": false,
+      "content_sha256": "fb4117d3ae0b23a5ea54414525596601c87fcc88d08d19221f6f17d9ca3a8c66",
+      "title_reason": "标题使用读者常用的核心概念，H1与文件一致，全文范围覆盖",
+      "candidates": []
+    },
+    {
+      "path": "知识库/09_动画系统/学习型角色动画.md",
+      "primary_question": "PFNN与Learned Motion Matching分别怎样表达和推进角色运动",
+      "current_title": "学习型角色动画",
+      "suggested_title": "学习型角色动画",
+      "title_review": "PASS",
+      "adoption_status": "已采用",
+      "pending_split": false,
+      "deferred_title": false,
+      "content_sha256": "a31f4d4095cc3d750fc98f39bf523fca0ddbe1d603917d7d549408efc4447a99",
+      "title_reason": "标题使用读者常用的核心概念，H1与文件一致，全文范围覆盖",
+      "candidates": []
+    },
+    {
+      "path": "知识库/09_动画系统/动画数据采集与标注.md",
+      "primary_question": "如何为数据驱动动画提供覆盖完整且空间一致的动作与接触标签",
+      "current_title": "动画数据采集与标注",
+      "suggested_title": "动画数据采集与标注",
+      "title_review": "PASS",
+      "adoption_status": "已采用",
+      "pending_split": false,
+      "deferred_title": false,
+      "content_sha256": "2c17d0e261267c7ad735fc0d116070875c6e7d5eb5e22953a7628cf3396a3644",
+      "title_reason": "标题使用读者常用的核心概念，H1与文件一致，全文范围覆盖",
+      "candidates": []
+    },
+    {
+      "path": "知识库/09_动画系统/蒙皮修形.md",
+      "primary_question": "如何用姿态驱动残差或学习模型修正基础蒙皮的形状误差",
+      "current_title": "蒙皮修形",
+      "suggested_title": "蒙皮修形",
+      "title_review": "PASS",
+      "adoption_status": "已采用",
+      "pending_split": false,
+      "deferred_title": false,
+      "content_sha256": "cf4ac54ac75b6f53bb815419626457ed12c01ed8da64b9c3c4985955961c2714",
+      "title_reason": "标题使用读者常用的核心概念，H1与文件一致，全文范围覆盖",
+      "candidates": []
+    },
+    {
+      "path": "知识库/16_编程与数据结构/C++模板与转发.md",
+      "primary_question": "如何在模板包装中保留值类别并选择合法的泛型操作",
+      "current_title": "C++模板与转发",
+      "suggested_title": "C++模板与转发",
+      "title_review": "PASS",
+      "adoption_status": "已采用",
+      "pending_split": false,
+      "deferred_title": false,
+      "content_sha256": "4a9f793a5a13ec9a34adcd1029825f0c66f45312acf5a530b7d215d7bd846fc9",
+      "title_reason": "标题使用读者常用的核心概念，H1与文件一致，全文范围覆盖",
+      "candidates": []
     }
   ],
   "sample_dimensions": [

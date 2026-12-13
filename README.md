@@ -4,7 +4,7 @@
 
 内容覆盖图形学、游戏引擎、编程、算法、物理、Gameplay、游戏 AI、网络、工具管线和 AIGC。相关概念按主要技术问题组织，重点解释问题来源、执行机制、工程代价与验证方法。
 
-正式知识位于 `知识库/` 下编号 00 至 26 的目录，共 216 篇主题内容，其中 198 篇专题、18 篇导读；另有 5 篇说明，总计 221 页。
+正式知识位于 `知识库/` 下编号 00 至 26 的目录，共 225 篇主题内容，其中 207 篇专题、18 篇导读；另有 5 篇说明，总计 230 页。
 
 ## 入口
 
@@ -40,6 +40,8 @@ Git 仓库发布 README、`知识库/`、`skills/` 与 `AGENTS.md`。知识库�
 - [描边](知识库/11_NPR与风格化渲染/描边.md)：机制推理、代码上下文和分层验证的文风标杆。
 
 项目技能位于 `skills/`，分别维护粒度、写作、事实与技术图代码。文章按主问题和行业习惯命名，正文深度由机制、实现和证据共同判断。
+
+[角色动画跨类型阅读索引](skills/kb-structure-audit/references/kenny-topic-index.md)按机制、引擎实现、应用案例、数据流程与复现入口连接同一主题；[来源借鉴记录](skills/kb-structure-audit/references/kenny-writing-patterns.md)说明数据生命周期和问题推进的文章写法。
 
 [范围与证据报告](skills/kb-structure-audit/references/revision-report.md)记录全文复读和验收范围；[逐篇质量矩阵](skills/kb-structure-audit/article-quality-matrix.json)记录九个维度的状态、依据及 `revision_review`。规范核对、数学实验、代码编译、引擎运行、帧捕获和性能测量分别登记，阅读结论时以该项实际证据为准。
 

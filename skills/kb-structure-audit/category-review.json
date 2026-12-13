@@ -12,10 +12,10 @@
       "category_review": "PASS",
       "core_questions": [
         "作者如何组织、验证和维护文章",
-        "技术中文写作规范",
-        "读者如何统一技术叫法",
-        "读者如何按问题找到学习路线",
-        "知识库实施规范"
+        "如何以输入动作因果组织自然且可验证的技术解释",
+        "如何统一知识库术语与主归属入口",
+        "如何按领域与任务找到前置知识、机制和实现入口",
+        "如何执行文章边界命名归属与九维验收"
       ],
       "affected_articles": [
         "知识库/00_知识库说明/学习与维护方法.md",
@@ -224,7 +224,7 @@
         "如何让动态物体插值空间中的低频间接光",
         "如何把静态表面的光照预计算为可稳定采样的纹理",
         "如何捕获并混合局部环境反射",
-        "如何生成、过滤和调试光源可见性",
+        "如何从光源深度得到可见性并过滤实时阴影",
         "如何在场景变化后更新间接光表示",
         "如何评估不同光源在表面的直接贡献"
       ],
@@ -259,7 +259,7 @@
         "如何按页寻址超出驻留预算的纹理",
         "如何根据通道误差和平台支持选择压缩格式",
         "如何用UV布局共享纹理并避免过滤串色",
-        "如何从采样足迹选择Mip和过滤",
+        "如何按采样足迹过滤纹理并选择Mip等级",
         "如何用高度场偏移采样以近似表面视差"
       ],
       "affected_articles": [
@@ -357,7 +357,7 @@
     {
       "domain": "09_动画系统",
       "domain_mission": "从姿态与模拟代理生成可控的角色和资产运动",
-      "article_count": 10,
+      "article_count": 18,
       "category_review": "PASS",
       "core_questions": [
         "如何在骨长约束下让关节链末端到达目标",
@@ -369,7 +369,15 @@
         "这些专题如何按输入与工程问题衔接",
         "如何用低模模拟代理驱动角色服装并控制穿透",
         "如何组合面部形状目标得到可用表情",
-        "如何从局部姿态得到蒙皮顶点"
+        "如何从局部姿态得到蒙皮顶点",
+        "如何用一致的特征契约选择连续且符合意图的动画播放位置",
+        "如何根据实际位移或剩余距离反求动画播放时间",
+        "如何在目标动作立即接管时保持位置与速度的过渡连续",
+        "如何将UE动画状态层实现资产配置和安全数据更新连接起来",
+        "如何用环境锚点与动作检索完成可取消的接触交互",
+        "PFNN与Learned Motion Matching分别怎样表达和推进角色运动",
+        "如何为数据驱动动画提供覆盖完整且空间一致的动作与接触标签",
+        "如何用姿态驱动残差或学习模型修正基础蒙皮的形状误差"
       ],
       "affected_articles": [
         "知识库/09_动画系统/IK.md",
@@ -381,7 +389,15 @@
         "知识库/09_动画系统/角色动画导读.md",
         "知识库/09_动画系统/角色布料.md",
         "知识库/09_动画系统/面部动画.md",
-        "知识库/09_动画系统/骨骼动画与蒙皮.md"
+        "知识库/09_动画系统/骨骼动画与蒙皮.md",
+        "知识库/09_动画系统/Motion Matching.md",
+        "知识库/09_动画系统/Distance Matching.md",
+        "知识库/09_动画系统/动画惯性化.md",
+        "知识库/09_动画系统/Unreal动画层与节点更新.md",
+        "知识库/09_动画系统/接触式交互动画.md",
+        "知识库/09_动画系统/学习型角色动画.md",
+        "知识库/09_动画系统/动画数据采集与标注.md",
+        "知识库/09_动画系统/蒙皮修形.md"
       ],
       "adoption_status": "方案B已采用",
       "historical_affected_articles": [
@@ -672,7 +688,7 @@
     {
       "domain": "16_编程与数据结构",
       "domain_mission": "解释工程语言、内存并发和算法的数据契约",
-      "article_count": 23,
+      "article_count": 24,
       "category_review": "PASS",
       "core_questions": [
         "按技术问题选择C++工程边界的专题入口",
@@ -680,7 +696,7 @@
         "如何在DCC嵌入解释器中固定依赖与线程边界",
         "如何按访问模式安排数据布局并取得对齐且容量安全的存储",
         "如何从依赖与路径图求可达顺序和最低成本",
-        "如何按查找更新顺序与稳定性选择数据结构",
+        "如何按操作模式与引用稳定性选择容器",
         "如何安全复用短生命周期对象并防止状态污染",
         "如何协调托管可达性与原生资源释放",
         "如何在缓存、短读与异步取消下把完整字节安全交给资源消费者",
@@ -697,7 +713,8 @@
         "宿主怎样在指定线程完成异步撤销、窗口销毁和接口释放，并确认每个步骤的结果？",
         "如何条件发布不可变文件并恢复未知发布结果",
         "如何在服务重启与版本排空期间保护仍被读取的文件",
-        "如何登记帧内对象并在CPU和GPU消费者退出后按依赖析构"
+        "如何登记帧内对象并在CPU和GPU消费者退出后按依赖析构",
+        "如何在模板包装中保留值类别并选择合法的泛型操作"
       ],
       "affected_articles": [
         "知识库/16_编程与数据结构/C++工程边界.md",
@@ -722,7 +739,8 @@
         "知识库/16_编程与数据结构/线程受限资源的关闭.md",
         "知识库/16_编程与数据结构/不可变文件发布.md",
         "知识库/16_编程与数据结构/文件版本代理与回收.md",
-        "知识库/16_编程与数据结构/帧分配器的构造与退休.md"
+        "知识库/16_编程与数据结构/帧分配器的构造与退休.md",
+        "知识库/16_编程与数据结构/C++模板与转发.md"
       ],
       "adoption_status": "方案B已采用",
       "historical_affected_articles": [
@@ -827,7 +845,7 @@
       "category_review": "PASS",
       "core_questions": [
         "如何解耦玩法规则与事件脚本执行",
-        "如何从输入请求推进角色动作并驱动表现"
+        "如何将设备输入变成按逻辑Tick消费的动作请求与状态"
       ],
       "affected_articles": [
         "知识库/19_Gameplay与游戏框架/玩法事件与脚本.md",
@@ -1110,13 +1128,13 @@
     {
       "path": "知识库/00_知识库说明/技术中文写作规范.md",
       "current_title": "技术中文写作规范",
-      "primary_question": "技术中文写作规范",
+      "primary_question": "如何以输入动作因果组织自然且可验证的技术解释",
       "current_domain": "00_知识库说明",
       "proposed_domain": "00_知识库说明",
       "category_review": "PASS",
-      "adoption_status": "最终归属已采用",
-      "reason": "00_知识库说明负责文风；实施规范负责范围、标题和九维验收，职责分离。 本批双链与本地Markdown链接存在性检查通过。 独立复核356个本地引用存在，地图集合与实际184页一致。",
-      "content_sha256": "2aa55f0268d4e7d2d8794b79f06b7356bf6edc34084d1ee050e39489166c6150",
+      "adoption_status": "已采用",
+      "reason": "主要职责位于本领域，相关机制双链引用，导读与地图提供入口",
+      "content_sha256": "ce1e013865bfa70c169f71a6172ade6cfd30cf81a5fd9ec46e1dd2f668b2a201",
       "related_topics": [
         "11_NPR与风格化渲染/描边",
         "00_知识库说明/学习与维护方法",
@@ -1128,13 +1146,13 @@
     {
       "path": "知识库/00_知识库说明/术语表.md",
       "current_title": "术语表",
-      "primary_question": "读者如何统一技术叫法",
+      "primary_question": "如何统一知识库术语与主归属入口",
       "current_domain": "00_知识库说明",
       "proposed_domain": "00_知识库说明",
       "category_review": "PASS",
-      "adoption_status": "最终归属已采用",
-      "reason": "00索引只保存术语摘要；通过02、05、08、10、13、14、20、21、23的主归属承接机制。 本批双链与本地Markdown链接存在性检查通过。 独立复核356个本地引用存在，地图集合与实际184页一致。",
-      "content_sha256": "bed07899029cc25706505b501890b720108842e5d2bbccefdbecccd49809c6da",
+      "adoption_status": "已采用",
+      "reason": "主要职责位于本领域，相关机制双链引用，导读与地图提供入口",
+      "content_sha256": "7297bd9502577e92226da5c728040162a5fec4f86adf6224be44075c0d1fb4d8",
       "related_topics": [
         "02_GPU与光栅化管线/深度缓冲与位置重建",
         "02_GPU与光栅化管线/抗锯齿与时域重建",
@@ -1175,13 +1193,13 @@
     {
       "path": "知识库/00_知识库说明/知识地图.md",
       "current_title": "知识地图",
-      "primary_question": "读者如何按问题找到学习路线",
+      "primary_question": "如何按领域与任务找到前置知识、机制和实现入口",
       "current_domain": "00_知识库说明",
       "proposed_domain": "00_知识库说明",
       "category_review": "PASS",
-      "adoption_status": "最终归属已采用",
-      "reason": "总入口覆盖00—26所有领域；路线表示关系，目录保持唯一主归属。 本批双链与本地Markdown链接存在性检查通过。 独立复核356个本地引用存在，地图集合与实际184页一致。",
-      "content_sha256": "caa60a91f7cec063e8ac7c6486374e56c0d12f9971f1a12c63d59f74b16639ab",
+      "adoption_status": "已采用",
+      "reason": "主要职责位于本领域，相关机制双链引用，导读与地图提供入口",
+      "content_sha256": "ff4596d64f4bf1af0da533afab227e827d593d97bb2786011129ce55b2516d80",
       "related_topics": [
         "02_GPU与光栅化管线/GPU执行与访存",
         "13_渲染架构/Command Buffer与帧提交",
@@ -1434,13 +1452,13 @@
     {
       "path": "知识库/00_知识库说明/知识库实施规范.md",
       "current_title": "知识库实施规范",
-      "primary_question": "知识库实施规范",
+      "primary_question": "如何执行文章边界命名归属与九维验收",
       "current_domain": "00_知识库说明",
       "proposed_domain": "00_知识库说明",
       "category_review": "PASS",
-      "adoption_status": "最终归属已采用",
-      "reason": "00说明集中维护规则，提示词和机器登记位于skills，技术文章保持各自领域主归属。 本批双链与本地Markdown链接存在性检查通过。 独立复核356个本地引用存在，地图集合与实际184页一致。",
-      "content_sha256": "8f12d8d8c31cd90baa2d5a2150f1c7c5faacd76ec3a10b943278711de1d75ea4",
+      "adoption_status": "已采用",
+      "reason": "主要职责位于本领域，相关机制双链引用，导读与地图提供入口",
+      "content_sha256": "d2133b48130664636948e3adfeac0c1384c7cea3c7aab8fafa4b4d06f9a8a675",
       "related_topics": [
         "00_知识库说明/学习与维护方法",
         "00_知识库说明/技术中文写作规范",
@@ -2253,13 +2271,13 @@
     {
       "path": "知识库/05_光照阴影与GI/Shadow Map.md",
       "current_title": "Shadow Map",
-      "primary_question": "如何生成、过滤和调试光源可见性",
+      "primary_question": "如何从光源深度得到可见性并过滤实时阴影",
       "current_domain": "05_光照阴影与GI",
       "proposed_domain": "05_光照阴影与GI",
       "category_review": "PASS",
-      "adoption_status": "最终归属已采用",
-      "reason": "本轮17页双链、章节锚点、相对文件链接检查均通过；性能篇旧标题反链已清零。",
-      "content_sha256": "e5f03b2faf393fe55bda9a0ce1b6a1e726608a0dc139250d166242a2671ea6cb",
+      "adoption_status": "已采用",
+      "reason": "主要职责位于本领域，相关机制双链引用，导读与地图提供入口",
+      "content_sha256": "a1dad936f404653bcc65bc6c06fe315479460e05a8794fdeae534d940b432eac",
       "related_topics": [
         "02_GPU与光栅化管线/光栅化可见性",
         "01_数学与采样/空间变换",
@@ -2399,13 +2417,13 @@
     {
       "path": "知识库/06_纹理技术/纹理采样与过滤.md",
       "current_title": "纹理采样与过滤",
-      "primary_question": "如何从采样足迹选择Mip和过滤",
+      "primary_question": "如何按采样足迹过滤纹理并选择Mip等级",
       "current_domain": "06_纹理技术",
       "proposed_domain": "06_纹理技术",
       "category_review": "PASS",
-      "adoption_status": "最终归属已采用",
-      "reason": "主归属06_纹理技术；本批12篇双链全部存在，相关主实现通过专篇承接。",
-      "content_sha256": "a66c0318466dd5cb2446337deec89543c3a49dd686324ea2013527c9ac0d9387",
+      "adoption_status": "已采用",
+      "reason": "主要职责位于本领域，相关机制双链引用，导读与地图提供入口",
+      "content_sha256": "3737766bdd4c4f23ba416bc53dca428b6bde245edaac5bfb20004515711f27cc",
       "related_topics": [
         "06_纹理技术/纹理压缩格式",
         "01_数学与采样/采样与混叠",
@@ -2804,9 +2822,9 @@
       "current_domain": "09_动画系统",
       "proposed_domain": "09_动画系统",
       "category_review": "PASS",
-      "adoption_status": "最终归属已采用",
-      "reason": "主归属09_动画系统；全58篇双链存在性检查无缺失；外部反链由父任务集成。",
-      "content_sha256": "594a5e7019ebdc9b831f4b800303e5cfe7f58858c1c63337e98ab7b95e041660",
+      "adoption_status": "已采用",
+      "reason": "主要职责位于本领域，相关机制双链引用，导读与地图提供入口",
+      "content_sha256": "7ed9af12df7e59e3d9a3bc0e54b462791f712cbc3435394eb2cdc32448bf1c5d",
       "related_topics": [
         "09_动画系统/骨骼动画与蒙皮",
         "19_Gameplay与游戏框架/输入与动作状态",
@@ -2880,9 +2898,9 @@
       "current_domain": "09_动画系统",
       "proposed_domain": "09_动画系统",
       "category_review": "PASS",
-      "adoption_status": "最终归属已采用",
-      "reason": "09组织动画职责，Gameplay请求与物理约束均链接主归属。 本批双链与本地Markdown链接存在性检查通过。 独立复核356个本地引用存在，地图集合与实际184页一致。",
-      "content_sha256": "abd38bca6e939261e4cd9d876481a40d68ac1ec0869450616b33f13258dd09a9",
+      "adoption_status": "已采用",
+      "reason": "主要职责位于本领域，相关机制双链引用，导读与地图提供入口",
+      "content_sha256": "28a461c7dd37ed7b3676467744c545075b41d5c7ec0cda4e8770d23cb3c51a76",
       "related_topics": [
         "09_动画系统/骨骼动画与蒙皮",
         "09_动画系统/动画姿态混合",
@@ -2927,9 +2945,9 @@
       "current_domain": "09_动画系统",
       "proposed_domain": "09_动画系统",
       "category_review": "PASS",
-      "adoption_status": "最终归属已采用",
-      "reason": "主归属09_动画系统；全58篇双链存在性检查无缺失；外部反链由父任务集成。",
-      "content_sha256": "93eba65c4962051ccfeef3890e87c48e8ae591c20171efeb56878fabb1a9f7b6",
+      "adoption_status": "已采用",
+      "reason": "主要职责位于本领域，相关机制双链引用，导读与地图提供入口",
+      "content_sha256": "3b93320d097497d7dfab252ac9ae55ef0063a00be2f838b6dbd1b75ef53a65cf",
       "related_topics": [
         "09_动画系统/骨骼动画与蒙皮",
         "09_动画系统/动画姿态混合",
@@ -2952,9 +2970,9 @@
       "current_domain": "09_动画系统",
       "proposed_domain": "09_动画系统",
       "category_review": "PASS",
-      "adoption_status": "最终归属已采用",
-      "reason": "主归属09_动画系统；全58篇双链存在性检查无缺失；外部反链由父任务集成。",
-      "content_sha256": "320b0efd99a2bc96abad6c13648845862b3e0fccfa20e40de483e48d3fa63b6b",
+      "adoption_status": "已采用",
+      "reason": "主要职责位于本领域，相关机制双链引用，导读与地图提供入口",
+      "content_sha256": "fd2d8dd0ba829f434b610bccae4191ca1cb1666828338d49673dabd05466f7b4",
       "related_topics": [
         "01_数学与采样/空间变换",
         "01_数学与采样/旋转表示与插值",
@@ -4148,13 +4166,13 @@
     {
       "path": "知识库/16_编程与数据结构/容器选择.md",
       "current_title": "容器选择",
-      "primary_question": "如何按查找更新顺序与稳定性选择数据结构",
+      "primary_question": "如何按操作模式与引用稳定性选择容器",
       "current_domain": "16_编程与数据结构",
       "proposed_domain": "16_编程与数据结构",
       "category_review": "PASS",
-      "adoption_status": "最终归属已采用",
-      "reason": "主归属16_编程与数据结构；相关主题保留前置与后续专篇，新增机制落在“操作序列与引用稳定性”。",
-      "content_sha256": "d6444e64ee0eb3eac92c7ca2a38a3f4bed1e5f7f56c0a5035243e041ea35d55e",
+      "adoption_status": "已采用",
+      "reason": "主要职责位于本领域，相关机制双链引用，导读与地图提供入口",
+      "content_sha256": "a153d33d7605020515287bc8b8491405fed9cca2a246d3861bdcbbf5399cb458",
       "related_topics": [
         "16_编程与数据结构/内存布局与分配",
         "16_编程与数据结构/算法设计",
@@ -4701,13 +4719,13 @@
     {
       "path": "知识库/19_Gameplay与游戏框架/输入与动作状态.md",
       "current_title": "输入与动作状态",
-      "primary_question": "如何从输入请求推进角色动作并驱动表现",
+      "primary_question": "如何将设备输入变成按逻辑Tick消费的动作请求与状态",
       "current_domain": "19_Gameplay与游戏框架",
       "proposed_domain": "19_Gameplay与游戏框架",
       "category_review": "PASS",
-      "adoption_status": "最终归属已采用",
-      "reason": "主归属19_Gameplay与游戏框架；相关主题保留前置与后续专篇，新增机制落在“跳跃许可与输入消费”。",
-      "content_sha256": "134c8cb4ebc63054e53aaae38ef3328ccf343d4c022af45a1761e59192d7d615",
+      "adoption_status": "已采用",
+      "reason": "主要职责位于本领域，相关机制双链引用，导读与地图提供入口",
+      "content_sha256": "a3a84fd61479d1c75603e855c26d570ebe2539e7e896ce43a4f8b558d191292e",
       "related_topics": [
         "01_数学与采样/空间变换#二维精灵的枢轴与投影",
         "18_游戏物理与模拟/刚体物理求解#固定时间步与累加器",
@@ -6293,6 +6311,105 @@
       "reason": "主问题属于原领域的独立机制",
       "content_sha256": "9b914f65997d431be17a8258fd559a3ed3b11ebaedf8d6c752a58da1298e2370",
       "fullread_review": "references/fullread-batch-03-2026-10-24.md"
+    },
+    {
+      "path": "知识库/09_动画系统/Motion Matching.md",
+      "primary_question": "如何用一致的特征契约选择连续且符合意图的动画播放位置",
+      "current_title": "Motion Matching",
+      "current_domain": "09_动画系统",
+      "proposed_domain": "09_动画系统",
+      "category_review": "PASS",
+      "content_sha256": "fd55a4c31f2eabe94aed7fd7b4c529d98923215585ed909c8d7d203d4d21d59f",
+      "reason": "主要职责位于本领域，相关机制双链引用，导读与地图提供入口",
+      "adoption_status": "已采用"
+    },
+    {
+      "path": "知识库/09_动画系统/Distance Matching.md",
+      "primary_question": "如何根据实际位移或剩余距离反求动画播放时间",
+      "current_title": "Distance Matching",
+      "current_domain": "09_动画系统",
+      "proposed_domain": "09_动画系统",
+      "category_review": "PASS",
+      "content_sha256": "04b40547bd1b7edcba8588addabe22035eae7f8065d44fface8d9a7a343da477",
+      "reason": "主要职责位于本领域，相关机制双链引用，导读与地图提供入口",
+      "adoption_status": "已采用"
+    },
+    {
+      "path": "知识库/09_动画系统/动画惯性化.md",
+      "primary_question": "如何在目标动作立即接管时保持位置与速度的过渡连续",
+      "current_title": "动画惯性化",
+      "current_domain": "09_动画系统",
+      "proposed_domain": "09_动画系统",
+      "category_review": "PASS",
+      "content_sha256": "5efa02a0f9104d22baf637d547db9c0fb9e3bec0143b63cadcf7c10cf2bc4a43",
+      "reason": "主要职责位于本领域，相关机制双链引用，导读与地图提供入口",
+      "adoption_status": "已采用"
+    },
+    {
+      "path": "知识库/09_动画系统/Unreal动画层与节点更新.md",
+      "primary_question": "如何将UE动画状态层实现资产配置和安全数据更新连接起来",
+      "current_title": "Unreal动画层与节点更新",
+      "current_domain": "09_动画系统",
+      "proposed_domain": "09_动画系统",
+      "category_review": "PASS",
+      "content_sha256": "a59e487a8d81591082bb37362bc763f25a1b0c364abd33913ad13611461b2dbd",
+      "reason": "主要职责位于本领域，相关机制双链引用，导读与地图提供入口",
+      "adoption_status": "已采用"
+    },
+    {
+      "path": "知识库/09_动画系统/接触式交互动画.md",
+      "primary_question": "如何用环境锚点与动作检索完成可取消的接触交互",
+      "current_title": "接触式交互动画",
+      "current_domain": "09_动画系统",
+      "proposed_domain": "09_动画系统",
+      "category_review": "PASS",
+      "content_sha256": "fb4117d3ae0b23a5ea54414525596601c87fcc88d08d19221f6f17d9ca3a8c66",
+      "reason": "主要职责位于本领域，相关机制双链引用，导读与地图提供入口",
+      "adoption_status": "已采用"
+    },
+    {
+      "path": "知识库/09_动画系统/学习型角色动画.md",
+      "primary_question": "PFNN与Learned Motion Matching分别怎样表达和推进角色运动",
+      "current_title": "学习型角色动画",
+      "current_domain": "09_动画系统",
+      "proposed_domain": "09_动画系统",
+      "category_review": "PASS",
+      "content_sha256": "a31f4d4095cc3d750fc98f39bf523fca0ddbe1d603917d7d549408efc4447a99",
+      "reason": "主要职责位于本领域，相关机制双链引用，导读与地图提供入口",
+      "adoption_status": "已采用"
+    },
+    {
+      "path": "知识库/09_动画系统/动画数据采集与标注.md",
+      "primary_question": "如何为数据驱动动画提供覆盖完整且空间一致的动作与接触标签",
+      "current_title": "动画数据采集与标注",
+      "current_domain": "09_动画系统",
+      "proposed_domain": "09_动画系统",
+      "category_review": "PASS",
+      "content_sha256": "2c17d0e261267c7ad735fc0d116070875c6e7d5eb5e22953a7628cf3396a3644",
+      "reason": "主要职责位于本领域，相关机制双链引用，导读与地图提供入口",
+      "adoption_status": "已采用"
+    },
+    {
+      "path": "知识库/09_动画系统/蒙皮修形.md",
+      "primary_question": "如何用姿态驱动残差或学习模型修正基础蒙皮的形状误差",
+      "current_title": "蒙皮修形",
+      "current_domain": "09_动画系统",
+      "proposed_domain": "09_动画系统",
+      "category_review": "PASS",
+      "content_sha256": "cf4ac54ac75b6f53bb815419626457ed12c01ed8da64b9c3c4985955961c2714",
+      "reason": "主要职责位于本领域，相关机制双链引用，导读与地图提供入口",
+      "adoption_status": "已采用"
+    },
+    {
+      "path": "知识库/16_编程与数据结构/C++模板与转发.md",
+      "primary_question": "如何在模板包装中保留值类别并选择合法的泛型操作",
+      "current_title": "C++模板与转发",
+      "current_domain": "16_编程与数据结构",
+      "proposed_domain": "16_编程与数据结构",
+      "category_review": "PASS",
+      "content_sha256": "4a9f793a5a13ec9a34adcd1029825f0c66f45312acf5a530b7d215d7bd846fc9",
+      "reason": "主要职责位于本领域，相关机制双链引用，导读与地图提供入口",
+      "adoption_status": "已采用"
     }
   ],
   "proposed_counts": {
