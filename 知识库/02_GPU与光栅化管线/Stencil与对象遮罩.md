@@ -1,6 +1,6 @@
 # Stencil与对象遮罩
 
-一个遮罩效果单独运行正常，和别的效果组合以后却把对象裁掉，先看它们是否改写了同一模板位。Stencil保存有限标签，比较和写入规则共同决定像素能否通过。把位分配、深度失败操作和清理时机对应起来，才能解释多对象与多效果的覆盖。
+多个遮罩组合后裁掉目标对象，通常源于模板位相互覆写。先对齐 8 位模板的位段分配、读/写掩码以及 `sfail`/`dpfail`/`dppass` 更新时机，才能避免通道间状态污染。
 
 ## Stencil
 
@@ -33,9 +33,10 @@ Stencil可在允许提前测试的条件下减少着色，但附件访问与状�
 
 模板通常只有 8 位，所有系统共享，因此位分配必须全局规划。一种常见结构是低位留给临时标记（如光体积），高位段编码对象大类。
 
-数值的**排列顺序**可以用来减少比较次数。若角色、普通物体、地形依次取递增值，一次 `GreaterEqual` 比较配合适当的读掩码就能同时覆盖这三类，而把天空这类取更高值的对象排除在外：
+数值的**排列顺序**可以用来减少比较次数。若角色、普通物体、地形依次取递增值，一次 `GreaterEqual` 比较配合适当的读掩码就能同时覆盖这三类，而把天空这类取更高值的对象排除在外（输入 8 位模板值与 `readMask`/`reference`，输出布尔通过结果）：
 
 ```text
+// @title: 高 4 位对象大类编码与 GreaterEqual 区间筛选示例 | 掩码规则示例
 Character = 0x10
 Lit       = 0x20
 Terrain   = 0x30
@@ -55,9 +56,10 @@ readMask = 0xF0, reference = 0x30, compare = GreaterEqual
 
 模板失败时执行 `sfail`；模板通过但深度失败时执行 `dpfail`；两者都通过时执行 `dppass`。选中Replace分支后仍受写掩码约束。对象分类通常只在深度通过时写入，否则后方对象会覆盖前方表面的类别。
 
-以下 C++ 机制片段以 8 位模板的高 4 位对象类别掩码与低 4 位局部效果掩码为输入，通过写掩码隔离几何分类写入与局部标记清理：
+以下 C++ 机制片段以 8 位模板的高 4 位对象类别掩码与低 4 位局部效果掩码为输入（基于 OpenGL 状态接口），通过写掩码隔离几何分类写入与局部标记清理：
 
 ```cpp
+// @title: 隔离高 4 位对象分类写入与低 4 位局部模板清理 | C++ 机制片段
 constexpr uint8_t kCategoryMask    = 0xF0; // 高 4 位：全局对象大类
 constexpr uint8_t kLocalEffectMask = 0x0F; // 低 4 位：光体积/描边等临时标记
 constexpr uint8_t kCatCharacter    = 0x10;
@@ -81,6 +83,8 @@ void ClearLocalStencilBits(uint8_t localMask) {
 }
 ```
 
+下面的流程图完整追踪了单个样本如何经模板比较、深度测试选择对应更新操作，并最终受写掩码按位合成写回 Stencil Buffer。
+
 ```mermaid
 flowchart TD
     In["输入样本\n(旧模板值 s, 参考值 ref, 读掩码 rMask, 写掩码 wMask)"] --> ST{"模板测试\n(ref AND rMask) op (s AND rMask)"}
@@ -94,12 +98,14 @@ flowchart TD
     Mask --> Out["写回 Stencil Buffer\n(仅更新 wMask 为 1 的位)"]
     DPPass -->|"样本可见"| Color["继续着色与颜色及深度写入"]
 ```
+*Fig. 01 · 流程图：模板测试与深度测试分支选择 sfail/dpfail/dppass 候选值，并按写掩码合成回写 8 位模板缓冲。*
 
 ### 模板描边的执行顺序
 
-模板描边需要两次绘制同一对象。第一遍正常绘制并把可见样本的模板值写成 1；第二遍略微放大几何，只在模板值不为 1（`GL_NOTEQUAL`）的位置输出描边颜色：
+模板描边需要两次绘制同一对象。以下 C++ 片段在当前有效 OpenGL 上下文与已绑定带模板 FBO 中运行，以正常材质 Pass 与法线扩张 Pass 为输入，将两遍描边结果写入当前颜色与共享深度模板附件：
 
 ```cpp
+// @title: 独立演示通道下的两遍模板描边状态配置 | C++ 机制片段
 // 独立演示通道独占8位模板；FBO已具备模板附件；关闭Scissor以清理整个附件
 glDisable(GL_SCISSOR_TEST);
 glStencilMask(0xFF);
@@ -144,6 +150,7 @@ glDisable(GL_STENCIL_TEST);
 以下 HLSL 诊断视图参考实现以屏幕像素坐标 `SV_Position` 和只读模板纹理（`.g` 分量承载 8 位模板值）为输入，将高 4 位对象分类与低 4 位局部标记叠加着色输出：
 
 ```hlsl
+// @title: 解码模板纹理高 4 位大类与低 4 位局部标记以排查覆写 | HLSL 诊断视图参考实现
 // 诊断视图：解码 DXGI_FORMAT_X24_TYPELESS_G8_UINT 模板纹理的高/低 4 位
 Texture2D<uint2> g_StencilSRV : register(t0); // .g 分量保存 8 位模板值
 

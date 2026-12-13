@@ -1,6 +1,9 @@
 # Draw Call与合批
 
-Frame Debugger里的Draw数量减少了，GPU时间却没变，说明原瓶颈可能不在提交。合批改变命令与状态组织，实例化仍会为每个实例处理顶点和像素。把CPU准备、Draw、实例数据与覆盖分开计量，再比较静态、动态、SRP和实例路径。
+Frame Debugger 中的绘制次数减少，GPU 耗时却没变。合批能减少 CPU 提交工作，顶点处理和像素覆盖仍取决于画面里实际绘制的几何。
+
+例如 8 个物体共享一份含 100 个顶点的网格。每个物体独立提交一次需要 8 次绘制，实例化可以把它们放进 1 次绘制。
+在每个实例都可见、每个顶点处理一次的假设下，两条路径都要处理 800 个顶点。排查收益时应分开计量 CPU 提交和 GPU 着色。
 
 ## 绘制状态
 
@@ -16,6 +19,8 @@ GPU 执行后，还要处理顶点、光栅化、像素着色器、深度和混�
 
 ## 状态切换成本
 
+### 状态复用与排序
+
 连续 Draw 如果共享着色器、材质状态和资源布局，CPU 和 GPU 更容易复用状态。频繁切换管线、渲染目标、Descriptor 和纹理会增加验证、缓存失效或管线空泡。
 
 渲染排序经常同时考虑：
@@ -26,9 +31,12 @@ GPU 执行后，还要处理顶点、光栅化、像素着色器、深度和混�
 
 这些目标可能冲突，需要按场景权衡。
 
+### 排序键的字段分配
+
 下面的最小参考实现演示 64 位渲染排序键的位域打包（输入 `viewDepthNorm` 为归一化线性视图深度 $[0, 1]$，`psoId` 与 `materialId` 为 16 位索引；不透明物体优先按 PSO 与材质聚合后再由近到远排序，透明物体优先由远到近排序以保障混合顺序）：
 
 ```cpp
+// @title: 定义绘制排序字段并编码公共高位 | C++ 机制片段
 struct DrawSortInput {
     uint8_t  passId;        // 渲染通道编号（高 4 位）
     bool     transparent;   // 透明通道标记
@@ -42,6 +50,12 @@ uint64_t BuildDrawSortKey(const DrawSortInput& in)
     uint32_t qDepth = static_cast<uint32_t>(std::clamp(in.viewDepthNorm, 0.0f, 1.0f) * 65535.0f);
     uint64_t key = (static_cast<uint64_t>(in.passId & 0x0Fu) << 60)
                  | (static_cast<uint64_t>(in.transparent ? 1u : 0u) << 59);
+```
+
+余下的位数由混合顺序决定。不透明绘制优先聚合同类状态，透明绘制优先按深度从远到近排列。
+
+```cpp
+// @title: 按表面类型打包材质与深度排序键 | C++ 机制片段
     if (!in.transparent) {
         // 不透明：PSO -> 材质 -> 近到远深度（兼顾状态复用与 Early-Z）
         key |= (static_cast<uint64_t>(in.psoId) << 43)
@@ -60,7 +74,7 @@ uint64_t BuildDrawSortKey(const DrawSortInput& in)
 
 ## 静态合批
 
-把静态网格变换到统一空间并合并缓冲，减少提交。
+把静态网格变换到统一空间并合并缓冲，可以减少缓冲绑定操作。实际绘制次数还取决于材质、可见性与引擎的批次组织。
 
 优点：
 
@@ -99,17 +113,17 @@ Unity SRP Batcher 的重点是减少相同着色器 Variant 间材质常量设�
 | SRP Batcher | 材质常量与状态准备开销 | 相同着色器 Variant | 材质多样、网格各异的普通场景 |
 | GPU Instancing | Draw Call | 相同网格与材质 | 同屏大量相同网格 |
 
-同屏有大量相同网格时，GPU Instancing 实打实地减少 Draw Call 数量，可能比只减少状态准备更有价值，结果由网格、实例、材质与设备计时决定。
+同屏有大量相同网格时，GPU Instancing 能减少 Draw Call 数量，可能比只减少状态准备更有价值，结果由网格、实例、材质与设备计时决定。
 
 关键在于两者**不能同时作用于同一对象**，且在特定Unity/SRP版本与Renderer路径中存在优先关系，示意为：
 
-```text
-SRP Batcher > GPU Instancing > Dynamic Batching
-```
+在这里讨论的渲染路径下，先检查 SRP Batcher 的适用条件，再检查 GPU Instancing，最后检查动态合批。
 
-这意味着在启用 SRP Batcher 的项目中，兼容 SRP Batcher 的着色器不会走 Instancing 路径——即使场景中确实有几千个相同的网格。想让这批对象走 Instancing，需要主动让其着色器不满足 SRP Batcher 的兼容条件。
+在上述自动选择路径中，即使有几千个相同网格，兼容的 Renderer 也可能优先进入 SRP Batcher。若要测试该路径下的实例化，可让目标着色器退出 SRP Batcher 的兼容范围，再复查实际绘制命令。
 
-这是一个容易踩的坑：开发者为大量重复物体写好 Instancing 支持，却发现 Frame Debugger 显示它们走的是 SRP Batcher，Draw Call 数毫无变化。
+测试时，在 Frame Debugger 中选中连续的重复物体，核对它们各自的绘制类型与实例数。
+
+沿着静态网格、着色器兼容性和逐实例数据三个条件走一遍，找出哪条路径合并了绘制，哪条路径复用了材质状态。
 
 ```mermaid
 flowchart TD
@@ -139,6 +153,8 @@ flowchart TD
     Dyn -->|"否"| Single
 ```
 
+*Fig. 01 · 流程图：按网格、材质和可见性数据选择合批与实例化方案，实际路径由对应引擎版本和渲染配置决定。*
+
 可先检查目标 URP 版本中所用着色器的 SRP Batcher 兼容状态，再比较 CPU 提交时间。大量同网格、同材质对象适合评估实例化，但最终选择取决于可见实例数、材质变体、剔除粒度和数据上传成本。
 
 本节自动 Renderer 路径的优先关系以 Unity 6000.0 的 GPU Instancing 文档为范围。显式 `Graphics.RenderMeshInstanced`、间接绘制及其他批渲染入口各自遵循独立的调度规则，需与自动 Renderer 路径的优先关系分别评估。验证时保留实际调用入口、渲染管线与着色器兼容原因，再解释 Draw 数量。
@@ -158,6 +174,7 @@ CPU 可以用一次 Instanced Draw 提交多个实例，主要收益体现在减
 顶点着色器可以使用系统提供的实例ID 索引实例缓冲。下面的例子让一个网格共享顶点数据，只为每个实例读取一份变换和颜色：
 
 ```hlsl
+// @title: 按实例编号读取变换矩阵和颜色 | HLSL 机制片段
 StructuredBuffer<float4x4> ObjectToWorld : register(t0);
 StructuredBuffer<float4> InstanceColor : register(t1);
 
@@ -183,6 +200,7 @@ Draw 的 `startInstance`、缓冲中的基址和 `SV_InstanceID` 语义需要按
 下面的机制片段演示以 32 字节紧凑 TRS 结构替代 64 字节 4x4 矩阵的实例数据布局与着色器解码（输入 `posOS` 为模型空间坐标，单位为米；`posScale.xyz` 为世界空间平移、`posScale.w` 为统一正缩放，`rotQuat` 为 `(x, y, z, w)` 旋转四元数并带零长度归一化保护）：
 
 ```hlsl
+// @title: 定义紧凑实例布局与四元数旋转 | HLSL 机制片段
 struct CompactInstanceTRS
 {
     float4 posScale; // xyz: 世界空间位置（米）, w: 统一正缩放系数
@@ -197,7 +215,12 @@ float4 SafeNormalizeQuat(float4 q)
     // 零长度四元数保护，避免异常实例数据产生 NaN
     return (lenSq > 1e-8) ? (q * rsqrt(lenSq)) : float4(0.0, 0.0, 0.0, 1.0);
 }
+```
 
+从实例记录读取统一缩放、旋转和平移。顶点位置需要平移，方向向量只取旋转部分。
+
+```hlsl
+// @title: 将实例局部顶点变换到世界空间 | HLSL 机制片段
 float3 TransformPositionByTRS(float3 posOS, CompactInstanceTRS inst)
 {
     float4 q = SafeNormalizeQuat(inst.rotQuat);
@@ -251,6 +274,7 @@ GPU Culling 后把可见实例数量和参数直接写入 Indirect Argument 缓�
 下面的机制片段展示 GPU 视锥剔除并紧凑写入间接绘制参数的 Compute 阶段（输入包围球位于世界空间且半径单位为米，6 个视锥平面法线朝向视锥内部；调用前须在 CPU 或前置 Clear Pass 中将 `IndirectArgs[0].instanceCount` 归零，调用后须插入 `UAV -> IndirectArgument` 屏障）：
 
 ```hlsl
+// @title: 绑定实例包围球、可见列表与间接绘制参数 | HLSL 机制片段
 struct InstanceBounds { float3 centerWS; float radius; };
 struct DrawIndexedIndirectArgs {
     uint indexCountPerInstance;
@@ -264,7 +288,12 @@ cbuffer CullParams : register(b0) { float4 FrustumPlanes[6]; uint TotalInstances
 StructuredBuffer<InstanceBounds>      AllBounds          : register(t0);
 RWStructuredBuffer<uint>              VisibleInstanceIds : register(u0);
 RWStructuredBuffer<DrawIndexedIndirectArgs> IndirectArgs : register(u1);
+```
 
+先将实例计数清零。每个通过六个视锥面测试的实例以原子加法取得唯一写入位置。
+
+```hlsl
+// @title: 剔除视锥外实例并紧凑写入可见编号 | HLSL 机制片段
 [numthreads(64, 1, 1)]
 void CSCullAndCompact(uint3 tid : SV_DispatchThreadID)
 {

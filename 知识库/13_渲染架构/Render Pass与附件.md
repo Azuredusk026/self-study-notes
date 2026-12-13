@@ -1,6 +1,9 @@
 # Render Pass与附件
 
-接入全屏效果后出现颜色被清空或深度失效，根因通常在于通道边界的附件加载与存储契约未声明清晰，与滤波公式本身无关。Render Pass把这段执行范围里的颜色、深度和模板联系起来。先问开始要读什么、结束谁还要用，再确定load/store、格式和样本数。
+叠加效果只改了局部像素，画面其余区域却被清空。渲染通道开始时要保留哪些旧内容，取决于本次写入覆盖的范围。
+
+例如一张 4 × 4 的附件有 16 个像素，裁剪矩形只允许中间 2 × 2 的区域写入。
+若开始时丢弃整张附件，结束时仍有 12 个像素没有定义。后续需要整张图，就要事先保留或初始化这 12 个像素。
 
 ## 附件契约
 
@@ -10,11 +13,17 @@
 
 加载与存储的选择来自消费者。需要叠加已有颜色时必须 load 或先准备底色；整张完整覆盖可以允许丢弃旧内容。仅当后续通道及回读路径均无消费需求时，才可将附件结束操作设为丢弃，深度拷贝、后处理和回读均属于有效使用者。
 
+沿两条标有 Store 的箭头寻找后续读取者。第一份颜色由后处理读取，第二份由显示系统读取。
+
 ```mermaid
 flowchart TD
     A["通道 A: 清除颜色与深度并写入场景"] -->|"Store: 保留场景颜色供采样"| B["通道 B: 读取场景颜色并写入后处理结果"]
     B -->|"Store: 保留最终呈现颜色"| C["显示系统: 呈现输出"]
 ```
+
+*Fig. 01 · 流程图：场景和后处理通道各自保留下一阶段需要的附件内容。*
+
+### 局部写入与初始化
 
 “完整覆盖”还受 viewport、scissor、裁剪和深度测试影响。全屏三角形只覆盖一个小 scissor 时，附件其他区域仍未初始化；如果后续要采样整张纹理，必须先清除或由其他写入覆盖这些像素。将目标预填成洋红色，再执行该通道，可以直接发现错误的丢弃声明。
 
@@ -35,6 +44,7 @@ flowchart TD
 以下机制片段面向Vulkan 1.3；创建设备时须显式查询并启用dynamicRendering特性开关，仅声明Vulkan 1.3 API版本不足以开启该功能。片段只描述颜色附件开始信息。进入前已将图像转换到指定布局；之后还需要绘制、结束和后续资源同步。
 
 ```cpp
+// @title: 在 Vulkan 动态渲染中清除并保留颜色附件 | C++ 机制片段
 VkRenderingAttachmentInfo color{};
 color.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
 color.imageView = colorView;
@@ -60,6 +70,7 @@ vkCmdEndRendering(commandBuffer);
 OpenGL 帧缓冲绑定颜色和深度附件，DSA 接口直接指定修改对象。下例输入已创建的纹理，输出完整的帧缓冲对象；使用 OpenGL 4.5 或相应扩展。
 
 ```cpp
+// @title: 创建 OpenGL 帧缓冲并检查附件完整性 | C++ 机制片段
 GLuint framebuffer = 0;
 glCreateFramebuffers(1, &framebuffer);
 glNamedFramebufferTexture(framebuffer, GL_COLOR_ATTACHMENT0, colorTexture, 0);
@@ -81,11 +92,14 @@ if (status != GL_FRAMEBUFFER_COMPLETE)
 
 Tile GPU 在片上处理一块画面的附件。保留同一执行范围内的结果可以减少主存往返，但附件数量、样本数和总字节会限制片上容量。要求采样邻域的后处理通常需要已物化的图像内容，可能打断片上复用。
 
+### 多样本解析
+
 MSAA resolve 把多样本结果转换为单样本资源。普通颜色 resolve、深度 resolve 和具体样本规则有不同支持条件。分辨率、样本数和切片必须与相机目标匹配。
 
 下面的机制片段演示 Vulkan 1.3 下配合 Tile GPU 片上 MSAA Resolve 与瞬态深度的动态渲染通道配置（输入 `targetExtent` 与 `renderArea` 单位均为像素，`depthClear` 为归一化深度清除值 `[0, 1]`；多样本颜色源在通道末 Resolve 至单样本目标 `resolveColorView` 后通过 `STORE_OP_DONT_CARE` 丢弃，减少外存写回）：
 
 ```cpp
+// @title: 设置多样本颜色附件与单样本解析目标 | C++ 机制片段
 bool BeginTileFriendlyMsaaPass(VkCommandBuffer cmd, VkExtent2D targetExtent, VkRect2D renderArea,
                                VkImageView msaaColorView, VkImageView resolveColorView,
                                VkImageView msaaDepthView, bool keepDepthForLater, float depthClear)
@@ -104,7 +118,12 @@ bool BeginTileFriendlyMsaaPass(VkCommandBuffer cmd, VkExtent2D targetExtent, VkR
     color.resolveImageView   = resolveColorView;
     color.resolveImageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
     color.clearValue.color   = {{0.0f, 0.0f, 0.0f, 1.0f}};
+```
 
+颜色解析结果需要留给后续通道。深度若只供当前通道测试，结束时就可以丢弃多样本深度。
+
+```cpp
+// @title: 配置临时深度附件并开始渲染 | C++ 机制片段
     VkRenderingAttachmentInfo depth{ VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO };
     depth.imageView               = msaaDepthView;
     depth.imageLayout             = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
@@ -123,9 +142,13 @@ bool BeginTileFriendlyMsaaPass(VkCommandBuffer cmd, VkExtent2D targetExtent, VkR
 
 ## 采样快照与反馈回路
 
+### 读写目标分离
+
 普通全屏效果采样源颜色并写入另一子资源。需要保留原图时先建立快照；连续效果可在兼容资源间交替读写，是否能省拷贝由后续消费者决定。
 
-Framebuffer Fetch或附件反馈扩展允许的访问受限于专门的API能力与同步契约，常规路径须通过独立快照或交替资源避免同资源无同步反馈。图必须知道真实读写，才能生成同步与分配。
+### 附件反馈的限制
+
+Framebuffer Fetch 或附件反馈扩展允许的访问受限于专门的API能力与同步契约，常规路径须通过独立快照或交替资源避免同资源无同步反馈。图必须知道真实读写，才能生成同步与分配。
 
 ## 验证方法
 

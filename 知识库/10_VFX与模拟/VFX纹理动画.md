@@ -4,6 +4,8 @@
 
 ## Flipbook
 
+### 图集索引与帧间混合
+
 Flipbook 把多帧烟、火或爆炸打包进一张图集。给定列数 $C$、行数 $R$ 和帧索引 $f$：
 
 $$
@@ -19,7 +21,7 @@ $$
 以下 HLSL 机制片段演示左上起点图集的相邻帧混合采样：输入局部坐标 `localUV` 位于 $[0,1]^2$，`gridSize` 为列数与行数 `(C, R)`，`frameFloat` 为连续浮点帧号，`padUV` 为单格内部收缩边距（归一化单格比例，用于抑制双线性过滤跨格串色）。
 
 ```hlsl
-// 机制片段：Flipbook 相邻帧混合与单格边距收紧
+// @title: 采样左上起点 Flipbook 图集并混合相邻帧 | HLSL 机制片段
 float4 SampleFlipbookBlended(
     Texture2D atlasTex, SamplerState linearClamp,
     float2 localUV, uint2 gridSize, float frameFloat, float padUV)
@@ -30,7 +32,7 @@ float4 SampleFlipbookBlended(
     uint idx1 = (idx0 + 1u) % totalFrames;
     float blendT = frac(wrappedFrame);
 
-    float2 safeUV = lerp(padUV, 1.0 - padUV, saturate(localUV));
+    float2 safeUV = lerp(padUV, 1.0 - padUV, saturate(localUV)); // 内缩单格 UV 防止跨格 Mip 串色
     float2 cellScale = 1.0 / (float2)gridSize;
 
     float2 cell0 = float2(idx0 % gridSize.x, idx0 / gridSize.x);
@@ -47,6 +49,8 @@ float4 SampleFlipbookBlended(
 
 ## 极坐标 UV、流向与噪声
 
+### 多尺度噪声与选型对比
+
 圆形冲击波可把中心化 UV 转为极坐标：半径控制环形推进，角度控制沿圆周的纹理采样。
 
 流向图用 RG 表示二维流向，按时间偏移 UV。单次滚动在周期重置时会跳变；常用两组相差半周期的采样，再用三角权重交叉淡入淡出。
@@ -60,10 +64,12 @@ float4 SampleFlipbookBlended(
 
 多层噪声会增加采样和 Alias，应为远距离准备简化版本。
 
-以下 HLSL 机制片段演示环形冲击波的极坐标 UV 映射与接缝 Mip 保护：输入 `[0,1]^2` 局部纹理坐标 `uv`、径向推进量 `radialOffset` 与圆周重复数 `angleTiles`，通过比较半周错位方位角的屏幕导数消除 `atan2` 跳变线上的 Mip 伪影。
+### 极坐标映射与导数保护
+
+以下 HLSL 机制片段演示环形冲击波的极坐标 UV 映射与接缝 Mip 保护：输入 `[0,1]^2` 局部纹理坐标 `uv`、径向推进量 `radialOffset` 与圆周重复数 `angleTiles`（无量纲），输出经中心遮罩与导数修正后的纹理采样值，通过比较半周错位方位角的屏幕导数消除 `atan2` 跳变线上的 Mip 伪影。
 
 ```hlsl
-// 机制片段：极坐标 UV 冲击波映射与 atan2 接缝导数保护（归一化 UV 空间）
+// @title: 极坐标 UV 冲击波映射与接缝 Mip 导数保护 | HLSL 机制片段
 float4 SamplePolarShockwave(
     Texture2D noiseTex, SamplerState linearWrap,
     float2 uv, float radialOffset, float angleTiles, float radialScale)
@@ -100,6 +106,10 @@ float4 SamplePolarShockwave(
 
 ## 双相流动
 
+### 半周期相位交叉原理
+
+双相流动使用两路相差半个周期的 UV 采样与互补三角权重，在单路周期回绕瞬间把跳变采样权重压到零。下图展示了从输入时间与流向到双相采样、权重计算与最终混合的数据流。
+
 ```mermaid
 flowchart LR
     Input["输入: UV、flow、time"] --> P0["相位 0\nphase0 = frac(time)"]
@@ -113,12 +123,14 @@ flowchart LR
     S1 --> Mix
     W1 --> Mix
 ```
+*Fig. 01 · 机制示意图：双相流向图的两路半周期 UV 采样与三角权重互补混合流程。*
 
-伪代码输入UV、二维流向和时间，两个相位用周期权重交叉淡化，避免单次回绕跳变。
+以下伪代码输入归一化 UV 坐标、每周期二维流向向量 `flow`（UV 单位）与周期时间 `time`（无量纲周期数），输出按互补三角权重混合后的采样颜色。
 
 ```text
+// @title: 计算双相流向偏移与互补三角权重 | 伪代码
 phase0 = frac(time)
-phase1 = frac(time+0.5)
+phase1 = frac(time+0.5) // 错位半个周期以遮盖回绕跳变
 c0 = Sample(uv-flow*phase0)
 c1 = Sample(uv-flow*phase1)
 weight0 = 1 - abs(2*phase0 - 1)
@@ -126,14 +138,16 @@ weight1 = 1 - abs(2*phase1 - 1)
 color = c0*weight0 + c1*weight1
 ```
 
-例如周期时间0.25时，两相位为0.25、0.75，权重均为0.5；时间到1时第一相位从接近1跳回0，但它的权重同时趋零，第二相位为0.5且权重为1，遮住了第一份UV的跳变。这要求纹理采样本身在第二相位附近连续，资产里的UV缝仍须单独处理。
+例如周期时间 0.25 时，两相位为 0.25、0.75，权重均为 0.5；时间到 1 时第一相位从接近 1 跳回 0，但它的权重同时趋零，第二相位为 0.5 且权重为 1，遮住了第一份 UV 的跳变。这要求纹理采样本身在第二相位附近连续，资产里的 UV 缝仍须单独处理。
 
 每个相位在回绕到零时权重同步降至零，该相位的纹理坐标跳变被权重完全屏蔽。两组相差半周期，三角权重之和为一；若改成两个任意正弦权重，必须重新归一化，否则整张纹理会周期性明暗。这里 `time` 表示已乘流动频率的周期数，`flow` 表示每周期的 UV 位移。
 
-以下 HLSL 参考实现演示双相流向图采样与相位权重归一化：输入归一化纹理坐标 `uv`、已乘频率的周期时间 `cycleTime`、单周期最大 UV 偏移幅度 `flowStrength`（无量纲 UV 单位）及流向贴图 `flowMap`（RG 通道以 `[0,1]` 编码二维流向），用错位半周期的两路采样消除周期回绕跳变。
+### 流向图解码与混合实现
+
+以下 HLSL 参考实现演示双相流向图采样与相位权重归一化：输入归一化纹理坐标 `uv`、已乘频率的周期时间 `cycleTime`、单周期最大 UV 偏移幅度 `flowStrength`（无量纲 UV 单位）及流向贴图 `flowMap`（RG 通道以 `[0,1]` 编码二维流向），输出混合后的纹理颜色。
 
 ```hlsl
-// 参考实现：双相流向图采样、RG 解码与半周期三角权重混合（归一化 UV 空间）
+// @title: 解码流向图 RG 通道并执行双相三角混合 | HLSL 最小参考实现
 float4 SampleDualPhaseFlow(
     Texture2D colorTex, Texture2D flowMap, SamplerState linearWrap,
     float2 uv, float cycleTime, float flowStrength, float flowJumpBias)

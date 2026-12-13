@@ -1,6 +1,9 @@
 # Unity对象生命周期
 
-Unity对象比较为null时，C#包装引用仍可能存在，因为原生对象已经销毁。创建与Destroy涉及引擎注册、回调和资源引用，其语义远超出普通C#的new分配与托管GC回收。理解两层身份才能正确判断释放与复用。
+销毁 Unity 对象后，脚本仍可能留着它的 C# 包装对象。判断原生对象能否继续使用时，要区分 Unity 的空值比较和托管引用检查。
+
+假设 2 个变量指向同一个游戏对象，脚本通过其中 1 个变量调用 `Destroy`。等引擎完成销毁，2 个变量都失去了可用的原生对象。
+在没有重新赋值的情况下，这 2 个变量仍引用同一个托管包装对象。此时 Unity 的 `== null` 返回真，`ReferenceEquals` 与空引用比较却返回假。
 
 ## 版本与对象身份
 
@@ -31,7 +34,9 @@ GPU资源是否在此刻创建或上传取决于资产与引擎状态，需结�
 
 ## Destroy 的成本
 
-Unity `Destroy`安排对象销毁。Unity 6000.0文档规定，实际销毁在当前Update循环结束以后、渲染以前发生；带延时参数时还要等待指定时间。销毁可能触发：
+### 请求销毁与实际销毁
+
+Unity 的 `Destroy` 安排对象销毁。Unity 6000.0文档规定，实际销毁在当前Update循环结束以后、渲染以前发生；带延时参数时还要等待指定时间。销毁可能触发：
 
 - `OnDisable`/`OnDestroy`；
 - 层级关系和子系统注销；
@@ -41,11 +46,14 @@ Unity `Destroy`安排对象销毁。Unity 6000.0文档规定，实际销毁在�
 
 `DestroyImmediate` 主要用于受控编辑器场景，运行时或遍历集合期间调用可能破坏状态。
 
+### 按帧安排销毁与句柄释放
+
 原生资产是否卸载还取决于其他引用、AssetBundle/Addressables Handle 和资源管理策略。
 
 以下 C# 机制片段展示按每帧配额分摊 `Object.Destroy` 并成对释放资源句柄的退场队列；输入 `maxPerFrame` 为单帧销毁上限，`releaseHandle` 负责归还关联资产句柄：
 
 ```csharp
+// @title: 把待销毁对象和句柄释放操作一起入队 | C# 机制片段
 public sealed class BudgetedDestroyQueue
 {
     private readonly struct PendingItem
@@ -62,7 +70,12 @@ public sealed class BudgetedDestroyQueue
         if (target != null || releaseHandle != null)
             _queue.Enqueue(new PendingItem(target, releaseHandle));
     }
+```
 
+每条记录都携带资源归还操作。主循环传入本帧预算，队列只处理配额内的记录，剩余对象留待后续帧处理。
+
+```csharp
+// @title: 按帧预算请求销毁并归还资源句柄 | C# 机制片段
     public int FlushBudget(int maxPerFrame)
     {
         int processed = 0;
@@ -78,7 +91,7 @@ public sealed class BudgetedDestroyQueue
 }
 ```
 
-下图概括了 `UnityEngine.Object` 从 `Instantiate` 创建、停用复用、`Destroy` 帧末原生释放到 CLR GC 回收的双层身份流转：
+从激活状态分别沿停用和销毁两条路径观察。对象池保留原生对象，销毁路径则把原生释放和托管回收分成两个时刻。
 
 ```mermaid
 flowchart TD
@@ -90,11 +103,17 @@ flowchart TD
     E -->|"C# 托管引用断开"| F["CLR GC 回收\n释放托管包装对象"]
 ```
 
+*Fig. 01 · 流程图：停用的实例可以再次激活，销毁后的包装对象要等托管引用断开后才可被垃圾回收。*
+
 ## 销毁后的有效性检查
 
-保存一个`UnityEngine.Object`引用，销毁它，再跨过销毁处理时机，能够观察两种身份的区别。以下C#协程片段放在一个持续存活的`MonoBehaviour`中；它只销毁自己创建的测试对象，不销毁协程宿主。
+### 核对原生对象和托管引用
+
+把这个协程放在持续存活的 `MonoBehaviour` 中。协程调用 `Destroy` 销毁测试对象，下一帧再用 Unity 的相等运算符和 C# 的引用比较检查同一个变量。
 
 ```csharp
+// @title: 在下一帧核对 Unity 对象的两种空值判断 | C# 机制片段
+// 保留托管引用，跨帧观察原生对象销毁。
 System.Collections.IEnumerator ProbeLifetime()
 {
     var target = new UnityEngine.GameObject("LifetimeProbe");
@@ -108,6 +127,8 @@ System.Collections.IEnumerator ProbeLifetime()
 
 协程保留包装引用，所以CLR仍能观察到它；Unity重载的比较还检查底层原生对象，因而判为无效。`?.`和`??`仅按C#托管引用空值语义求值，判断Unity对象有效性须使用Unity重载的空值比较。访问引擎属性以前显式判断Unity对象，可避免拿着尚存的包装引用调用已销毁对象。
 
+### 复用实例与异步回调
+
 对象停用后，托管包装与原生对象均保持存活，仅暂停激活状态与子系统参与。池中对象因此仍占有组件和资源，复用时要重置事件订阅、动画和物理状态，并按具体API管理协程和异步请求的结束。
 
 假设池中敌人E在第7次借出期间请求头像，请求尚未完成就归还；第8次借出又把同一对象分配给另一个敌人。旧请求完成时，E仍有效，Unity空值检查当然通过，却会把旧头像覆盖到新敌人。让借出代数每次递增，请求捕获7，完成时要求`target仍有效 && currentGeneration==7`。当前已为8就丢弃交付，并释放该请求自己的资源句柄。取消用于减少无用工作，代数检查用于拒绝迟到结果，二者承担不同职责。
@@ -115,6 +136,7 @@ System.Collections.IEnumerator ProbeLifetime()
 以下 C# 机制片段在对象池复用时递增借出代数 `_generation`，异步头像回调中同时校验 Unity 重载有效性、代数匹配与旧请求句柄释放：
 
 ```csharp
+// @title: 在对象池借出时更新实例代数 | C# 机制片段
 public sealed class PooledEnemyAvatar : UnityEngine.MonoBehaviour
 {
     private int _generation;
@@ -129,7 +151,12 @@ public sealed class PooledEnemyAvatar : UnityEngine.MonoBehaviour
         _activeAvatarHandle = null;
         gameObject.SetActive(false);
     }
+```
 
+加载请求捕获借出时的代数。结果返回时，只有原生对象仍然有效且代数一致，才能把头像交给当前实例。
+
+```csharp
+// @title: 核对异步头像所属的借出批次 | C# 机制片段
     public int CaptureGeneration() => _generation;
 
     public void OnAvatarLoaded(int capturedGen, UnityEngine.Texture2D tex, System.IDisposable reqHandle)
@@ -163,6 +190,7 @@ public sealed class PooledEnemyAvatar : UnityEngine.MonoBehaviour
 以下 C# 诊断参考实现以 `Stopwatch` 统计创建、激活与销毁耗时（单位毫秒），并输出托管引用与原生对象双层空值对比结果：
 
 ```csharp
+// @title: 创建实例并记录实例化耗时 | C# 机制片段
 public struct LifetimeAuditSample
 {
     public double InstantiateMs, ActivateMs, DestroyCallMs;
@@ -179,6 +207,12 @@ public static class LifetimeDiagnostics
         handle = UnityEngine.Object.Instantiate(prefab);
         double instMs = sw.Elapsed.TotalMilliseconds;
         sw.Restart();
+```
+
+下一段分别计时激活和销毁调用。销毁调用返回后还需跨过引擎处理销毁的时机，才能核对原生对象与托管包装的状态。
+
+```csharp
+// @title: 记录激活与销毁调用并在下一帧检查引用 | C# 机制片段
         handle.SetActive(true);
         double actMs = sw.Elapsed.TotalMilliseconds;
         sw.Restart();

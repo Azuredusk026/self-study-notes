@@ -36,6 +36,8 @@ $$
 
 ## 采样分布
 
+下面的流程图展示了几种核心采样策略如何从均匀随机数出发，经过测度统一与权重分配汇入多重重要性采样，请重点追踪面积密度向立体角密度的转换节点。
+
 ```mermaid
 flowchart LR
     U["均匀随机数 u, v ∈ [0, 1)"] --> S1["均匀半球\np = 1/(2π)"]
@@ -48,6 +50,7 @@ flowchart LR
     E2 --> MIS
     MIS --> Out["无偏积分均值\n标准差按 O(1/√N) 下降"]
 ```
+*Fig. 01 · 流程图：均匀随机数经半球映射与离散 CDF 逆变换后，统一转换至立体角测度并经 MIS 加权得到无偏积分均值。*
 
 ### 重要性采样
 
@@ -65,23 +68,30 @@ flowchart LR
 
 假设常量环境辐亮度为2、Lambert反照率为0.6。被积函数是`f(L)=0.6/π * 2 * NoL`，解析出射值为1.2。均匀半球的单样本贡献是`2.4*NoL`，随方向变化；余弦半球除以`NoL/π`后，每个有效样本恰好贡献1.2。方差降低来自密度消掉了方向变化，不能在除PDF后再次乘NoL。u严格小于1避免生成密度为零的地平线端点；更一般的采样器仍需明确处理零贡献和退化输入。
 
-以下是局部 `+Z` 半球采样与世界空间基底映射的 HLSL 机制片段：输入两路独立均匀随机数 `u`（严格限制在 `[0, 1)`）与世界空间单位法线 `normalWS`，输出世界空间采样方向及对应立体角密度 `pdf`（单位 `1/sr`）。
+以下 HLSL 片段构造局部正交基：输入世界空间单位法线 `n`，输出切线 `t` 与副切线 `b`，供后续局部半球样本映射至世界空间。
 
 ```hlsl
+// @title: 构建表面切线空间无分支正交基 | HLSL 机制片段
+void BuildOrthonormalBasis(float3 n, out float3 t, out float3 b)
+{
+    // 采用 Frisvad 无分支方法，输入法线 n 需预先单位化
+    float s = (n.z >= 0.0f) ? 1.0f : -1.0f;
+    float a = -1.0f / (s + n.z); // n.z < 0 时翻转符号避开奇异分母
+    float c = n.x * n.y * a;
+    t = float3(1.0f + s * n.x * n.x * a, s * c, -s * n.x);
+    b = float3(c, s + n.y * n.y * a, -n.y);
+}
+```
+
+把正交基构造与半球采样分离，可以让均匀半球、余弦加权与 GGX 微表面采样共用同一切线标架。以下 HLSL 片段输入两路独立均匀随机数 `u`（严格限制在 `[0, 1)`）与世界空间单位法线 `normalWS`，输出世界空间采样方向及对应立体角密度 `pdf`（单位 `1/sr`）：
+
+```hlsl
+// @title: 生成局部余弦加权方向并映射至世界空间 | HLSL 机制片段
 struct DirectionSample
 {
     float3 dirWS;
     float  pdf; // 单位: 1/sr
 };
-
-void BuildOrthonormalBasis(float3 n, out float3 t, out float3 b)
-{
-    float s = (n.z >= 0.0f) ? 1.0f : -1.0f;
-    float a = -1.0f / (s + n.z);
-    float c = n.x * n.y * a;
-    t = float3(1.0f + s * n.x * n.x * a, s * c, -s * n.x);
-    b = float3(c, s + n.y * n.y * a, -n.y);
-}
 
 DirectionSample SampleCosineHemisphere(float2 u, float3 normalWS)
 {
@@ -112,6 +122,7 @@ DirectionSample SampleCosineHemisphere(float2 u, float3 normalWS)
 以下是面积测度转立体角测度与双策略 MIS 权重累加的 HLSL 机制片段：输入着色点到光源的距离 `dist`（单位：米）、光源面法线 `lightNormalWS`、出射方向 `dirWS` 与各策略立体角密度（单位 `1/sr`），输出统一测度后的平衡启发式估计值。
 
 ```hlsl
+// @title: 转换面积光测度并累加双策略 MIS 估计 | HLSL 机制片段
 float AreaPdfToSolidAnglePdf(float pdfArea, float dist, float3 lightNormalWS, float3 dirWS)
 {
     float cosLight = abs(dot(lightNormalWS, -dirWS));
@@ -149,9 +160,12 @@ float3 AccumulateMisPair(
 
 ## 离散重要性采样
 
+### 离散 CDF 逆映射抽样
+
 以下是C++机制片段，`Span`、`Sample`、`UpperBound`由宿主提供；`UpperBound`返回严格大于目标的首项索引。输入权重非负且有限，`u`位于[0,1)，调用者提供与权重等长的暂存数组。非空输入的项数须能由int表示。总和须有限；全零权重走均匀回退，其他输入的总和必须为正。每个正权重还须在工作精度下形成非零CDF区间，并得到可表示的正概率；片段会拒绝吞项或概率下溢。异常类型来自`<stdexcept>`。空输入返回的`Sample`必须带无效索引，不能默认为有效第零项。
 
 ```cpp
+// @title: 构造离散 CDF 前缀和并执行严格大于逆映射 | C++ 机制片段
 Sample DrawFromCdf(Span<float> weights, Span<float> cdf, float u)
 {
     if (weights.empty()) return {};
@@ -195,6 +209,7 @@ Sample DrawFromCdf(Span<float> weights, Span<float> cdf, float u)
 以下是基于位反转构造二维 Hammersley 低差异点集并施加逐像素 Cranley-Patterson 旋转的 HLSL 机制片段：输入像素整型坐标 `pixelCoord`（单位：像素）、样本序号 `sampleIndex` 与总样本数 `sampleCount`，输出落在 `[0, 1)^2` 采样域内的去相关二维低差异样本。
 
 ```hlsl
+// @title: 生成带逐像素 Cranley-Patterson 旋转的二维 Hammersley 样本 | HLSL 机制片段
 float RadicalInverseVdC(uint bits)
 {
     bits = (bits << 16u) | (bits >> 16u);

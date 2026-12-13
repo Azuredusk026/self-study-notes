@@ -1,10 +1,15 @@
 # Command Buffer与帧提交
 
-CPU刚记录完一帧，就把上传缓冲拿去写下一帧，看似节省了内存，GPU却可能还在读旧内容。命令记录、队列提交和GPU完成发生在不同时间。我们沿这三个时刻追踪每个帧槽位的资源，完成值达到以后再复用，就能解释在途帧既影响吞吐也影响寿命。
+CPU 刚录完下一帧就覆盖上传缓冲，GPU 可能仍在读取上一帧的数据。帧资源能否复用，要看最后一次访问对应的完成值。
+
+假设有 2 个帧槽，帧号从 0 开始轮流使用。第 2 帧会再次选中第 0 帧用过的槽位。
+如果第 0 帧的提交还在排队，此时已有 2 帧占用了两个槽位。CPU 得先等第 0 帧完成，才能写入新数据。
 
 ## 命令记录与完成
 
 ### 一帧的所有权
+
+从记录命令开始，依次找到提交时安排的信号和 GPU 完成执行的时刻。只有后者能证明该次访问已经结束。
 
 ```mermaid
 flowchart LR
@@ -15,13 +20,16 @@ flowchart LR
     E --> F["帧资源可复用"]
 ```
 
-每个在途帧有自己的allocator、上传区间和描述符暂存。把最后提交的完成值记在槽位里，下次复用先检查这个值，就能知道旧GPU工作是否仍在使用它。交换链图像索引仅标识本次取得的显示图像，与CPU帧资源槽位属于两套独立索引，分别管理。
+*Fig. 01 · 流程图：一帧从状态快照到命令提交的过程，以及帧资源可以复用的时点。*
+
+每个尚未执行完的帧各自持有命令分配器、上传区间和临时描述符。把最后提交的完成值记在槽位里，下次复用先检查这个值，就能知道旧GPU工作是否仍在使用它。交换链图像索引仅标识本次取得的显示图像，与CPU帧资源槽位属于两套独立索引，分别管理。
 
 ### D3D12 的安全复用
 
 以下是 D3D12 调用顺序轮廓，输入为一组帧资源。完成事件已创建为自动复位事件，由当前等待者独占；交换链获取由宿主提供；`RecordFrame`在记录端验证输入，API记录错误还会由Close返回。同一队列由提交协调者串行执行Execute、分配完成值与Signal，`nextFence`在这个串行区间递增；`HandleSubmissionFailure`按下节规则停止正常帧循环并处理提交故障。
 
 ```cpp
+// @title: 检查帧槽完成值并等待事件 | C++ 机制片段
 Frame& frame = frames[frameSlot];
 UINT64 completed = fence->GetCompletedValue();
 if (completed == UINT64_MAX) {
@@ -42,6 +50,12 @@ while (completed < frame.completionValue) {
         HandleSubmissionFailure(error);
         return;
     }
+```
+
+事件唤醒后，循环仍需重新读取完成值并检查设备状态。只有旧命令执行完毕，才能重置分配器。
+
+```cpp
+// @title: 复查完成值并重置命令列表 | C++ 机制片段
     completed = fence->GetCompletedValue();
     if (completed == UINT64_MAX) {
         HandleSubmissionFailure(DXGI_ERROR_DEVICE_REMOVED);
@@ -58,6 +72,12 @@ if (FAILED(resetResult)) {
     HandleSubmissionFailure(resetResult);
     return;
 }
+```
+
+重置成功后才开始录制新帧。命令列表关闭且提交成功后，还要确认队列已接受信号请求，才能更新槽位的完成值。
+
+```cpp
+// @title: 提交帧命令并登记下次复用条件 | C++ 机制片段
 RecordFrame(commandList.Get(), frame);
 HRESULT closeResult = commandList->Close();
 if (FAILED(closeResult)) {
@@ -102,6 +122,7 @@ frame.completionValue = submittedValue;
 下面的机制片段演示批次状态机在提交与取消竞争下的原子所有权交接（`BatchState` 标识命令批次生命周期，资源引用在交接至 `SubmissionRecord` 后才释放录制端持有）：
 
 ```cpp
+// @title: 记录批次状态与录制期间持有的资源 | C++ 机制片段
 enum class BatchState : uint32_t { Recording, Recorded, Submitting, Submitted, Cancelled };
 
 struct RecordedBatch {
@@ -114,6 +135,12 @@ struct RecordedBatch {
 bool TryClaimForSubmit(RecordedBatch& batch, std::vector<ResourceRef>& outSubmitRefs)
 {
     BatchState expected = BatchState::Recorded;
+```
+
+提交和取消都以已录制状态为起点。只有原子操作成功的一方能接管资源引用。
+
+```cpp
+// @title: 在提交与取消之间确定引用归属 | C++ 机制片段
     if (!batch.state.compare_exchange_strong(expected, BatchState::Submitting))
         return false; // 已被取消或尚未录制完成
     outSubmitRefs = batch.retainedRefs; // 先复制到提交记录，保持交接期引用不断裂
@@ -149,6 +176,7 @@ bool TryCancelBeforeSubmit(RecordedBatch& batch)
 下面的最小参考实现演示提交协调者对多线程录制批次执行依赖排序与前驱失败级联取消（输入 `batches` 为并行录制完成的无序批次列表，每个批次声明依赖的 `predecessorId`，`UINT32_MAX` 表示无前驱）：
 
 ```cpp
+// @title: 记录并行批次的前驱关系 | C++ 机制片段
 struct SubmitNode {
     uint32_t batchId;
     uint32_t predecessorId; // UINT32_MAX 表示无前驱依赖
@@ -163,6 +191,12 @@ std::vector<ID3D12CommandList*> BuildOrderedSubmitPlan(std::vector<SubmitNode>& 
 
     // 级联取消：前驱录制失败或缺失时，同步作废下游消费者批次
     bool changed = true;
+```
+
+从已知的失败批次出发，沿前驱关系传播取消状态。剩余批次只有在前驱条件满足时才能提交。
+
+```cpp
+// @title: 传播前驱失败并按依赖提交批次 | C++ 机制片段
     while (changed) {
         changed = false;
         for (auto& n : nodes) {
@@ -197,6 +231,7 @@ CPU 读回需要确认复制完成；每帧立即等待会截断 CPU/GPU 并行�
 以下 C++ 机制片段演示附带原始帧号的延迟异步读回环：输入复制队列围栏 `copyFence` 与固定容量读回槽位数组，每帧非阻塞轮询 `GetCompletedValue()` 并先校验 `UINT64_MAX` 设备移除哨兵，仅消费已完成的槽位并按原始 `sourceFrameId` 交付结果，避免同步等待截断 CPU 与 GPU 并行流水。
 
 ```cpp
+// @title: 为读回槽位保存来源帧号和完成条件 | C++ 机制片段
 // 机制片段：带原始帧号标记的非阻塞延迟读回环（独立于交换链图像索引）
 struct ReadbackSlot {
     uint64_t    sourceFrameId  = 0;
@@ -210,7 +245,12 @@ struct ReadbackResult {
     uint64_t             sourceFrameId = 0;
     std::vector<uint8_t> payload;
 };
+```
 
+轮询复制队列时，先检查设备状态。结果就绪后按槽位记录的原始帧号交付，保持数据与采样时刻一致。
+
+```cpp
+// @title: 按完成值提取已就绪的读回结果 | C++ 机制片段
 bool PollCompletedReadback(ID3D12Fence* copyFence, std::vector<ReadbackSlot>& ring,
                            ReadbackResult& outResult, bool& outDeviceRemoved)
 {

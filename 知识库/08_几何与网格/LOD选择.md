@@ -4,6 +4,8 @@
 
 ## 以屏幕占比决定 LOD
 
+### 透视投影高度占比与像素误差
+
 只按世界距离切换会忽略物体大小和FOV。屏幕比例本身不随分辨率改变；换算成像素误差时才需要输出尺寸。引擎通常根据包围体投影到屏幕的比例选择 LOD。大物体在相同距离下会比小物体更晚降级。
 
 透视投影下，物体的近似屏幕高度与下面的比例相关：
@@ -16,9 +18,10 @@ h是近似平行于屏幕竖轴的世界高度，z是正的视空间轴向深度
 
 若离线简化误差上界为e米，可估计屏幕误差 `e_px ≈ e*H/(2*z*tan(θ/2))`，H为输出像素高度。它把物体尺寸进一步转成该级损失是否可见。包围体跨越近平面、巨大深度跨度或相机进入物体时，应使用保守投影或强制细节层。
 
-下面是一段 C++ 最小参考实现，输入世界空间包围球 `(centerWS, radiusMeters)`、相机世界位置与单位前向向量、垂直视场角 `fovYRad`（弧度）、近平面 `nearPlaneMeters` 及视口像素高度 `viewportHeightPx`，先以视空间轴向深度检查跨近平面与相机进入球体情形，再返回保守屏幕比例与像素简化误差：
+下面是一段 C++ 最小参考实现，输入世界空间包围球 `(centerWS, radiusMeters)`、相机世界位置与单位前向向量、近平面 `nearPlaneMeters`（单位：m），先计算视空间轴向深度 `axialZ` 并判定相机进入球体或跨越近平面的强制高模条件：
 
 ```cpp
+// @title: 定义 LOD 投影指标并判定近平面强制高模条件 | C++ 最小参考实现
 struct LodProjectionMetrics
 {
     float screenFraction;   // 包围体近似屏幕高度占比
@@ -26,25 +29,33 @@ struct LodProjectionMetrics
     bool  forceHighestLod;  // 相机位于包围球内或跨越近平面时置位
 };
 
+bool ComputeAxialDepthOrForceHighLod(
+    const float centerWS[3], float radiusMeters,
+    const float camPosWS[3], const float camForwardWS[3],
+    float nearPlaneMeters, float& outAxialZ)
+{
+    float dx = centerWS[0] - camPosWS[0], dy = centerWS[1] - camPosWS[1], dz = centerWS[2] - camPosWS[2];
+    outAxialZ = dx * camForwardWS[0] + dy * camForwardWS[1] + dz * camForwardWS[2];
+    float distSq = dx * dx + dy * dy + dz * dz;
+    return distSq <= radiusMeters * radiusMeters || (outAxialZ - radiusMeters) <= nearPlaneMeters;
+}
+```
+
+确认包围球位于近平面之外后，再传入垂直视场角 `fovYRad`（单位：rad）、离线几何误差 `meshErrorMeters`（单位：m）与视口像素高度 `viewportHeightPx`，计算保守屏幕占比与屏幕像素简化误差：
+
+```cpp
+// @title: 按视空间轴向深度计算屏幕占比与像素简化误差 | C++ 最小参考实现
 LodProjectionMetrics EvaluateLodScreenMetrics(
     const float centerWS[3], float radiusMeters, float meshErrorMeters,
     const float camPosWS[3], const float camForwardWS[3],
     float fovYRad, float nearPlaneMeters, float viewportHeightPx)
 {
-    float dx = centerWS[0] - camPosWS[0];
-    float dy = centerWS[1] - camPosWS[1];
-    float dz = centerWS[2] - camPosWS[2];
-    float axialZ = dx * camForwardWS[0] + dy * camForwardWS[1] + dz * camForwardWS[2];
-    float distSq = dx * dx + dy * dy + dz * dz;
-
-    if (distSq <= radiusMeters * radiusMeters || (axialZ - radiusMeters) <= nearPlaneMeters)
+    float axialZ = 0.0f;
+    if (ComputeAxialDepthOrForceHighLod(centerWS, radiusMeters, camPosWS, camForwardWS, nearPlaneMeters, axialZ))
         return { 1.0f, viewportHeightPx, true };
-
     float denom = 2.0f * axialZ * std::tan(0.5f * fovYRad);
     float invDenom = 1.0f / std::max(denom, 1e-5f);
-    float screenFraction = (2.0f * radiusMeters) * invDenom;
-    float errorPixels = meshErrorMeters * viewportHeightPx * invDenom;
-    return { screenFraction, errorPixels, false };
+    return { (2.0f * radiusMeters) * invDenom, meshErrorMeters * viewportHeightPx * invDenom, false };
 }
 ```
 
@@ -69,6 +80,8 @@ Cross Fade 在过渡区同时绘制两级，通过 Dither 或 Alpha 混合切换
 
 Hysteresis 为进入和退出阈值留出差值，避免摄像机在边界附近时来回切换。相机快速移动时还要考虑资源是否已经流送完成。
 
+### 互补屏幕噪声与 Dither 裁剪
+
 例如过渡进度t从0到1，旧LOD在每个像素保留`noise>=t`，新LOD保留`noise<t`，两者使用同一份[0,1)噪声。理想对齐位置处，任一像素恰好有一层保留，t=0.25时约四分之一交给新层。若两层使用独立噪声，就可能同时保留或同时丢弃，产生覆盖过亮或孔洞。
 
 两级网格的几何表面存在位置偏差，即使使用互补阈值，真实轮廓的像素覆盖仍可能出现轻微波动。屏幕噪声可能随运动闪烁，时域累积会影响过渡观感；阴影通道还需明确采用哪个进度。过渡期间两层网格都会被提交，像素裁剪仅减少部分片元着色开销，顶点处理与Draw提交成本仍由两级共同承担。
@@ -76,6 +89,7 @@ Hysteresis 为进入和退出阈值留出差值，避免摄像机在边界附近
 下面是一段 HLSL 机制片段，输入屏幕像素坐标 `pixelPos`（来自 `SV_Position.xy`）、过渡进度 `fadeProgress`（`[0,1]`）与层角色标志 `isIncomingLod`，让新旧两级 LOD 读取同一份 `[0,1)` 屏幕噪声并执行严格互补裁剪：
 
 ```hlsl
+// @title: 用统一屏幕梯度噪声执行 LOD 互补 Dither 裁剪 | HLSL 机制片段
 float InterleavedGradientNoise01(float2 pixelPos)
 {
     float3 magic = float3(0.06711056, 0.00583715, 52.9829189);
@@ -135,6 +149,8 @@ void ClipLodDitherCrossFade(float2 pixelPos, float fadeProgress, bool isIncoming
 
 ## 带滞回的 LOD 选择
 
+下面的流程图串联了从包围体投影到最终预算提交的决策链，请重点追踪近平面强制高模、滞回防抖以及资源未驻留回退三个分流条件。
+
 ```mermaid
 flowchart TD
     In["包围体与相机参数 (h, z, FOV)"] --> Near{"包围体跨近平面\n或相机在内部"}
@@ -151,10 +167,14 @@ flowchart TD
     Single --> Out
     Dual --> Out
 ```
+*Fig. 01 · 流程图：基于屏幕占比与滞回边界的 LOD 选择、流送驻留回退及过渡提交分支。*
+
+### 滞回状态机与跨级步进
 
 以下C++宿主片段输入有限非负screenFraction，阈值严格降序，长度M表示M+1个LOD；currentLod位于[0,M]，hysteresis非负且小于最小阈值。滞回让进入和退出使用不同边界：
 
 ```cpp
+// @title: 带滞回阈值与瞬移跨级步进的 LOD 选择 | C++ 最小参考实现
 int SelectLod(float screenFraction, int currentLod,
               Span<float> enterLower, float hysteresis)
 {

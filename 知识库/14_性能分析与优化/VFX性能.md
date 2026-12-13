@@ -1,6 +1,9 @@
 # VFX性能
 
-粒子只有两个三角形，也可能覆盖整个屏幕很多次。VFX性能把模拟、碰撞、排序和像素混合分别测量，降级根据真正瓶颈调整。粒子数量少仍可能触发高重复绘制，局部通道提速后也仍需验证整帧关键路径。
+一张烟雾贴片只有两个三角形，却可能让大片像素反复混合。定位粒子特效的开销，需要把模拟、碰撞、排序和像素着色分开计量。
+
+假设 4 层烟雾恰好盖住同一块 100 × 100 像素的区域，每层都通过深度测试。
+屏幕上只有 1 万个像素受影响，混合操作却要处理 4 万个片元。保持粒子数不变、缩小贴片面积，就能测试开销是否随覆盖变化。
 
 ## 透明效果成本
 
@@ -19,6 +22,7 @@ $$
 下方 HLSL 诊断机制片段在关闭深度写入的透明统计通道中，以像素坐标 `posCS.xy` 为索引记录单帧有效覆盖像素与叠加层数，并按层数预算映射热力图颜色：
 
 ```hlsl
+// @title: 统计透明片元覆盖层数并映射为热力图 | HLSL 机制片段
 // 诊断通道：关闭深度写入，依赖前置不透明深度测试，逐有效片元原子累加屏幕层数
 RWTexture2D<uint>        gOverdrawLayers; // 格式 R32_UINT，每帧清零
 RWStructuredBuffer<uint> gVfxCounters;    // [0]=总覆盖像素数, [1]=总片元层数
@@ -48,12 +52,11 @@ float3 EvaluateOverdrawHeatmap(uint2 pix, uint budgetLayers)
 
 这是诊断数据结构示意，字段来自实际Profiler或设备计数器；没有测量时不填假数字。
 
-```text
-SystemBudget { alive, simulationTime, sortTime, drawTime,
-               coveredPixels, layers, textureBytes, peakEvents }
-```
+`SystemBudget` 可按三组字段记录。`alive` 和 `peakEvents` 反映规模与峰值，`simulationTime`、`sortTime` 和 `drawTime` 区分耗时来源，`coveredPixels`、`layers` 与 `textureBytes` 用于追踪覆盖和访存。
 
 半分辨率表示宽高各减半，像素数变为四分之一；但模拟和排序的粒子数没有因此减少。若原通道中模拟 1 毫秒、像素部分 4 毫秒，理想像素缩放只能把这两项之和从 5 降到 2 毫秒，实际还要加上深度处理与上采样。上述数值为用于拆分成本边界的预算算例（实测需以目标设备采集为准）。先拆开这几项，才能判断低分辨率是否值得。
+
+观察降低分辨率后哪些通道仍然保留。模拟和排序处理原来的粒子集合，合成前还要利用全分辨率深度恢复边缘。
 
 ```mermaid
 flowchart LR
@@ -64,6 +67,8 @@ flowchart LR
     FullZ --> Upsample
     Upsample --> Comp["合成至主场景颜色缓冲"]
 ```
+
+*Fig. 01 · 流程图：半分辨率粒子绘制通过降采样深度处理遮挡，再按场景深度上采样并合成。*
 
 ### 常见降级手段
 
@@ -80,6 +85,7 @@ flowchart LR
 下方 HLSL 机制片段演示半分辨率粒子缓冲的最近深度感知上采样：输入为屏幕 UV（`[0,1]`）、全分辨率线性视角深度（米）以及半分辨率颜色与深度纹理，输出与前景边缘对齐的合成颜色：
 
 ```hlsl
+// @title: 定位半分辨率粒子缓冲的邻域样本 | HLSL 机制片段
 Texture2D<float4> gHalfResVfxColor;
 Texture2D<float>  gHalfResLinearDepth;
 SamplerState      gPointClamp;
@@ -90,7 +96,12 @@ float4 UpsampleHalfResVfx(float2 uv, float fullLinearDepth, float2 halfTexelSize
         float2(-0.5, -0.5), float2(0.5, -0.5),
         float2(-0.5,  0.5), float2(0.5,  0.5)
     };
+```
 
+同一邻域可能跨越前景轮廓。以全分辨率场景深度为基准，降低深度差异较大样本的贡献。
+
+```hlsl
+// @title: 按深度差加权合成粒子颜色 | HLSL 机制片段
     float4 weightedColor = 0.0;
     float  weightSum     = 0.0;
     float4 nearestColor  = 0.0;

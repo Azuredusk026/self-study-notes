@@ -42,7 +42,7 @@ def verify_migration():
 
 def verify_jump():
     article = (ROOT / '知识库/19_Gameplay与游戏框架/输入与动作状态.md').read_text(encoding='utf-8-sig')
-    fragment = re.search(r'```cpp\n(bool TryJump.*?)\n```', article, re.S).group(1)
+    fragment = re.search(r'```cpp\n(?:// @title:[^\n]*\n)?(bool TryJump.*?)\n```', article, re.S).group(1)
     compiler = os.environ.get('CXX') or shutil.which('clang++') or shutil.which('g++')
     if not compiler:
         candidate = Path('C:/Program Files/LLVM/bin/clang++.exe')

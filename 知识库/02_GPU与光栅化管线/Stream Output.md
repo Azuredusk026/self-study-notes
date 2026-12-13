@@ -1,16 +1,19 @@
 # Stream Output
 
-当顶点处理结果需要继续参与下一次模拟或绘制时，管线可以在光栅化之前直接截留这些几何数据。Stream Output 把选定阶段输出按声明写进缓冲，后续再作为输入。接口声明、输出容量与图元顺序共同决定这份缓存能否正确复用。
+将预处理顶点流回灌下轮绘制或模拟时，数据截断或错位常源于步长与图元展开容量不匹配。先对齐输出声明字节步长、条带展开数量与资源状态转换，再交由 Stream Output 缓存。
 
 ## 流输出声明
 
-几何阶段的输出默认只能继续进入光栅化。如果想要的只是“处理后的顶点流”——供后续绘制、粒子状态更新或调试——其他路径可以在Compute中写缓冲，或者用CPU处理；Stream Output提供图形前端结果的直接捕获。
+### 跨 API 接口与布局声明
+
+几何阶段的输出默认继续进入光栅化。若需要捕获处理后的顶点流（供后续绘制、粒子状态更新或调试），除在 Compute 中写缓冲或由 CPU 处理外，Stream Output 提供图形前端结果的直接捕获。
 
 流输出（Direct3D 称 Stream Output，OpenGL 称 Transform Feedback）提供直接路径：声明要捕获的输出语义与写入布局，顶点处理结果按序写入缓冲区。在 D3D11 中，启用 Geometry Shader 时捕获其输出；省略 Geometry Shader 时可捕获 Vertex Shader 的输出。无论阶段是否生成新图元，流输出都会按声明原样记录流经该阶段的顶点数据。
 
-Direct3D 用声明表描述捕获项：
+Direct3D 用声明表描述捕获项（以流 0 上的齐次位置、法线与 UV 语义为输入，按 4+3+2 个 32 位浮点数紧密写入输出槽 0）：
 
 ```cpp
+// @title: 声明位置、法线与 UV 交错流输出条目 (36 字节步长) | D3D11 接口声明
 D3D11_SO_DECLARATION_ENTRY decl[] = {
     { 0, "SV_POSITION", 0, 0, 4, 0 },   // 流编号, 语义名, 索引, 起始分量, 分量数, 输出槽
     { 0, "NORMAL",      0, 0, 3, 0 },
@@ -25,6 +28,7 @@ OpenGL 用 `glTransformFeedbackVaryings` 在链接程序前指定变量名列表
 以下 GLSL 4.4 机制片段以对象空间顶点位置、法线和纹理坐标为输入，通过显式 `xfb_*` 限定符按 36 字节步长交错写出齐次裁剪坐标、世界法线与 UV：
 
 ```glsl
+// @title: 使用 xfb 布局限定符交错输出 36 字节顶点数据 | GLSL 4.4 机制片段
 #version 440 core
 
 layout(location = 0) in vec3 inPos;
@@ -49,11 +53,13 @@ void main() {
 
 ### 输出数量与顺序
 
-D3D11 流输出把条带展开为列表，只写完整图元。四顶点三角形带展开后构成两个独立三角形，捕获结果为 6 条顶点记录（原输入顶点数仅为 4）；据此分配前述布局的缓冲需要 216 字节。把输入顶点数直接当作输出计数，会低估容量。
+以 4 个顶点的三角形带为例，D3D11 流输出把条带展开为列表并只写完整图元：4 顶点展开为 2 个独立三角形，捕获结果为 6 条顶点记录；按前文 36 字节步长计算需分配至少 216 字节缓冲。把输入顶点数直接当作输出计数，会低估容量。
 
 可变数量输出同时带来容量和调度问题。原子追加可以分配唯一位置，但并行执行下的完成顺序与输入图元顺序相互独立；需要稳定顺序的计算方案可先记录每项数量，再做前缀和分配连续区间。这个算法比较说明了顺序要求带来的额外工作，实际流输出硬件采用何种缓冲和调度方式仍需对应架构资料或计数器支持。
 
 捕获结果只用于下次绘制时，D3D11的`DrawAuto`可消费记录的输出数量，避免CPU回读计数。输出缓冲按`D3D11_BIND_STREAM_OUTPUT`创建，作为顶点输入时还需相应绑定标志。取消输出绑定后再把它用作输入；D3D12的显式资源状态转换属于另一套接口契约。
+
+下面的流程图梳理了三角形带展开写入、容量充足与截断分叉以及解除绑定后通过 `DrawAuto` 回流绘制的完整数据链路。
 
 ```mermaid
 flowchart LR
@@ -65,12 +71,16 @@ flowchart LR
     Buf -->|"解除 SO 绑定 / 显式状态转换"| NextIA["下一轮 Vertex Input\n(stride=36B, 偏移 0/16/28)"]
     NextIA -->|"DrawAuto 消费记录计数"| Draw["后续绘制或模拟阶段"]
 ```
+*Fig. 01 · 流程图：三角形带经 Stream Output 展开写入、容量截断校验及解除绑定后回流 Vertex Input 的全链路。*
 
 ## 输出契约
 
-下面是Direct3D风格的机制伪代码，具体字段按目标API建立。目标缓冲有固定stride与容量，资源必须支持输出及后续输入用途。
+### 缓冲步长与绑定状态转换
+
+下面是Direct3D风格的机制伪代码，具体字段按目标API建立。目标缓冲有固定stride与容量，资源必须支持输出及后续输入用途：
 
 ```text
+// @title: 流输出捕获与回流绘制的通用绑定及状态转换流程 | 机制伪代码
 declaration = [(stream=0, semantic=POSITION, components=3)]
 stride = 12
 bindStreamOutput(buffer, offset=0)
@@ -83,16 +93,18 @@ drawCapturedGeometry()
 
 计数与容量必须配套，发生输出溢出时须将其视为截断数据并做异常处理。Direct3D 的 Stream Output 与 OpenGL Transform Feedback 各自采用独立的绑定及计数接口，接入时按目标 API 版本核对对应对象与接口约定。
 
+### 容量截断检测与 DrawAuto 回流
+
 对两个三角形的带输入，先按前述声明分配至少 216 字节输出缓冲，并将其绑定到 SO 槽 0。绘制后取消 SO 目标绑定，再以 36 字节 stride 绑定顶点输入；顶点布局三个字段偏移为 0、16、28。`DrawAuto` 直接读取流输出记录的实际顶点计数，由 GPU 自动确定绘制规模，避免将原输入的 4 个顶点数误用作输出计数。
 
 若只有 144 字节容量，缓冲空间只够存放四条记录，而条带展开需要六条。此时缓冲中仅留有部分截断记录，运行时应结合 SO 统计查询和容量策略决定扩容重试或拒绝该次结果。在显式 API 路径中需要单独建立资源状态依赖，本段展示的 D3D11 取消绑定仅适用于 D3D11 运行时模型，跨后端时需替换为目标 API 对应的显式状态转换。
 
-以下 C++（D3D11）最小参考实现以兼具流输出与顶点输入标志的缓冲区、SO 统计查询对象和输入顶点数为参数，展示流输出捕获、溢出截断校验与 `DrawAuto` 回流绘制的完整契约：
+以下 C++（D3D11）函数以兼具 `D3D11_BIND_STREAM_OUTPUT | D3D11_BIND_VERTEX_BUFFER` 标志的缓冲区、统计查询对象与输入顶点数为输入，执行几何捕获并在解除 SO 绑定后通过 `SO_STATISTICS` 返回容量是否未发生截断：
 
 ```cpp
-// 假设 soVertexBuf 创建时同时带 D3D11_BIND_STREAM_OUTPUT | D3D11_BIND_VERTEX_BUFFER
-bool CaptureAndDrawAuto(ID3D11DeviceContext* ctx, ID3D11Buffer* soVertexBuf,
-                        ID3D11Query* soStatsQuery, UINT inputVertexCount) {
+// @title: 执行 D3D11 流输出捕获并校验容量溢出状态 | C++ 最小参考实现
+bool CaptureStreamOutput(ID3D11DeviceContext* ctx, ID3D11Buffer* soVertexBuf,
+                         ID3D11Query* soStatsQuery, UINT inputVertexCount) {
     UINT zeroOffset = 0;
     ID3D11Buffer* nullBuf = nullptr;
 
@@ -107,12 +119,21 @@ bool CaptureAndDrawAuto(ID3D11DeviceContext* ctx, ID3D11Buffer* soVertexBuf,
     // 2. 校验溢出状态（生产帧可延迟数帧读取或使用缓冲池以避免管线停顿）
     D3D11_QUERY_DATA_SO_STATISTICS stats{};
     while (ctx->GetData(soStatsQuery, &stats, sizeof(stats), 0) == S_FALSE) {}
-    if (stats.PrimitivesStorageNeeded > stats.NumPrimitivesWritten) {
+    return stats.PrimitivesStorageNeeded <= stats.NumPrimitivesWritten;
+}
+```
+
+将捕获与溢出校验从回流绘制拆出，是因为只有确认 `PrimitivesStorageNeeded <= NumPrimitivesWritten` 且 `SOSetTargets` 已解绑后，缓冲区才能安全切换至顶点输入阶段。以下 C++（D3D11）函数在捕获校验通过后，以 36 字节步长重绑缓冲区并调用 `DrawAuto` 消费 GPU 记录的顶点数：
+
+```cpp
+// @title: 解除 SO 绑定后以 36 字节步长执行 DrawAuto 回流绘制 | C++ 最小参考实现
+bool ReplayStreamOutputDrawAuto(ID3D11DeviceContext* ctx, ID3D11Buffer* soVertexBuf,
+                                ID3D11Query* soStatsQuery, UINT inputVertexCount) {
+    if (!CaptureStreamOutput(ctx, soVertexBuf, soStatsQuery, inputVertexCount)) {
         return false; // 发生容量截断，由调用方触发扩容重试或丢弃结果
     }
-
-    // 3. 以 36 字节 stride 重新绑定为顶点输入，由 DrawAuto 直接消费 GPU 写入计数
     UINT stride = 36;
+    UINT zeroOffset = 0;
     ctx->IASetVertexBuffers(0, 1, &soVertexBuf, &stride, &zeroOffset);
     ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
     ctx->DrawAuto();

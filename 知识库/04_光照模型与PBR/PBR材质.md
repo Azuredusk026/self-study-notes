@@ -1,6 +1,6 @@
 # PBR材质
 
-同一材质换了环境以后金属感消失，可能是参数语义、颜色导入或光照输入发生变化。PBR把这些参数与能量关系联系起来，让变化有明确原因。材质的反射类型决定 Base Color 和镜面参数的含义，颜色导入、遮罩打包与标定场景共同约束这些数据的使用。
+同一材质换环境后金属感消失，往往是贴图颜色空间、通道语义或光照输入未对齐。先明确 Base Color 与 Metallic 的能量分工，再核对线性导入约定与标定场景。
 
 ## 反射语义
 
@@ -127,9 +127,8 @@ HDR Emissive 应在线性空间保存和计算。最终画面亮度还会受曝�
 以下 HLSL 机制片段接收硬件解码后的线性 `linearBaseColor`、线性 ORM 打包贴图采样值与无量纲材质参数，输出规范化后的材质结构体及用于间接镜面的 `specularAO`：
 
 ```hlsl
-// 机制片段：ORM 通道解包、折射率 F0 推导与间接镜面遮挡计算
-struct PBRMaterialParams
-{
+// @title: 解包 ORM 线性通道并推导折射率 F0 与间接镜面遮挡 | HLSL 机制片段
+struct PBRMaterialParams {
     float3 baseColor;
     float  metallic;
     float  roughness;
@@ -138,10 +137,8 @@ struct PBRMaterialParams
     float  diffuseAO;
     float  specularAO;
 };
-
 PBRMaterialParams UnpackPBRMaterial(
-    float3 linearBaseColor, float3 ormLinear, float ior, float NdotV, bool useSmoothness)
-{
+    float3 linearBaseColor, float3 ormLinear, float ior, float NdotV, bool useSmoothness) {
     PBRMaterialParams mat;
     mat.baseColor = max(linearBaseColor, 0.0);
     mat.diffuseAO = saturate(ormLinear.r);
@@ -149,7 +146,6 @@ PBRMaterialParams UnpackPBRMaterial(
     mat.roughness = clamp(rawRough, 0.045, 1.0); // 下限保护，防止镜面波瓣退化产生 NaN
     mat.alpha     = mat.roughness * mat.roughness;
     mat.metallic  = saturate(ormLinear.b);
-
     float ratio = (ior - 1.0) / max(ior + 1.0, 1e-4);
     float3 dielectricF0 = (ratio * ratio).xxx;
     mat.F0 = lerp(dielectricF0, mat.baseColor, mat.metallic);
@@ -160,6 +156,8 @@ PBRMaterialParams UnpackPBRMaterial(
 ```
 
 ### 一份材质从导入到求值
+
+下面的流程图追踪了一套标准 PBR 贴图从纹理采样解码到最终着色的完整路径，请重点观察 sRGB 与线性数据贴图的分叉点以及 AO 仅介入间接光的汇聚位置。
 
 ```mermaid
 flowchart LR
@@ -176,6 +174,7 @@ flowchart LR
     Param -->|"AO 仅作用于间接光"| Eval
     Eval --> Out["线性 HDR 表面着色结果"]
 ```
+*Fig. 01 · 流程图：Base Color、ORM 与 Normal Map 经颜色空间解码后在 PBR 材质参数与光照求值阶段的数据流向。*
 
 设资产Base Color存sRGB灰值0.5，Metallic=0，Roughness=0.5。采样解码得到线性Base Color约0.214，两个数据通道保持原值；粗糙度映射得到alpha=0.25，电介质F0取本资产折射率对应的0.04。直接光函数收到这些线性参数后计算漫反射与镜面，再乘一次光源贡献和可见性。
 
@@ -216,9 +215,8 @@ flowchart LR
 以下 Python 参考实现以资产导入元数据与线性通道采样统计为输入（反照率亮度为无量纲线性 $[0,1]$），输出越界与颜色空间误配诊断清单：
 
 ```python
-# 参考实现：PBR 贴图导入配置与线性范围分级检查
+# @title: 检查 PBR 贴图 sRGB 标记与线性亮度分位数区间 | Python 参考实现
 from dataclasses import dataclass
-
 @dataclass
 class TextureImportMeta:
     slot: str           # "base_color" | "orm" | "normal"
@@ -226,7 +224,6 @@ class TextureImportMeta:
     p05_lum: float      # 线性亮度 5% 分位（无量纲 [0, 1]）
     p95_lum: float      # 线性亮度 95% 分位
     mid_metallic_ratio: float = 0.0  # Metallic 落于 (0.05, 0.95) 的像素占比
-
 def audit_pbr_texture(meta: TextureImportMeta, allow_exceptions: set[str]) -> list[str]:
     issues: list[str] = []
     if meta.slot == "base_color":
@@ -262,6 +259,7 @@ def audit_pbr_texture(meta: TextureImportMeta, allow_exceptions: set[str]) -> li
 下列 HLSL 调用片段使用 [[04_光照模型与PBR/BRDF与微表面模型]] 中展开的 `EvaluateDirectResponse`。输入颜色已在线性空间，方向已归一化，`incidentContribution` 包含光源强度与距离衰减，`visibility` 为 $[0,1]$ 的可见性。
 
 ```hlsl
+// @title: 根据金属度插值 F0 并调用直接光 BRDF 响应函数 | HLSL 机制片段
 float3 dielectricF0 = 0.04.xxx; // 本资产约定 etaIncident=1，etaTransmitted=1.5
 float3 F0 = lerp(dielectricF0, baseColor, metallic);
 float3 response = EvaluateDirectResponse(

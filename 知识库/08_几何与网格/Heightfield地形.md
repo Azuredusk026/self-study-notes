@@ -18,7 +18,9 @@ Heightfield 用二维标量网格表示高度，天然适合连续地表、分�
 
 ## 采样位置与世界法线
 
-一个包含N_x×N_z个端点样本的网格、水平尺寸L_x×L_z米，样本间距为 `dx=L_x/(N_x-1)`、`dz=L_z/(N_z-1)`，两个样本数至少为2。第(i,j)个顶点为 `(origin.x+i*dx, baseHeight+h[i,j]*heightRange, origin.z+j*dz)`。heightRange以米计，输入h在[0,1]，按线性数据读取。对于b位UNORM高度，量化步长约为 `heightRange/(2^b-1)`；高度范围100米时8位约0.392米，16位约1.53毫米。
+### 高度编码与采样对齐
+
+一个包含N_x×N_z个端点样本的网格、水平尺寸L_x×L_z米，样本间距为 `dx=L_x/(N_x-1)`、`dz=L_z/(N_z-1)`，两个样本数至少为2。第(i,j)个顶点为 `(origin.x+i*dx, baseHeight+h[i,j]*heightRange, origin.z+j*dz)`。heightRange以米计，输入h在[0,1]，按线性数据读取。对于b位UNORM高度，量化步长约为 `heightRange/(2^b-1)`；例如在高度范围 100 m 的地形上，8 位量化步长约 0.392 m，16 位则细化到约 1.53 mm。
 
 在样本之间可用[[06_纹理技术/纹理采样与过滤]]的双线性模型求值。几何端点与纹素中心的映射需要一致：网格UV=i/(N-1)，对应高度纹素中心的UV为 `(i+0.5)/N`；导入接口若已完成转换，应使用其约定。
 
@@ -33,6 +35,7 @@ $$h_x=\frac{h_{i+1,j}-h_{i-1,j}}{2dx},\quad h_z=\frac{h_{i,j+1}-h_{i,j-1}}{2dz},
 下面是一段 HLSL 最小参考实现，输入网格参数坐标 `gridUV`（`[0,1]`）、高度图尺寸 `texSize`（纹素数）、世界采样间距 `spacingWS`（米）与高度跨度 `heightRange`（米），先对齐到纹素中心再以中心差分求世界空间法线：
 
 ```hlsl
+// @title: 对齐纹素中心并以中心差分求地形世界法线 | HLSL 最小参考实现
 float3 EvaluateHeightfieldNormalWS(
     Texture2D<float> heightTex,
     SamplerState linearClampSampler,
@@ -64,7 +67,7 @@ float3 EvaluateHeightfieldNormalWS(
 
 粗块一条边只有端点A与B，细块还有中点M。即使两块共享A/B，若细块的M来自原始高度而不在粗边线段上，便形成T形裂缝。Stitching可以让细侧连接关系在边界匹配粗侧，或把M约束到粗边插值高度；后者暂时牺牲边缘细节。相邻层级差限制为一级，会使需要处理的边界模式保持有限。
 
-Skirt则沿块边缘向下延伸一圈几何，遮住裂口。它没有让两份表面真正重合，侧视、洞口或阴影中仍可能露出裙边，因此裙长应覆盖已知高度差并纳入Bounds。相邻块高度源不一致属于数据错误，不能只靠无限加深裙边掩盖。
+Skirt则沿块边缘向下延伸一圈几何，遮住裂口。它没有让两份表面真正重合，侧视、洞口或阴影中仍可能露出裙边，因此裙长应覆盖已知高度差并纳入Bounds。相邻块高度源不一致属于数据错误，应当回到地形导出源头统一共享边高度，避免靠无限加深裙边掩盖。
 
 | 接缝处理方案 | 核心机制 | 几何与视觉特性 | 适用场景与边界约束 |
 |---|---|---|---|
@@ -73,9 +76,10 @@ Skirt则沿块边缘向下延伸一圈几何，遮住裂口。它没有让两份
 | 裙边 (Skirt) | 沿块边缘向下延伸一圈遮挡面片 | 实现简单，兼容跨 Tile 流送缺块 | 侧视、洞口或阴影中可能露边，需将裙长纳入 Bounds |
 | 共享边细分因子 | 仅凭共享边两端点计算 Hull 边因子与统一 mip | 连续调节网格密度，支持 Fractional 过渡 | 两侧求值顺序、UV 与高度 mip 必须完全一致 |
 
-下面是一段 C++ 机制片段，输入细块边界顶点网格索引 `(ix, iz)`（范围 `[0, patchQuads]`）、四邻块粗层级位掩码 `coarserMask`（相邻层级差限制为 1）、本地高度采样数组（单位：米）及裙边深度 `skirtDepthMeters`，对处于粗邻块边界上的奇数中点执行线性插值约束并计算包含裙边的保守包围盒高度范围：
+下面是一段 C++ 机制片段，输入细块边界顶点网格索引 `(ix, iz)`（范围 `[0, patchQuads]`）、四邻块粗层级位掩码 `coarserMask`（相邻层级差限制为 1）及本地高度采样数组（单位：米），先对处于粗邻块边界上的奇数中点执行线性插值约束以消除 T 形裂缝：
 
 ```cpp
+// @title: 约束细块边界奇数中点高度以消除 T 形裂缝 | C++ 机制片段
 struct TerrainChunkSeamDesc
 {
     int     patchQuads;       // 每边偶数网格段数，如 16 或 32
@@ -83,31 +87,34 @@ struct TerrainChunkSeamDesc
     float   skirtDepthMeters; // 向下延伸裙边深度(米)
 };
 
-float EvaluateSeamConstrainedHeight(
-    const TerrainChunkSeamDesc& desc, const float* gridH, int ix, int iz)
+float EvaluateSeamConstrainedHeight(const TerrainChunkSeamDesc& desc, const float* gridH, int ix, int iz)
 {
-    int stride = desc.patchQuads + 1;
+    int stride = desc.patchQuads + 1, N = desc.patchQuads;
     auto sample = [&](int x, int z) { return gridH[z * stride + x]; };
-    int N = desc.patchQuads;
-
-    // 细块边界奇数顶点位于粗邻块边 AB 中点，约束到两偶数端点线性高度消除 T 缝
-    if (ix == 0 && (desc.coarserMask & 1u) && (iz & 1))
-        return 0.5f * (sample(0, iz - 1) + sample(0, iz + 1));
-    if (ix == N && (desc.coarserMask & 2u) && (iz & 1))
-        return 0.5f * (sample(N, iz - 1) + sample(N, iz + 1));
-    if (iz == 0 && (desc.coarserMask & 4u) && (ix & 1))
-        return 0.5f * (sample(ix - 1, 0) + sample(ix + 1, 0));
-    if (iz == N && (desc.coarserMask & 8u) && (ix & 1))
-        return 0.5f * (sample(ix - 1, N) + sample(ix + 1, N));
+    if (ix == 0 && (desc.coarserMask & 1u) && (iz & 1)) return 0.5f * (sample(0, iz - 1) + sample(0, iz + 1));
+    if (ix == N && (desc.coarserMask & 2u) && (iz & 1)) return 0.5f * (sample(N, iz - 1) + sample(N, iz + 1));
+    if (iz == 0 && (desc.coarserMask & 4u) && (ix & 1)) return 0.5f * (sample(ix - 1, 0) + sample(ix + 1, 0));
+    if (iz == N && (desc.coarserMask & 8u) && (ix & 1)) return 0.5f * (sample(ix - 1, N) + sample(ix + 1, N));
     return sample(ix, iz);
 }
+```
 
-void ExpandChunkBoundsForSkirt(
-    float rawMinY, float rawMaxY, float skirtDepthMeters,
-    float& outBoundsMinY, float& outBoundsMaxY)
+边界中点对齐后，若分块同时启用了向下延伸的裙边几何（输入原始极值 `rawMinY`、`rawMaxY` 与裙边深度 `skirtDepthMeters`，单位：米），还须将裙边深度计入块纵向包围盒，防止视角倾斜或落入阴影时裙边被提前剔除：
+
+```cpp
+// @title: 将地形裙边深度计入块纵向包围盒 Bounds | C++ 机制片段
+struct ChunkVerticalBounds
 {
-    outBoundsMinY = rawMinY - std::max(skirtDepthMeters, 0.0f);
-    outBoundsMaxY = rawMaxY;
+    float minY;
+    float maxY;
+};
+
+ChunkVerticalBounds ExpandChunkBoundsForSkirt(float rawMinY, float rawMaxY, float skirtDepthMeters)
+{
+    ChunkVerticalBounds bounds;
+    bounds.minY = rawMinY - std::max(skirtDepthMeters, 0.0f);
+    bounds.maxY = rawMaxY;
+    return bounds;
 }
 ```
 
@@ -124,9 +131,12 @@ GPU Tessellation 可以让每个地形 Patch 根据屏幕贡献生成不同密�
 
 细分增加的是当前帧生成和处理的图元，不会自动降低高度纹理带宽，实际采样量还取决于生成点数、mip和缓存复用。因子过高会把瓶颈推到 Tessellator、Vertex/Domain Shader 或光栅化。近处需要真实轮廓时细分有效；远处地形仍应依赖 Chunk LOD、Mipmap 和流送。
 
-下面是一段 HLSL 机制片段，输入四边形 Patch 四个世界空间角点 `cpWS[4]`（米）、相机世界位置 `cameraPosWS`（米）、每三角形目标像素边长 `targetTriPixels` 与投影缩放系数 `projScaleY`（`viewportHeight / (2 * tan(fovY / 2))`），仅凭每条共享边的两个端点对称求取边细分因子，使相邻 Patch 共享边因子严格一致：
+### 共享边细分因子约束
+
+下面是一段 HLSL 机制片段，输入四边形 Patch 共享边两端点 `p0WS`、`p1WS`（米）、相机世界位置 `cameraPosWS`（米）、投影缩放系数 `projScaleY`（`viewportHeight / (2 * tan(fovY / 2))`）及目标三角形像素边长 `targetTriPixels`，仅凭边两端点对称求取边细分因子，使相邻 Patch 共享边因子严格一致：
 
 ```hlsl
+// @title: 仅凭共享边两端点对称求解地形边细分因子 | HLSL 机制片段
 struct TerrainTessFactors
 {
     float edge[4]   : SV_TessFactor;
@@ -143,7 +153,12 @@ float ComputeSharedEdgeFactor(
     float projectedPixels = (edgeLen * projScaleY) / dist;
     return clamp(projectedPixels / max(targetTriPixels, 1.0), 1.0, maxTessFactor);
 }
+```
 
+将上述对称边因子函数依次应用到四边形 Patch 的四个角点 `cpWS[4]`（米），并以对边平均因子作为内部横纵向细分因子 `inside[2]`：
+
+```hlsl
+// @title: 汇总地形 Patch 四边与内部细分因子 | HLSL 机制片段
 TerrainTessFactors EvaluateTerrainPatchFactors(
     float3 cpWS[4], float3 cameraPosWS,
     float projScaleY, float targetTriPixels, float maxTessFactor)
@@ -176,6 +191,7 @@ $$
 下面是一段 HLSL 最小参考实现，输入四通道非负原始 Splat 遮罩 `rawSplat`（通道 `w` 优先级最高、`x` 为底层）与世界空间单位法线 `normalWS`，先按优先级顺序扣除上层覆盖并处理零权重回退，再计算陡坡 Triplanar 三向混合权重：
 
 ```hlsl
+// @title: 按优先级归一化 Splat 遮罩并求 Triplanar 权重 | HLSL 最小参考实现
 void EvaluateTerrainSplatAndTriplanar(
     float4 rawSplat, float3 normalWS, float triplanarSharpness,
     out float4 outLayerWeights, out float3 outTriWeights)
@@ -201,6 +217,8 @@ void EvaluateTerrainSplatAndTriplanar(
 
 ## Houdini HeightField 流程
 
+下面的流程图展示了从程序化生成到运行时地形装配的七步流水线，请重点关注步骤 4 的遮罩归一化与步骤 5 导出的邻域高度如何支撑步骤 7 接缝求解。
+
 ```mermaid
 flowchart TD
     Gen["1. 基础地形生成\n噪声与宏观形态"] --> Erode["2. 侵蚀迭代 (Erode)\n输出 Flow / Debris / Sediment"]
@@ -210,6 +228,7 @@ flowchart TD
     Export --> Runtime["6. 运行时地形装配\nChunk / Quadtree + 碰撞与植被"]
     Runtime --> Seam["7. 边界与着色求解\n中心差分法线 + 接缝处理 + Splat / VT 混合"]
 ```
+*Fig. 01 · 流程图：Houdini HeightField 从噪声生成、侵蚀迭代、遮罩归一化、分 Tile 导出到运行时接缝法线求解的处理流程。*
 
 一条可维护的地形流程可以是：
 
@@ -228,6 +247,7 @@ Erode 可能依赖时间迭代。只保存最终 Height 图片无法恢复中间
 机制伪代码输入[0,1]高度与非负层权重，输出约定世界长度的地表位置和材质混合。
 
 ```text
+# @title: 解码地形高度并归一化材质混合权重 | 机制伪代码
 y = baseHeight + sampleHeight(uv) * heightRange
 weights = max(layerWeights, 0)
 if sum(weights) == 0: weights = fallbackLayer
@@ -236,7 +256,7 @@ baseColor = sum(weights[i] * linearBaseColor[i])
 normal = normalize(sum(weights[i] * normalInSameSpace[i]))
 ```
 
-此混合假定颜色已在线性空间，法线位于同一空间且加权和非零。零法线和需要稳定备用方向；粗糙度等BRDF参数的线性混合是一种材质选择，不能等同于精确混合两个BRDF。fallbackLayer应为有效的一热权重。
+此混合假定颜色已在线性空间，法线位于同一空间且加权和非零。零法线和需要稳定备用方向；粗糙度等BRDF参数的线性混合属于纹理近似做法，与物理上分别求值再叠加两个BRDF存在差异。fallbackLayer应为有效的一热权重。
 
 ## 验证方法
 

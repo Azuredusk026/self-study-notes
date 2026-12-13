@@ -19,7 +19,7 @@ Lambert 漫反射对环境光做余弦加权半球积分。结果变化平滑，
 - 用低阶 SH 保存；
 - 在 Probe 中保存并插值。
 
-若保存的是辐照度 $E(N)=\int L_i(L)\max(N\cdot L,0)d\omega_L$，运行时 Lambert 结果为 $\rho E/\pi$；若烘焙端已除以 $\pi$，运行时只乘 $\rho$。常量环境 $L_i=C$ 应得到 $E=\pi C$、漫反射结果 $\rho C$，这个算例可以识别重复或遗漏的 $\pi$。
+若保存的是辐照度 $E(N)=\int L_i(L)\max(N\cdot L,0)d\omega_L$，运行时 Lambert 结果为 $\rho E/\pi$；若烘焙端已除以 $\pi$，运行时只乘 $\rho$。以常量环境 $L_i=2.0$、表面反照率 $\rho=0.5$ 为例：半球辐照度应为 $E=2.0\pi\approx6.2832$，运行时执行 $\rho E/\pi=0.5\times2.0=1.0$；若两端重复除以 $\pi$，结果会跌至 $1.0/\pi\approx0.3183$，这个算例可以立即识别重复或遗漏的 $\pi$。
 
 该项仅保留余弦卷积后的低频漫反射光照，镜面反射需由按粗糙度预过滤的高频环境图单独求解。
 
@@ -31,6 +31,8 @@ Lambert 漫反射对环境光做余弦加权半球积分。结果变化平滑，
 2. 把 Roughness 映射到不同 Mip；
 3. 预计算 BRDF LUT，输入通常是 $N\cdot V$ 和 Roughness；
 4. 运行时组合 Prefiltered Environment、$F_0$ 和 LUT。
+
+下面的流程图展示了 IBL 从离线预计算到运行时合成的拆分链路，请重点关注漫反射辐照度、按粗糙度预过滤的镜面环境图以及 BRDF LUT 三路资源如何在着色时按同一法线与粗糙度约定汇合。
 
 ```mermaid
 flowchart LR
@@ -44,6 +46,7 @@ flowchart LR
     DiffOut --> Final["最终 IBL 间接光照\n（可叠局部遮挡与视差修正）"]
     Comb --> Final
 ```
+*Fig. 01 · 流程图：IBL 离线漫反射卷积、GGX 镜面预过滤及 BRDF LUT 积分向运行时 Split-Sum 合成的数据流向。*
 
 Roughness 高时使用更模糊的 Mip。各级 Mip 均按对应粗糙度的微表面分布对入射方向执行半球积分预过滤，区别于普通二维图像降采样。
 
@@ -59,9 +62,10 @@ Roughness 高时使用更模糊的 Mip。各级 Mip 均按对应粗糙度的微�
 
 ### 运行时的分离求值
 
-HLSL机制片段中，N、V与环境方向同在世界空间，粗糙度到mip的映射与烘焙端一致。颜色使用线性HDR。
+以下 HLSL 机制片段输入世界空间单位法线 `N`、指向相机的单位视线 `V`、正入射反射率 `F0`、无量纲粗糙度 `roughness`、预过滤环境最大 Mip `maxMip` 与二维 LUT 尺寸 `lutSize`（纹素），输出线性 HDR 间接镜面光照 `specular`。
 
 ```hlsl
+// @title: 执行 Split-Sum 间接镜面采样与 BRDF LUT 半纹素对齐查询 | HLSL 机制片段
 float3 R = reflect(-V, N);
 float3 environment = Prefiltered.SampleLevel(LinearClamp, R, roughness * maxMip).rgb;
 float2 parameter = float2(saturate(dot(N,V)), roughness);
@@ -87,9 +91,10 @@ $$
 
 预过滤环境常进一步取 $N=V=R$，按粗糙度采样后累加 $L_i(L)(N\cdot L)$，再除以余弦权重总和。归一化使常量环境保持常量；这个加权平均属于基于 $N=V=R$ 假设的分离近似，在掠射角与高粗糙度下会偏离任意视角的完整 BRDF 积分。
 
-以下 HLSL 机制片段展示离线环境预过滤的 GGX 半向量重要性采样与源 Mip 立体角计算：输入二维均匀样本 `u`、世界法线 `N`、微表面粗糙度 `alpha`（已钳制下限 `0.002`）、源环境图单面边长 `faceWidth`（纹素）与总样本数 `sampleCount`，输出世界空间半向量及对应的源 Cubemap 采样层级。
+以下 HLSL 机制片段首先在局部切线空间按 GGX 分布生成半向量再旋转到世界空间，输入二维均匀样本 `u`（$[0,1]^2$）、世界法线 `N` 与微表面粗糙度 `alpha`（已钳制下限 0.002），输出世界空间单位半向量。
 
 ```hlsl
+// @title: 按 GGX 分布执行局部切线空间至世界空间的半向量重要性采样 | HLSL 机制片段
 static const float PI = 3.14159265359;
 
 float3 ImportanceSampleGGX(float2 u, float3 N, float alpha)
@@ -98,14 +103,18 @@ float3 ImportanceSampleGGX(float2 u, float3 N, float alpha)
     float phi = 2.0 * PI * u.y;
     float cosTheta = sqrt((1.0 - u.x) / (1.0 + (a2 - 1.0) * u.x));
     float sinTheta = sqrt(max(0.0, 1.0 - cosTheta * cosTheta));
-
     float3 hLocal = float3(cos(phi) * sinTheta, sin(phi) * sinTheta, cosTheta);
     float3 up = (abs(N.z) < 0.999) ? float3(0.0, 0.0, 1.0) : float3(1.0, 0.0, 0.0);
     float3 tangent = normalize(cross(up, N));
     float3 bitangent = cross(N, tangent);
     return normalize(tangent * hLocal.x + bitangent * hLocal.y + N * hLocal.z);
 }
+```
 
+生成半向量并反射出光线方向后，若直接采样源环境图最高分辨率 Mip，少量样本下仍会把高亮度小光源采成孤立噪点。以下源层级函数把方向生成与滤波层级计算解耦：输入半向量余弦 `NoH`、`VoH`、微表面粗糙度 `alpha`、源环境图单面边长 `faceWidth`（纹素）、总样本数 `sampleCount` 与最大源 Mip `maxSrcMip`，输出钳位后的源图采样层级（例如 `faceWidth=256`、`sampleCount=64`、`pdfL=0.5` 时，比值对应的采样层级约为 4.98）。
+
+```hlsl
+// @title: 基于样本立体角与纹素立体角比值计算预过滤源 Cubemap 层级 | HLSL 机制片段
 float ComputePrefilterSourceLod(
     float NoH, float VoH, float alpha, float faceWidth, uint sampleCount, float maxSrcMip)
 {
@@ -113,7 +122,6 @@ float ComputePrefilterSourceLod(
     float denom = NoH * NoH * (a2 - 1.0) + 1.0;
     float D = a2 / (PI * denom * denom);
     float pdfL = max((D * NoH) / max(4.0 * VoH, 1e-5), 1e-6);
-
     float omegaSample = 1.0 / (float(sampleCount) * pdfL);
     float omegaTexel = (4.0 * PI) / (6.0 * faceWidth * faceWidth);
     float lod = 0.5 * log2(max(omegaSample / omegaTexel, 1e-6));
@@ -153,6 +161,8 @@ BRDF LUT 保存上述两个系数，输入限定在 $[0,1]^2$。它与固定的 
 
 ## Probe 和 Reflection Capture
 
+### 视差修正与多 Probe 混合
+
 Reflection Probe 保存某个位置周围的环境。物体远离 Probe 中心后，简单按反射方向采样会产生“反射贴在无限远”的感觉。
 
 常见处理：
@@ -165,15 +175,13 @@ Reflection Probe 保存某个位置周围的环境。物体远离 Probe 中心�
 以下 HLSL 参考实现展示室内局部 Reflection Probe 的 Box Projection 视差修正：输入均位于世界空间（单位为米），包括着色点位置 `posWS`、单位反射方向 `reflDirWS`、Probe 捕获中心 `probeCenterWS` 与包围盒 `[boxMinWS, boxMaxWS]`，求出射线与包围盒的最近正向交点并重映射为采样方向。
 
 ```hlsl
-struct BoxProbeVolume
-{
+// @title: 计算局部 Reflection Probe 的包围盒射线求交与视差方向修正 | HLSL 机制片段
+struct BoxProbeVolume {
     float3 centerWS;
     float3 boxMinWS;
     float3 boxMaxWS;
 };
-
-float3 ApplyBoxProjection(float3 posWS, float3 reflDirWS, BoxProbeVolume probe)
-{
+float3 ApplyBoxProjection(float3 posWS, float3 reflDirWS, BoxProbeVolume probe) {
     // 对接近零的方向分量做有符号下限保护，避免射线求交出现 NaN/Inf
     float3 safeDir = float3(
         abs(reflDirWS.x) > 1e-5 ? reflDirWS.x : (reflDirWS.x >= 0.0 ? 1e-5 : -1e-5),
@@ -181,13 +189,11 @@ float3 ApplyBoxProjection(float3 posWS, float3 reflDirWS, BoxProbeVolume probe)
         abs(reflDirWS.z) > 1e-5 ? reflDirWS.z : (reflDirWS.z >= 0.0 ? 1e-5 : -1e-5)
     );
     float3 invDir = 1.0 / safeDir;
-
     float3 tMinPlane = (probe.boxMinWS - posWS) * invDir;
     float3 tMaxPlane = (probe.boxMaxWS - posWS) * invDir;
     // 取每条轴向射出包围盒的正向距离，再取三轴最小值作为最近壁面交点
     float3 tExit = max(tMinPlane, tMaxPlane);
     float hitDist = min(tExit.x, min(tExit.y, tExit.z));
-
     float3 hitPosWS = posWS + reflDirWS * max(hitDist, 0.0);
     float3 corrected = hitPosWS - probe.centerWS;
     return (dot(corrected, corrected) > 1e-8) ? normalize(corrected) : reflDirWS;

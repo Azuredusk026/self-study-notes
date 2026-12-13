@@ -1,6 +1,9 @@
 # Pipeline State Object
 
-同一个着色器先画普通颜色，再画不同格式的目标或开启MSAA，可能需要不同的管线状态对象。PSO把编译程序与固定状态组合起来，缓存遗漏往往来自把某个状态忘进了键。我们从一次绘制需要的完整组合开始，再看创建、缓存和最后使用完成的边界。
+同一对着色器绘制到新格式的附件时，缓存里的管线状态对象可能失去兼容性。缓存键要覆盖本次绘制依赖的全部静态状态。
+
+例如一个着色器组合要支持 2 种颜色格式和 2 种采样数。若这些字段都固定在管线里，且所有组合有效，就有 4 种配置。
+预热其中 3 种仍会漏掉 1 种。复现卡顿时要记录触发首次创建的附件格式和采样数。
 
 ## 组合与缓存
 
@@ -25,6 +28,7 @@ Vulkan pipeline layout 约束 descriptor 和 push constant 接口；D3D12 root s
 下面是平台中立的数据结构轮廓。具体键包含目标 API 真正参与编译与兼容性判断的字段。
 
 ```cpp
+// @title: 定义图形管线缓存键的静态字段 | C++ 机制片段
 struct GraphicsPipelineKey
 {
     Hash shaderStages;
@@ -50,12 +54,9 @@ struct GraphicsPipelineKey
 
 ### 创建与使用
 
-```text
-材质/Shader 组合 → 状态归一化 → 查缓存
-                                  ├─ 命中：复用对象
-                                  └─ 未命中：编译/创建 → 入缓存
-停止新增引用，已录制命令已提交或丢弃，所有提交的GPU使用完成 → 可回收对象及相关布局
-```
+材质与 Shader 组合先归一化状态，再查缓存。命中就复用，未命中则创建管线并加入缓存。停止接收新引用以后，等已录制命令提交或丢弃、所有已提交的 GPU 工作完成，才能回收对象和相关布局。
+
+从内存缓存未命中的分支继续看。相同请求可以等待正在创建的对象，磁盘数据则需要先通过设备和驱动兼容性检查。
 
 ```mermaid
 flowchart TD
@@ -81,11 +82,14 @@ flowchart TD
     Reuse -.->|"生命周期卸载"| Retire
 ```
 
+*Fig. 01 · 流程图：管线配置经过规范化与查找后，按已有对象、并发任务和磁盘缓存的状态决定创建方式。*
+
 创建可能涉及驱动编译，CPU 耗时和首次使用时的隐藏工作都需要观察。预热只覆盖列出的完整组合。材质变体、不同 render target 和 MSAA 档位可能生成采集时没有遇到的键。
 
 下面的参考实现演示多线程并发查询下的 PSO 缓存与在途编译合并机制（输入 `key` 为已排除 padding 字节的规范化 `GraphicsPipelineKey`，`deviceGen` 标识当前逻辑设备代次；驱动编译在锁外执行，失败时返回 `valid == false` 并清理占位以允许后续重试）：
 
 ```cpp
+// @title: 合并相同管线配置的并发创建请求 | C++ 机制片段
 class ThreadSafePsoCache {
     std::mutex mu_;
     std::unordered_map<GraphicsPipelineKey, PsoHandle, KeyHash> ready_;
@@ -105,8 +109,13 @@ public:
                 isCompiler = true;
             }
         }
-        if (!isCompiler) return waitFuture.get(); // 订阅同键在途编译结果
+        if (!isCompiler) return waitFuture.get(); // 等待相同管线配置的编译结果
+```
 
+负责创建的线程退出锁后调用驱动。其他线程等待同一结果，失败时要清除对应的任务记录，允许后续重试。
+
+```cpp
+// @title: 发布管线创建结果并清理任务记录 | C++ 机制片段
         PsoHandle compiled = CompileDriverPipeline(key, deviceGen);
         {
             std::lock_guard<std::mutex> lock(mu_);

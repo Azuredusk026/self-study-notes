@@ -1,6 +1,9 @@
 # GPU资源生命周期
 
-纹理对象在CPU上已经析构，GPU仍可能持有未完成的读取。反过来，图内逻辑句柄生命周期结束时，物理内存仍需保留至GPU访问完成后才释放或复用。要把这几种寿命分开：内容何时有效、分配何时可复用，以及最后一条GPU访问何时完成。上传、回读、临时纹理和历史都沿这条规则管理。
+纹理已经从渲染图移除，GPU 仍可能在读取它。判断内存能否回收时，需要区分内容失效、逻辑句柄释放和最后一次访问完成。
+
+假设相机切换时，旧历史纹理还有 2 次排队的读取。新相机直接跳过历史采样，旧纹理仍得为这 2 次读取保留。
+若两次读取都在同一条串行队列上，跟踪覆盖两次访问的最后一个完成值即可。换成独立队列后，就要分别检查完成条件。
 
 ## 内容与完成边界
 
@@ -8,9 +11,12 @@
 
 帧内模糊中间纹理只服务于少数通道，可以由渲染图管理。TAA 历史、阴影缓存和常驻材质纹理跨帧使用，需要外部所有者管理创建、重建和回收。动态分辨率、格式变化或相机切换可能使历史失效，应在采样前检测描述变化并清除。
 
+### 历史失效与延迟回收
+
 下面的参考实现演示跨帧历史纹理所有者的描述变更检测、切镜失效判定与延迟回收（输入 `req` 的宽高单位为像素，`frameIndex` 为单调递增帧号，`lastGpuFence` 为该纹理最后一次 GPU 读写的完成值；当 `outCanSampleHistory` 返回 `false` 时，着色器须跳过历史重投影并完整覆写目标）：
 
 ```cpp
+// @title: 保存历史纹理的描述、帧号和完成值 | C++ 机制片段
 struct HistoryDesc {
     uint32_t width = 0, height = 0, format = 0, cameraId = 0;
     bool operator==(const HistoryDesc& rhs) const = default;
@@ -22,7 +28,12 @@ struct HistoryTextureOwner {
     uint64_t         lastFrameIndex  = 0;
     uint64_t         lastGpuFence    = 0;
     bool             hasValidContent = false;
+```
 
+下一帧传入新的纹理需求和切镜标记。描述变化时延迟回收旧分配，帧号中断或切镜时停止读取旧内容。
+
+```cpp
+// @title: 判定历史纹理能否继续采样 | C++ 机制片段
     GpuTextureHandle PrepareForFrame(const HistoryDesc& req, uint64_t frameIndex,
                                      bool cameraCut, DeferredDestroyQueue& retireQueue,
                                      bool& outCanSampleHistory)
@@ -46,6 +57,8 @@ struct HistoryTextureOwner {
 };
 ```
 
+关注最后一次读取和物理回收之间的时间差。记录完读取命令时，设备可能还未开始执行它。
+
 ```mermaid
 flowchart LR
     A["逻辑资源创建"] --> B["首次完整写入"]
@@ -53,6 +66,8 @@ flowchart LR
     C --> D["最后访问"]
     D --> E["GPU 完成后物理回收"]
 ```
+
+*Fig. 01 · 流程图：逻辑资源经过首次写入和后续读取，CPU 在确认最后一次 GPU 访问完成后回收分配。*
 
 ## 数据传输
 
@@ -67,6 +82,7 @@ Vulkan 非 coherent 内存的 CPU 写入需按规范 flush，对齐范围涉及 
 下面的最小参考实现演示 Vulkan 非一致 host-visible 内存的 `nonCoherentAtomSize` 范围对齐与 Flush/Invalidate 封装（`offset`、`size`、`totalMemSize` 与 `atomSize` 单位均为字节，末段按 `VK_WHOLE_SIZE` 或 `totalMemSize` 截断以满足规范约束）：
 
 ```cpp
+// @title: 按非一致性原子大小对齐映射范围 | C++ 机制片段
 VkMappedMemoryRange MakeAlignedMemoryRange(VkDeviceMemory memory,
                                            VkDeviceSize offset, VkDeviceSize size,
                                            VkDeviceSize totalMemSize, VkDeviceSize atomSize)
@@ -83,7 +99,12 @@ VkMappedMemoryRange MakeAlignedMemoryRange(VkDeviceMemory memory,
     range.size = (alignedEnd == totalMemSize) ? VK_WHOLE_SIZE : (alignedEnd - alignedStart);
     return range;
 }
+```
 
+将对齐后的字节范围传给缓存管理接口。CPU 写完上传区间后刷新，读取设备结果前则先等待完成并使对应缓存失效。
+
+```cpp
+// @title: 处理非一致性映射的上传与读回 | C++ 机制片段
 VkResult FlushNonCoherentUpload(VkDevice dev, VkDeviceMemory mem, VkDeviceSize offset,
                                 VkDeviceSize size, VkDeviceSize totalSize, VkDeviceSize atomSize)
 {
@@ -104,6 +125,7 @@ VkResult InvalidateNonCoherentReadback(VkDevice dev, VkDeviceMemory mem, VkDevic
 下面是数据结构伪代码。分配器记录每段最后使用的提交完成值，只有已完成段可以复用。
 
 ```text
+// @title: 按完成顺序回收环形上传区间 | 伪代码
 Allocate(bytes, alignment):
     begin = AlignUp(writeCursor, alignment)
     region = FindFreeRange(begin, bytes)
@@ -131,6 +153,7 @@ Collect(completedValue):
 下面给出单队列递增完成值下的三态环形上传分配器最小参考实现（`capacity` 与 `alignment` 单位为字节，且 `alignment` 为 2 的幂；多线程调用由外部互斥锁序列化）：
 
 ```cpp
+// @title: 在环形缓冲中预留对齐的上传区间 | C++ 机制片段
 struct RingRange { size_t offset; size_t size; uint64_t fenceValue; bool submitted; };
 
 class RingUploadAllocator {
@@ -152,7 +175,12 @@ public:
         outOffset = aligned;
         return true;
     }
+```
 
+预留期间还没有 GPU 完成值。提交成功后再为区间绑定实际完成值，回收时用它判断设备是否已结束访问。
+
+```cpp
+// @title: 登记上传区间的提交状态与完成条件 | C++ 机制片段
     void MarkSubmitted(size_t offset, uint64_t fenceValue) {
         for (auto& r : active_)
             if (!r.submitted && r.offset == offset) { r.submitted = true; r.fenceValue = fenceValue; break; }
@@ -185,6 +213,7 @@ public:
 下面的机制片段展示瞬态纹理池复用与 Fence 驱动的延迟销毁队列（输入 `completedFence` 为当前关联队列已确认完成的最新值；池命中与物理销毁均以 `lastUsedFence <= completedFence` 为前提，并按当前帧分辨率/格式匹配描述符）：
 
 ```cpp
+// @title: 从池中选择描述匹配且已空闲的纹理 | C++ 机制片段
 struct TextureDesc { uint32_t width, height, format, usageFlags; };
 struct PooledTexture { TextureDesc desc; GpuTextureHandle handle; uint64_t lastUsedFence; bool inUse; };
 
@@ -203,7 +232,12 @@ public:
         pool_.push_back({req, created, 0, true});
         return created;
     }
+```
 
+提交后将最后一次使用的完成值写回池项。待销毁列表也要等到设备达到对应值，才能释放纹理。
+
+```cpp
+// @title: 归还纹理并清理已完成的销毁请求 | C++ 机制片段
     void ReleaseAfterSubmit(GpuTextureHandle handle, uint64_t submitFence) {
         for (auto& e : pool_)
             if (e.handle == handle) { e.inUse = false; e.lastUsedFence = submitFence; return; }

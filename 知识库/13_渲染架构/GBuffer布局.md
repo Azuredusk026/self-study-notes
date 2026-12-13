@@ -1,6 +1,9 @@
 # GBuffer布局
 
-延迟光照要从GBuffer取出表面参数。如果给每个参数单独分配通道，布局很快会变大；若过度压缩，法线、分类或遮罩的误差又会改变光照。我们先看字段由谁消费，再用编码和复用减少成本。
+压缩 GBuffer 后，平滑表面上的高光出现色带。设计布局时要先找出各个通道的读取者，再判断法线、材质分类和遮罩各自需要多少精度。
+
+例如把 1 字节的高 3 位分给材质编号，低 5 位分给遮罩。前者能区分 8 类材质，后者能表示 32 个等级。
+若要加入第 9 类材质，就必须重新分配位数或另找通道。把编号扩到 4 位会让同一字节内的遮罩只剩 16 个等级。
 
 ## 附件带宽预算
 
@@ -19,6 +22,8 @@
 八面体映射（Octahedral Encoding）把球面先投影到八面体，再展开成正方形，用两个数覆盖整个球面方向。它的精度分布远比半球投影均匀，且不丢符号：
 
 ```hlsl
+// @title: 将单位法线编码为八面体坐标 | HLSL 机制片段
+// 输入向量长度必须大于零。
 float2 EncodeNormal(float3 normal)
 {
     normal /= abs(normal.x) + abs(normal.y) + abs(normal.z);
@@ -30,7 +35,7 @@ float2 EncodeNormal(float3 normal)
 }
 ```
 
-完整编码/解码见 [Packing.hlsl](../examples/gbuffer/Packing.hlsl)。输入是非零单位法线，解码后归一化；下半球折叠保存符号。省下的一个通道可以安置 Smoothness 或金属度。8 位量化下八面体编码的角度误差通常在可接受范围内，但低粗糙度的镜面反射对法线精度敏感，需要实测确认——高光在光滑表面上出现阶梯状色带就是精度不足的典型信号。
+完整编码/解码见 [Packing.hlsl](../examples/gbuffer/Packing.hlsl)。输入是非零单位法线，解码后归一化；下半球折叠保存符号。省下的一个通道可以安置 Smoothness 或金属度。8 位量化下八面体编码的角度误差通常在可接受范围内，但低粗糙度的镜面反射对法线精度敏感，需要实测确认。高光在光滑表面上出现阶梯状色带就是精度不足的典型信号。
 
 这份编码把分量映射到[0,1]，使用UNORM视图按数值读写。法线字段需要保持编码约定，sRGB视图会对其中的颜色分量施加非线性转换，破坏解码。采用SNORM或浮点格式时，按其表示范围另行确定编码与解码。
 
@@ -41,10 +46,16 @@ float2 EncodeNormal(float3 normal)
 输入浮点遮罩位于0–1，类别为0–7。先量化遮罩到0–31，再组成一个字节，写入R8_UNORM。读取时点采样，先恢复字节，再拆类别与遮罩：
 
 ```hlsl
+// @title: 打包材质标识与遮罩并还原 | HLSL 机制片段
+// 遮罩先量化到 32 个等级。
 uint q = (uint)floor(saturate(mask) * 31.0 + 0.5);
+// 高 3 位存标识，低 5 位存遮罩。
 float packed = ((identifier & 7u) * 32u + q) / 255.0;
+// 归一化存储读回后恢复字节值。
 uint byteValue = (uint)floor(saturate(packed) * 255.0 + 0.5);
+// 整除去掉遮罩位。
 uint restoredId = byteValue / 32u;
+// 余数按 31 归一化。
 float restoredMask = (byteValue % 32u) / 31.0;
 ```
 
@@ -62,18 +73,23 @@ float restoredMask = (byteValue % 32u) / 31.0;
 
 解法是给每个像素打一个材质分类标记，光照阶段按分类走不同的 BRDF 分支。前面的 3 位整数正是用于此：
 
-```text
-0 = Lit        普通 PBR
-1 = Terrain    地形
-2 = Plant      植被，需要透光
-3 = Character  角色，布料等
-4 = Skin       皮肤，需要次表面散射
-5 = Hair       头发，需要各向异性高光
-```
+| 编号 | 材质 | 用途 |
+|---|---|---|
+| 0 | Lit | 普通 PBR |
+| 1 | Terrain | 地形 |
+| 2 | Plant | 植被，需要透光 |
+| 3 | Character | 角色，布料等 |
+| 4 | Skin | 皮肤，需要次表面散射 |
+| 5 | Hair | 头发，需要各向异性高光 |
 
 有了分类，同一个通道就可以在不同材质下表达不同含义：
 
 ```hlsl
+// @title: 按材质类型解释同一个通道 | HLSL 机制片段
+// 材质标识已由其他字段解码。
+// 每个像素只进入一个分支。
+// 头发材质使用各向异性高光。
+// 植被读取透光权重。
 if (isLit || isCharacter || isSkin)
     surfaceData.metallic = gbuffer1.a;
 else if (isHair)
@@ -93,20 +109,40 @@ else if (isPlant)
 一个实用案例是环境光与主光之间复用 Occlusion 通道：
 
 ```hlsl
+// @title: 将主光阴影写入已用完的遮罩位 | HLSL 机制片段
 // 环境光阶段末尾：AO 已经用完，写入主光阴影
 surfaceData.occlusion = mainLightShadow;
-gbuffer0 = real4(gbuffer0.rgb, PackFloat5UInt3(surfaceData.occlusion, identifier));
+
+// 保留几何阶段写入的颜色和材质标识。
+// 新遮罩仍使用 5 位，标识使用另外 3 位。
+gbuffer0 = real4(
+    gbuffer0.rgb,
+    PackFloat5UInt3(
+        surfaceData.occlusion,
+        identifier));
 ```
+
+主光阶段先按相同格式解包，再把遮罩作为阴影衰减系数输入光照计算。
 
 ```hlsl
+// @title: 用复用通道设置主光衰减 | HLSL 机制片段
 // 主光阶段：直接读出，无需额外的全屏阴影纹理
+// 先取得主光的颜色、方向和衰减参数。
 Light mainLight = GetMainLight();
+
+// 表面记录由上一阶段写出的通道解包得到。
+// 此时 occlusion 字段保存的是量化后的主光可见度。
+// 只更新阴影衰减，保留其余灯光参数。
 mainLight.shadowAttenuation = surfaceData.occlusion;
+
+// 后续光照计算使用更新后的 mainLight。
 ```
 
-这省掉了一张全屏阴影 RT。前提是严格确认后续没有任何 Pass 还需要原始 AO 值——这类复用一旦判断错误，表现为某些效果在特定材质上莫名失真，且极难定位。
+这省掉了一张全屏阴影 RT。前提是严格确认后续没有任何 Pass 还需要原始 AO 值。若某个材质在覆盖后仍按 AO 取值，它会把主光阴影误作环境遮蔽。
 
 同样地，通道语义随执行阶段变化会明显推高维护与排查成本。值得为每个复用点记录“从哪个 Pass 开始语义改变”。
+
+追踪材质编号和 AO 的去向。材质编号决定如何解码同一个通道，AO 则决定何时可以覆盖该通道。
 
 ```mermaid
 flowchart LR
@@ -125,6 +161,8 @@ flowchart LR
     Amb -->|"生命周期复用同一通道"| MainL
 ```
 
+*Fig. 01 · 架构图：法线编码、位域打包与通道复用各有不同的解码条件，复用前须确认上一份数据已读完。*
+
 ## Framebuffer Fetch 与 Subpass
 
 前面所有压缩手段都在减少数据量。移动端还有一条更彻底的路径：减少GBuffer的外部内存往返。
@@ -134,10 +172,14 @@ flowchart LR
 Vulkan的input attachment可让后续子通道读取前序子通道写入的当前像素数据；光照写入独立颜色附件。Metal的Framebuffer Fetch采用其对应接口读取附件已有值。下面的HLSL签名是依赖引擎宏与跨平台编译器的接口示意，宿主须按目标后端生成合法的附件绑定和依赖：
 
 ```hlsl
+// @title: 声明帧缓冲读取与常规输出参数 | HLSL 机制片段
+// 以下是片元入口的形参片段。
 #if _FRAME_BUFFER_FETCH_ENABLED
+    // 分支由目标平台的编译配置选择。
     inout real4 shadingColor    : CoLoR0,   // inout：读写同一块 Tile 内存
     inout real4 geometryBuffer0 : CoLoR1,
 #else
+    // 两个附件的顺序须与宿主绑定一致。
     out   real4 shadingColor    : SV_Target0,  // 常规 MRT 输出
     out   real4 geometryBuffer0 : SV_Target1,
 #endif
@@ -172,7 +214,7 @@ Subpass 的带宽收益同时来源于片上数据驻留与显式声明的 Load/
 
 Subpass 之间的关系必须显式声明：后一个 Subpass 读取哪些附件作为输入附件，以及两者之间的执行与内存依赖。
 
-依赖声明不准确有两种后果。声明过松会出现竞态——光照阶段可能读到尚未写完的 GBuffer；声明过严则会引入不必要的同步，抵消合并的收益。
+依赖声明不准确有两种后果。声明过松会出现竞态。光照阶段可能读到尚未写完的 GBuffer；声明过严则会引入不必要的同步，抵消合并的收益。
 
 输入附件在着色器中是独立的资源类型，读取时不经过采样器，只能取当前片元位置的值。这是 input attachment 接口的局部读取语义，适合片上保留附件。具体是否驻留 Tile 内存由实现决定，普通邻域采样需要对应的纹理读取路径。
 
@@ -189,13 +231,20 @@ Vulkan 1.3 的动态渲染在录制时指定附件，省去预先创建部分 Re
 当目标 Alpha 保存遮罩与分类时，RGB 仍可使用来源 Alpha 作为硬件混合权重，并通过独立混合或写掩码保留目标 Alpha，具体能力按 API 核对。若项目采用合法的附件读取路径手动合成，可写成：
 
 ```hlsl
+// @title: 混合贴花颜色并保留目标透明度 | HLSL 机制片段
+// 两个输入的颜色采用相同编码。
+// 按直通颜色插值。
 half4 DecalBlendManually(half4 dst, half4 src)
+// 源 Alpha 决定覆盖率。
 {
-    return half4(lerp(dst.xyz, src.xyz, src.w), dst.w);   // 保留 dst 的 Alpha
+    // 权重为零时沿用目标颜色。
+    return half4(
+        // 权重为一时采用源颜色。
+        lerp(dst.xyz, src.xyz, src.w), dst.w);   // 保留 dst 的 Alpha
 }
 ```
 
-注意结果保留了 `dst.w`——目标的分类标记与 AO 不能被贴花破坏，否则该像素的光照分支会走错。
+结果保留了 `dst.w`。目标的分类标记与 AO 不能被贴花破坏，否则该像素的光照分支会走错。
 
 ## 精度类型
 

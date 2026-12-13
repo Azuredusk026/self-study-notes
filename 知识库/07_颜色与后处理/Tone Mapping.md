@@ -35,7 +35,7 @@ ACES 相关实时曲线通常是对 ACES 流程的近似或拟合，仅覆盖曲
 以下 HLSL 机制片段以非负线性 sRGB 颜色 `sceneLinear` 为输入，分别给出按相对亮度缩放的 Reinhard 映射与近似 Filmic（ACES 拟合）映射，并在入口处截断负值输入：
 
 ```hlsl
-// 机制片段：按亮度缩放 Reinhard 与 ACES 近似拟合映射
+// @title: 按亮度缩放的 Reinhard 与 ACES 近似拟合映射 | HLSL 机制片段
 float3 ToneMapReinhardLuminance(float3 sceneLinear)
 {
     float3 c = max(sceneLinear, 0.0);
@@ -77,7 +77,7 @@ Color Grading 调整曝光、对比、白平衡、饱和度、色调和局部颜
 以下 HLSL 机制片段实现正文所述的对数整形 `p = log2(1 + x) / 4`、制表用逆整形以及 3D LUT 半纹素中心对齐的三线性查询（`lutSize` 为单边格点数 $N$）：
 
 ```hlsl
-// 机制片段：对数输入整形、逆整形与 3D LUT 半纹素中心三线性采样
+// @title: 对数输入整形、逆整形与 3D LUT 半纹素中心采样 | HLSL 机制片段
 float3 ForwardLogShaper(float3 sceneLinear, float maxSceneValue)
 {
     float3 clamped = clamp(sceneLinear, 0.0, maxSceneValue);
@@ -101,6 +101,8 @@ float3 SampleShapedLUT3D(
 }
 ```
 
+下面的流程图对比了 Tone Mapping 的解析曲线路径与整形 3D LUT 路径，请重点观察两条路径在色域对齐、查表顺序与末端单次显示输出编码处的汇合关系。
+
 ```mermaid
 flowchart TD
     HDR["场景线性 HDR 颜色\n(经曝光定位亮度区间)"] --> Path{"映射实现路径"}
@@ -111,12 +113,14 @@ flowchart TD
     Gamut --> Encode["显示输出编码 (单次)\nsRGB / PQ / HLG"]
     LUT --> Encode
 ```
+*Fig. 01 · 流程图：场景线性 HDR 颜色经解析曲线与色域映射路径或对数整形 3D LUT 路径汇合至单次显示输出编码的执行流程。*
 
 ## 最小映射
 
 HLSL片段对非负线性输入做逐通道Reinhard，输出尚未做显示编码。逐通道形式会改变饱和度，正式色彩流程另核对色域与亮度保持策略。
 
 ```hlsl
+// @title: 逐通道 Reinhard 最小映射表达式 | HLSL 片段
 float3 mapped = sceneLinear / (1.0 + sceneLinear);
 ```
 

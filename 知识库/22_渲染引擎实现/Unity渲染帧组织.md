@@ -1,12 +1,17 @@
 # Unity渲染帧组织
 
-同一个Renderer Feature在不同相机上出现两次，或者读不到预期颜色，先追踪实际渲染器与相机角色。SRP提供组织入口，URP/HDRP各有资源与通道约束。沿管线资产、相机数据、剔除、绘制与提交查源码，比只按类名猜执行位置更可靠。
+同一个 Renderer Feature 在一帧内执行两次，先查触发它的相机。SRP 组织相机渲染，具体输入和绘制时机由所用渲染管线决定。
+
+假设一个相机堆栈含 1 台 Base 相机和 1 台 Overlay 相机。两者都属于游戏相机，且都使用启用了这个效果的渲染器。
+若只按游戏相机类型筛选，两台相机都能入队，共执行 2 次。改为只允许 Base 相机入队，就只剩 1 次。
 
 ## 版本与证据
 
 本篇采用 Unity 6.0（6000.0）文档与 URP 17 接口范围。Graphics 仓库的开发分支只用于查找类型；复现时将包版本与项目 manifest 锁定，再查看相同版本源码。核对日期为 2026-10-22，Render Graph资源声明已按官方文档核对，本文示例为调用流程轮廓。
 
 ## 资产与相机渲染
+
+从管线资产追到具体的相机列表，区分创建管线实例和为每台相机筛选、记录绘制的时机。
 
 ```mermaid
 flowchart TD
@@ -19,11 +24,19 @@ flowchart TD
     S7 --> S8["底层提交与 GPU 执行"]
 ```
 
+*Fig. 01 · 流程图：管线实例按相机组织剔除和绘制，渲染上下文提交命令后由底层执行。*
+
+### 管线实例与相机配置
+
 管线资产保存配置，运行时实例保存执行逻辑。URP 的 renderer data 选择具体 renderer 与 features。相机数据包括尺寸、render scale、HDR、MSAA、目标切片和堆栈角色；这些字段会改变实际通道和资源创建。
+
+### 可见性与命令提交
 
 `Cull` 返回剔除结果。绘制路径消费结果和过滤设置，再组织提交。`Submit` 返回后 GPU 仍可能处于执行中，资源复用需以 GPU 完成同步点为准。
 
 ## 绘制筛选与管线入口
+
+### 层、队列和着色器标签
 
 对象通过 Cull 仅表示满足视锥与遮挡可见性，每个 Shader Pass 是否真正绘制仍由当前阶段的 Layer Mask、Render Queue 与 LightMode 共同筛选。例如不透明阶段只收录其过滤范围内的队列，透明材质即使可见也可能由后面的透明阶段处理。诊断对象缺失时先确认剔除结果包含它，再查当前通道过滤，最后检查材质Pass是否具有该通道接受的标签。
 
@@ -32,6 +45,7 @@ flowchart TD
 下方 C# 机制片段展示 SRP 自定义相机绘制的核心筛选链：输入为当前 `ScriptableRenderContext`、目标 `Camera` 与不透明 `ShaderTagId`，演示视锥剔除（`Cull`）如何与 `RenderQueueRange`、`LayerMask` 和 `LightMode` 共同决定最终提交给 GPU 的绘制集合：
 
 ```csharp
+// @title: 根据相机参数剔除不可见对象 | C# 机制片段
 using UnityEngine;
 using UnityEngine.Rendering;
 
@@ -46,6 +60,12 @@ static void RenderOpaqueSubset(ScriptableRenderContext context, Camera camera,
 
     // 只有同时满足 LightMode 标签、队列区间与层级掩码的 Shader Pass 才会进入绘制列表
     var sortingSettings   = new SortingSettings(camera) { criteria = SortingCriteria.CommonOpaque };
+```
+
+剔除结果只给出候选对象。再指定着色器标签、队列范围与图层掩码，才能确定这次绘制包含哪些对象。
+
+```csharp
+// @title: 筛选着色器通道与可绘制对象 | C# 机制片段
     var drawingSettings   = new DrawingSettings(new ShaderTagId("UniversalForward"), sortingSettings);
     var filteringSettings = new FilteringSettings(RenderQueueRange.opaque, layerMask, renderingLayerMask);
 
@@ -60,7 +80,9 @@ static void RenderOpaqueSubset(ScriptableRenderContext context, Camera camera,
 }
 ```
 
-Built-in通过Camera Event与CommandBuffer等入口组织相机工作，`OnRenderImage`用于其对应图像效果路径；URP使用Renderer Feature，HDRP使用Custom Pass。选入口先确认项目实际管线，再确认输入产生与消费者所在阶段。Built-in 中的 GrabPass 会触发真实的屏幕颜色拷贝，评估成本时需同时计入单次拷贝开销与触发次数。
+### 不同管线的扩展入口
+
+Built-in 通过 Camera Event 与 CommandBuffer 等入口组织相机工作，`OnRenderImage`用于其对应图像效果路径；URP使用Renderer Feature，HDRP使用Custom Pass。选入口先确认项目实际管线，再确认输入产生与消费者所在阶段。Built-in 中的 GrabPass 会触发真实的屏幕颜色拷贝，评估成本时需同时计入单次拷贝开销与触发次数。
 
 ## URP 前向与延迟路径
 
@@ -69,6 +91,8 @@ Built-in通过Camera Event与CommandBuffer等入口组织相机工作，`OnRende
 深度、颜色和法线输入请求可能引入预通道、拷贝或已有结果复用。`ConfigureInput` 表达需求，但实际生成时机由 renderer 决定。相机颜色的可采样性随注入点变化，读取前需确认当前颜色是否为 back buffer 以及是否已转换为可采样纹理。
 
 ## 颜色输入的生产与消费
+
+### 注入时机与颜色空间
 
 假设通道放在不透明绘制之后、透明绘制之前，效果要读取已经画好的不透明颜色。渲染器必须先生产可采样输入，再执行该通道；若此时颜色仍是交换链后缓冲，需先在所用 URP 接口中声明颜色需求并触发拷贝或中间目标转换，再用 Frame Debugger 确认实际拷贝或中间目标。
 
@@ -83,9 +107,12 @@ Built-in通过Camera Event与CommandBuffer等入口组织相机工作，`OnRende
 
 这张表定义通用的通道数据契约，各管线分别按自身资源接口实现：HDRP使用其Custom Pass注入点，Built-in使用相机事件，URP使用Renderer与Render Graph入口。
 
+### 颜色纹理的可用性检查
+
 下方 C# 机制片段面向 Unity 6.0 / URP 17，输入当前帧 `RenderGraph` 与 `ContextContainer`，演示在不透明后阶段声明颜色/深度输入、校验后缓冲边界并记录相机与纹理契约字段的参考实现。
 
 ```csharp
+// @title: 声明不透明阶段所需的颜色和深度 | C# 机制片段
 using UnityEngine;
 using UnityEngine.Rendering;
 using UnityEngine.Rendering.RenderGraphModule;
@@ -99,7 +126,12 @@ class OpaqueColorContractPass : ScriptableRenderPass
         // 声明颜色与深度需求，促使渲染器在消费前产出可采样目标
         ConfigureInput(ScriptableRenderPassInput.Color | ScriptableRenderPassInput.Depth);
     }
+```
 
+记录图通道时检查当前活动目标和不透明纹理句柄，再结合相机身份核对纹理尺寸与切片数。
+
+```csharp
+// @title: 校验当前相机的颜色纹理 | C# 机制片段
     public override void RecordRenderGraph(RenderGraph graph, ContextContainer frameData)
     {
         var camData = frameData.Get<UniversalCameraData>();
@@ -125,13 +157,18 @@ Custom Pass 前后读取的 scene color 可能分别处于不同曝光或后处�
 
 ## 相机堆栈与分辨率
 
+### 相机角色过滤
+
 Base/Overlay、反射、预览和 Scene View 相机可能重复触发 feature。每个通道应明确接受哪些相机，历史按相机或视图保存。XR 单通道实例化还要求正确的数组切片和屏幕坐标宏。
 
-RTHandle的分配尺寸与当前视口可能不同。例如分配宽1920，当前有效宽1536，输入只写前1536列；直接以0到1采样整个分配会把未写的384列混入右侧。对这份简单左对齐视口，横向有效比例为1536/1920=0.8，采样坐标需要映射到有效区域。真实RTHandle可能还有视口原点、XR切片与缩放约定，Blitter接口负责按对应契约完成视口缩放，调用方应避免在其基础上二次乘以 0.8。采样需使用对应缩放和 Blitter 路径。动态分辨率改变逻辑输出，历史是否重建由算法与资源描述决定；TAA 和超分的分辨率边界要同时检查。
+### 有效视口与纹理尺寸
+
+RTHandle 的分配尺寸与当前视口可能不同。例如分配宽1920，当前有效宽1536，输入只写前1536列；直接以0到1采样整个分配会把未写的384列混入右侧。对这份简单左对齐视口，横向有效比例为1536/1920=0.8，采样坐标需要映射到有效区域。真实RTHandle可能还有视口原点、XR切片与缩放约定，Blitter接口负责按对应契约完成视口缩放，调用方应避免在其基础上二次乘以 0.8。采样需使用对应缩放和 Blitter 路径。动态分辨率改变逻辑输出，历史是否重建由算法与资源描述决定；TAA 和超分的分辨率边界要同时检查。
 
 下方 HLSL 机制片段以 Blitter 传入的归一化纹理坐标 `uv`、纹理纹素尺寸 `_BlitTexture_TexelSize` 与有效视口比例 `_ValidViewportScale`（例如 `1536/1920 = 0.8`）为输入，演示在 XR 单通道数组纹理下对有效视口半像素内收钳位采样，防止未写入的填充列在双线性过滤时渗入画面。
 
 ```hlsl
+// @title: 将 XR 颜色采样限制在有效视口内 | HLSL 机制片段
 #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Core.hlsl"
 #include "Packages/com.unity.render-pipelines.core/Runtime/Utilities/Blit.hlsl"
 

@@ -47,7 +47,10 @@ def verify(baseline=None):
             return subprocess.check_output(['git','show',baseline+':'+p.relative_to(ROOT).as_posix()],cwd=ROOT).decode('utf-8').replace('\r\n','\n')
         return p.read_text(encoding='utf-8-sig')
     blocks=re.findall(r'```cpp\n(.*?)\n```',text('线程同步'),re.S)
-    queue=next(b for b in blocks if 'class Queue' in b)
+    # Collect the complete Queue class, including pop and close when split.
+    start=next(i for i,b in enumerate(blocks) if 'class Queue' in b)
+    end=next(i for i in range(start,len(blocks)) if 'void close()' in blocks[i])
+    queue='\n'.join(blocks[start:end+1])
     pub=next(b for b in blocks if 'memory_order_release' in b)
     global_data,rest=pub.split('// 生产者\n')
     producer,consumer=rest.split('// 消费者\n')

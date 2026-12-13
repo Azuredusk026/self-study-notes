@@ -17,38 +17,48 @@ HBAO/GTAO 等方法改进方向包括 Horizon Search、法线余弦权重、距�
 
 ### SSAO 的采样数据流
 
-最小 SSAO 通常在观察空间工作。每个像素读取位置和法线，用一张小 Noise Texture 随机旋转半球 Kernel，再把样本点投影回屏幕，与深度缓冲中的表面比较。
+最小 SSAO 通常在观察空间工作。每个像素读取位置和法线，先用一张小 Noise Texture 随机旋转切线基底再采样半球 Kernel。以下 HLSL 机制片段采用观察空间相机前方为负 Z、UV 原点在左上约定，输入单位法线 `normalVS` 与屏幕 `uv`，输出正交切线基 `float3x3`（并在随机向量退化平行于法线时回退到稳定参考轴）：
 
 ```hlsl
-float ComputeSSAO(float2 uv, float3 positionVS, float3 normalVS)
+// @title: 基于噪声与法线构造稳定的切线空间基底 TBN | HLSL 机制片段
+float3x3 BuildRandomTBN(float2 uv, float3 normalVS)
 {
-    float3 N=normalize(normalVS);
-    float3 randomDir=NoiseTexture.SampleLevel(NoiseSampler,uv*NoiseScale,0).xyz*2.0-1.0;
-    float3 T=randomDir-N*dot(randomDir,N);
-    if (dot(T,T)<1e-6) {
-        float3 axis=abs(N.z)<0.9 ? float3(0,0,1) : float3(0,1,0);
-        T=cross(axis,N);
+    float3 N = normalize(normalVS);
+    float3 randomDir = NoiseTexture.SampleLevel(NoiseSampler, uv * NoiseScale, 0).xyz * 2.0 - 1.0;
+    float3 T = randomDir - N * dot(randomDir, N);
+    if (dot(T, T) < 1e-6) {
+        float3 axis = abs(N.z) < 0.9 ? float3(0, 0, 1) : float3(0, 1, 0);
+        T = cross(axis, N); // 随机向量平行法线时切换非共线参考轴
     }
-    T=normalize(T);
-    float3 B=cross(N,T);
-    float3x3 tbn=float3x3(T,B,N);
-    float occlusion=0.0;
-    for (uint i=0; i<KernelSize; ++i) {
-        float3 sampleVS=positionVS+mul(Kernel[i],tbn)*Radius;
-        float4 clip=mul(Projection,float4(sampleVS,1.0));
-        if (clip.w<=0.0 || clip.z<0.0 || clip.z>clip.w) continue;
-        float2 sampleUV=clip.xy/clip.w*float2(0.5,-0.5)+0.5;
-        if (any(sampleUV<0.0) || any(sampleUV>1.0)) continue;
-        float4 scene=PositionTexture.SampleLevel(PointSampler,sampleUV,0);
-        if (scene.w<0.5) continue;
-        float range=smoothstep(0.0,1.0,Radius/max(abs(positionVS.z-scene.z),Radius*1e-4));
-        occlusion+=(scene.z>=sampleVS.z+Bias ? 1.0 : 0.0)*range;
-    }
-    return 1.0-occlusion/KernelSize;
+    T = normalize(T);
+    return float3x3(T, cross(N, T), N);
 }
 ```
 
-这是HLSL机制函数：观察空间相机前方为负Z，投影裁剪深度为0到w，纹理UV原点在左上。`PositionTexture` 为线性浮点RGBA，XYZ保存观察位置、W为几何有效标记；背景清W为0。`NoiseTexture` 保存映射到0—1的随机方向，用重复点采样；位置纹理用点采样。
+构造好正交基底后，再把切线空间半球样本投影回屏幕，与深度缓冲中的表面比较。以下 HLSL 机制函数输入屏幕 `uv`、观察空间位置 `positionVS`（相机前方负 Z，单位与 `Radius`/`Bias` 一致）及单位法线 `normalVS`，读取线性浮点 `PositionTexture`（XYZ 为观察位置，W 为有效几何标记，背景清为 0）输出 `[0, 1]` 环境可见性：
+
+```hlsl
+// @title: 观察空间半球采样与深度遮挡率估计 | HLSL 机制片段
+float ComputeSSAO(float2 uv, float3 positionVS, float3 normalVS)
+{
+    float3x3 tbn = BuildRandomTBN(uv, normalVS);
+    float occlusion = 0.0;
+    for (uint i = 0; i < KernelSize; ++i) {
+        float3 sampleVS = positionVS + mul(Kernel[i], tbn) * Radius;
+        float4 clip = mul(Projection, float4(sampleVS, 1.0));
+        if (clip.w <= 0.0 || clip.z < 0.0 || clip.z > clip.w) continue;
+        float2 sampleUV = clip.xy / clip.w * float2(0.5, -0.5) + 0.5;
+        if (any(sampleUV < 0.0) || any(sampleUV > 1.0)) continue;
+        float4 scene = PositionTexture.SampleLevel(PointSampler, sampleUV, 0);
+        if (scene.w < 0.5) continue; // 背景像素不参与遮挡计数
+        float range = smoothstep(0.0, 1.0, Radius / max(abs(positionVS.z - scene.z), Radius * 1e-4));
+        occlusion += (scene.z >= sampleVS.z + Bias ? 1.0 : 0.0) * range;
+    }
+    return 1.0 - occlusion / KernelSize;
+}
+```
+
+上述实现采用观察空间相机前方为负Z、投影裁剪深度为0到w、纹理UV原点在左上约定。`NoiseTexture` 保存映射到0—1的随机方向，用重复点采样；位置纹理用点采样。
 
 宿主保证 `1<=KernelSize<=64`、`Radius>0`、`Bias>=0`、有限非零法线和局部单位半球内样本，即Kernel的Z非负、长度不超过1。实际管线也可从深度重建位置，比较关系须随空间约定同步。
 
@@ -57,7 +67,7 @@ Kernel 样本靠近原点时更密，能保留接触阴影；Noise Texture 只�
 以下 C++ 参考实现在主机端生成切线空间单位半球内的近密远疏采样核 `Kernel`，满足前述着色器对样本朝向与半径范围的输入契约：
 
 ```cpp
-// 参考实现：切线空间单位半球采样核生成（近原点加密分布）
+// @title: 生成切线空间近密远疏单位半球采样核 | C++ 最小参考实现
 struct Float3 { float x, y, z; };
 
 std::vector<Float3> BuildHemisphereKernel(uint32_t kernelSize, uint32_t seed) {
@@ -83,7 +93,7 @@ std::vector<Float3> BuildHemisphereKernel(uint32_t kernelSize, uint32_t seed) {
 
 相机前方Z为负时，`scene.z`越大表示越靠近相机；所以 `scene.z>=sampleVS.z+Bias` 表示真实表面在样本前方，样本可能被遮挡。距离权重抑制与中心深度相差过远的表面，但仍不能恢复屏幕未保存的几何。
 
-SSAO 从逐像素半球采样、深度比较与距离衰减，到双边滤波与间接光合成的完整管线如下：
+SSAO 从逐像素半球采样、深度比较与距离衰减，到双边滤波与间接光合成的完整管线如下，请沿箭头重点追踪背景有效位检查、距离范围衰减以及双边保边滤波的衔接位置：
 
 ```mermaid
 flowchart LR
@@ -95,6 +105,7 @@ flowchart LR
     Raw --> Bilat["深度与法线双边空间滤波\n(可选叠加时域重投影与拒绝)"]
     Bilat --> Comp["仅调制间接漫反射项\n保持直接光与自发光独立"]
 ```
+*Fig. 01 · 流程图：SSAO 从观察空间位置与法线构建 TBN、半球深度比较与距离衰减到双边滤波及间接漫反射合成的完整流程。*
 
 本例越屏、背景和裁剪外样本的贡献为零，分母仍是总KernelSize，相当于把缺失方向当作未遮挡，会使屏幕边缘偏亮。改为只除有效样本数会改变这种偏差，也可能放大边界噪声；两种策略都不能凭单层深度得到真实缺失遮挡。
 
@@ -118,17 +129,17 @@ flowchart LR
 
 输出的1代表环境可见、0代表遮蔽。合成时先定位间接漫反射项，避免重复乘烘焙AO或把直接光和自发光同时压黑；间接镜面遮挡需要考虑反射方向和粗糙度，不能默认等同此标量。
 
-以下 HLSL 机制片段以观察空间线性深度（与 `sigmaZ` 同长度单位）、同空间单位法线及原始 SSAO 纹理为输入，执行跨深度法线边界保边的双边滤波与间接漫反射合成：
+以下 HLSL 机制片段以观察空间线性深度（与 `sigmaZ` 同长度单位）、同空间单位法线及原始 SSAO 纹理为输入，输出跨深度法线边界保边滤波后的环境可见性标量：
 
 ```hlsl
-// 机制片段：深度与法线联合双边滤波及间接漫反射合成
+// @title: 观察空间深度与法线联合双边滤波 | HLSL 机制片段
 float BilateralFilterSSAO(
     Texture2D<float> rawAOTex, Texture2D<float4> posVSTex, Texture2D<float3> normalVSTex,
     SamplerState pointClamp, float2 uv, float2 texelSize, float sigmaZ, float normalPower)
 {
     float centerAO = rawAOTex.SampleLevel(pointClamp, uv, 0);
     float4 centerPos = posVSTex.SampleLevel(pointClamp, uv, 0);
-    if (centerPos.w < 0.5) return 1.0;
+    if (centerPos.w < 0.5) return 1.0; // 背景像素直接返回全可见
     float3 centerN = normalize(normalVSTex.SampleLevel(pointClamp, uv, 0));
 
     float sumAO = 0.0, sumW = 0.0;
@@ -145,11 +156,17 @@ float BilateralFilterSSAO(
         }
     return (sumW > 1e-5) ? (sumAO / sumW) : centerAO;
 }
+```
 
+滤波得到的 `ssaoVis` 与烘焙 `bakedAO` 均作用于间接漫反射项，通过取较小值避免重复压暗，同时保持直接光、间接镜面反射与自发光项独立（输入各项为线性 HDR 辐亮度）：
+
+```hlsl
+// @title: 间接漫反射项的 AO 合成 | HLSL 机制片段
 float3 ComposeIndirectAO(
     float3 directLit, float3 indirectDiff, float3 indirectSpec, float3 emissive,
     float ssaoVis, float bakedAO)
 {
+    // 仅调制间接漫反射项，取二者最小值避免重复相乘导致过黑
     return directLit + indirectDiff * min(ssaoVis, bakedAO) + indirectSpec + emissive;
 }
 ```

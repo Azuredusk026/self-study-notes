@@ -1,6 +1,9 @@
 # LoRA训练
 
-少量角色图可以教会模型身份，也可能把背景和姿势一起记住。LoRA固定基础权重，学习低秩增量；训练数据和图像描述先区分目标与可变因素，验证集再检查未见视角与组合条件。
+训练图里的人物总在同一堵墙前，换到室外仍会生成那堵墙。LoRA 能学到哪些特征，既受训练样本影响，也受可训练矩阵的容量限制。
+
+例如一个线性层有 8 个输入和 8 个输出，完整权重有 64 个元素。取秩 2，两块矩阵分别含 16 个元素，一共训练 32 个。
+参数减半仍能编码反复出现的背景。把角色放到未见过的背景中验证，才能检查模型学到的是哪种关联。
 
 ## 低秩适配与训练数据
 
@@ -32,6 +35,7 @@ LoRA 可学习角色、服装、材质、物体或风格，效果高度依赖训
 以下 Python 机制片段（参考实现）以样本清单（含来源分组 ID、图像 SHA-256 与授权标志）和验证集比例为输入，按原图组做确定性切分与哈希去重：
 
 ```python
+# @title: 记录样本来源、内容哈希与授权状态 | Python 机制片段
 import hashlib
 from dataclasses import dataclass
 from typing import Dict, List, Set, Tuple
@@ -43,7 +47,12 @@ class SampleItem:
     image_sha256: str
     caption: str
     authorized: bool
+```
 
+同一原图的裁切版本需要进入同一组。按来源分组，再用内容哈希识别完全相同的图像。
+
+```python
+# @title: 按原图分组划分训练集与验证集 | Python 机制片段
 def split_lora_dataset(
     items: List[SampleItem], val_ratio: float = 0.2
 ) -> Tuple[List[SampleItem], List[SampleItem]]:
@@ -94,6 +103,8 @@ def split_lora_dataset(
 
 ## 资产化
 
+### 基础模型与适配器版本
+
 模型与适配器应像资产管理：
 
 - 模型ID、文件哈希、许可/来源；
@@ -107,9 +118,12 @@ def split_lora_dataset(
 
 来源不明的模型/LoRA 不进入正式生产。文件名写“final_v2”无法替代版本和血缘。
 
+### 训练配置的保存
+
 以下 JSON 参考实现展示可追溯的 LoRA 适配器资产清单，记录文件 SHA-256、兼容底模哈希、秩与缩放约定、触发词、推荐权重区间及审核状态：
 
 ```json
+// @title: 登记适配器的基础模型与缩放约定 | JSON 数据示例
 {
   "adapter_id": "lora_char_kestrel_v1",
   "file_sha256": "sha256:4d8e91c0b7a2f631",
@@ -161,19 +175,21 @@ def split_lora_dataset(
 
 数学机制伪代码中W为冻结基础矩阵，A、B维数使BA与W相同，scale匹配训练时的`alpha/r`缩放及用户强度。
 
-```text
-output = W*x + scale*B*(A*x)
-train A,B on authorized data
-validate held-out prompts, views and conditions
-```
+前向计算为 `output = W*x + scale*B*(A*x)`。训练在获授权的数据上更新 A 和 B，验证时使用留出的提示词、视角与条件组合。
 
 ## 矩阵维数与训练更新
+
+### 参数量与矩阵形状
 
 设基础权重W形状为d×k，输入x为k维，选择秩r后，A为r×k，B为d×r。可训练参数量是r(k+d)，而全量矩阵是dk。训练时冻结W，只让损失通过B(Ax)更新A与B；减少的是可训练权重与相关优化器状态，基础权重和前向激活仍需要内存。取d=k=1024、r=8，完整权重有1048576个参数，适配器只有16384个。前向先把1024维x映到8维，再映回1024维，与基础输出相加；它能表达的单层增量秩最多8。增加数据不能让这层固定秩增量表达任意满秩变化，这也是秩限制的具体含义。
 
 原始LoRA使用随机初始化A、零初始化B，使初始增量为零。对本页的纯线性增量BA，令损失对增量矩阵的梯度为G，则`dL/dA=BᵀG`、`dL/dB=GAᵀ`。A与B同时为零时，两份梯度都为零，单靠这条损失路径的梯度更新无法启动学习；随机A与零B则允许B先得到梯度。原论文使用alpha/r缩放，工具的训练缩放和推理用户强度分别记录，导出和合并时使用同一约定。
 
+### 单次训练的更新范围
+
 一次扩散LoRA训练步骤是：读取图像和描述，编码图像潜变量，采样噪声与时间，构造含噪输入，计算条件预测与目标的误差，反向传播到选定适配层，再由优化器更新。验证集按角色、镜头或来源组划分，避免同一原图的裁剪版本同时进入训练和验证，造成虚假的泛化表现。
+
+沿同一输入的两条支路观察哪些权重固定，哪些权重接收梯度。
 
 ```mermaid
 flowchart LR
@@ -188,9 +204,12 @@ flowchart LR
     Loss -.->|"梯度回传更新 A"| MatA
 ```
 
+*Fig. 01 · 架构图：低秩分支产生缩放后的增量，与冻结分支的输出相加。*
+
 以下 Python（PyTorch）机制片段展示单层线性 LoRA 适配器的前向计算、非对称初始化（`A` 高斯随机、`B` 零初始化）与权重合并公式（输入张量 `x` 形状为 `(batch, in_features)`，基础权重 `weight` 形状为 `(out_features, in_features)`，用于说明低秩增量结构）：
 
 ```python
+# @title: 固定基础线性层并保存低秩参数 | Python 机制片段
 import math
 import torch
 import torch.nn as nn
@@ -204,6 +223,12 @@ class LoRALinear(nn.Module):
             self.base.bias.requires_grad_(False)
         out_features, in_features = base.weight.shape
         self.rank = rank
+```
+
+低秩分支使用相同的输入。把两个小矩阵按执行顺序相乘，就能检查增量与原权重的形状是否一致。
+
+```python
+# @title: 计算低秩增量与合并权重 | Python 机制片段
         self.train_scale = alpha / float(rank)
         self.lora_a = nn.Parameter(torch.empty(rank, in_features))
         self.lora_b = nn.Parameter(torch.zeros(out_features, rank))

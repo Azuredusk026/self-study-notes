@@ -1,6 +1,9 @@
 # GPU-Driven Rendering
 
-GPU-Driven Rendering 把可见性、LOD、实例列表和绘制参数尽量留在 GPU 内生成。目的是避免 CPU 每帧逐对象提交和读回大规模可见列表。CPU 仍负责场景更新、资源与批次调度，GPU 负责生成可见列表和绘制参数。
+大量小网格让 CPU 忙于逐个判断可见性和提交绘制。GPU 驱动渲染让 GPU 直接生成可见实例列表与绘制参数，CPU 负责场景更新和批次调度。
+
+例如同一批次有 4 个实例，其中 1 个在视锥外。剔除后只需保存 3 个实例编号，并把间接绘制的实例数写成 3。
+若列表容量只有 2，按 3 个实例绘制就会越界，只画 2 个又会漏掉物体。因此要按最大数量准备空间，或在溢出时切换到能覆盖整批对象的绘制路径。
 
 ## 专题阅读
 
@@ -8,7 +11,9 @@ GPU-Driven Rendering 把可见性、LOD、实例列表和绘制参数尽量留�
 
 ## CPU提交与批次规模
 
-传统流程由 CPU：
+### 逐对象提交
+
+由 CPU 组织绘制时，每帧通常需要执行以下操作。
 
 1. 遍历场景对象；
 2. 做视锥和遮挡剔除，选择LOD；
@@ -18,22 +23,30 @@ GPU-Driven Rendering 把可见性、LOD、实例列表和绘制参数尽量留�
 
 对象数量很大时，即使每个网格都很简单，渲染线程、驱动和状态管理也可能成为瓶颈。合批能减少绘制命令，但若多个对象共用一个可见性判断，就会降低剔除粒度；保持独立剔除又需要更细致的实例数据组织。
 
-GPU驱动流程让CPU提交场景缓冲、相机和少量计算调度与间接绘制。GPU并行生成本帧可见工作集，后续绘制直接读取这个结果。省下的是逐对象提交和结果读回，剔除、压紧与同步则成为GPU上的新增工作。
+### 按批次提交
+
+GPU 驱动流程让 CPU 提交场景缓冲、相机和少量计算调度与间接绘制。GPU并行生成本帧可见工作集，后续绘制直接读取这个结果。省下的是逐对象提交和结果读回，剔除、压紧与同步则成为GPU上的新增工作。
+
+留意剔除阶段写出的两份数据。间接命令读取实例数，着色器读取实例编号，两次读取都必须等各自的写入完成。
 
 ```mermaid
 flowchart LR
     CPU["CPU 侧\n增量上传变化实例槽位\n提交相机与少量间接调度"] --> Scene["持久场景缓冲 (GPUScene)\n稳定 ID、当前/历史变换与包围体"]
     Scene --> Cull1["Pass 1 计算剔除\n视锥 + 背面锥 + 上一帧 Hi-Z\nLOD 滞回与缺页回退"]
     Cull1 --> Compact["列表压紧 (原子追加 / 前缀和)\n输出 VisibleInstances 与 IndirectArgs"]
-    Compact --> Barrier["显式双消费屏障\nINDIRECT_COMMAND_READ + SHADER_READ"]
+    Compact --> Barrier["同步间接命令和着色器的读取\nINDIRECT_COMMAND_READ + SHADER_READ"]
     Barrier --> Draw1["间接绘制 / Mesh Shader\n写入主深度并归约本帧 Hi-Z"]
-    Draw1 --> Cull2["Pass 2 复查\n以本帧 Hi-Z 复测不确定与新生实例并补绘"]
+    Draw1 --> Cull2["Pass 2 复查\n以本帧 Hi-Z 复查遮挡结果并补绘新出现的实例"]
     Cull2 --> Shade["材质着色\n分桶 / Bindless 或 Visibility Buffer 延迟重建"]
 ```
 
+*Fig. 01 · 流程图：GPU 生成可见实例列表与间接参数，首轮绘制建立本帧深度，第二轮据此复查遮挡结果。*
+
 ## 场景数据
 
-场景缓冲保存：
+### 实例标识与缓冲布局
+
+场景缓冲保存以下数据。
 
 - 实例的当前变换、上一帧变换和包围体；
 - 网格、LOD和材质标识；
@@ -53,6 +66,7 @@ flowchart LR
 下面是一段 C++ 参考实现，以世界空间（米）矩阵与包围球、全局单调递增围栏 `frameFence` 作为输入，展示持久场景缓冲槽位布局、句柄代数校验以及等待在途帧完成后的延迟回收逻辑：
 
 ```cpp
+// @title: 定义场景实例布局和待回收槽位 | C++ 机制片段
 struct alignas(16) GpuSceneInstance {
     float curWorldMat[16];     // 当前帧物体到世界矩阵 (米)
     float prevWorldMat[16];    // 上一帧变换，用于速度向量与历史重投影
@@ -63,7 +77,12 @@ struct alignas(16) GpuSceneInstance {
 
 struct InstanceHandle { uint32_t slot; uint32_t generation; };
 struct RetiredSlot    { uint32_t slot; uint64_t retireFence; };
+```
 
+删除实例时先让旧句柄失效，再记下最后一次使用对应的栅栏值。GPU 达到该值后，槽位才可分给新实例。
+
+```cpp
+// @title: 按代数校验实例并延迟复用槽位 | C++ 机制片段
 class GpuSceneSlotPool {
     std::vector<uint32_t> generations_, freeSlots_;
     std::vector<RetiredSlot> retiredQueue_;
@@ -104,6 +123,7 @@ LOD选择通常为进入和退出设置不同阈值，形成滞回区间，避�
 下面是一段 HLSL 机制片段，输入世界空间（米）簇包围球、预计算单位法线锥轴与 `coneCutoff = sin(halfAngle)`、世界空间相机位置及材质/变换标志位，在零向量与相机位于包围球内部等边界条件下保守保留几何：
 
 ```hlsl
+// @title: 定义法线锥和允许背面剔除的条件 | HLSL 机制片段
 static const uint CLUSTER_FLAG_CONE_CULL_OK = 1u << 0;
 static const uint CLUSTER_FLAG_DOUBLE_SIDED = 1u << 1;
 static const uint CLUSTER_FLAG_NEG_SCALE    = 1u << 2;
@@ -116,7 +136,12 @@ struct ClusterNormalConeWS {
     float  coneCutoff;     // sin(coneHalfAngle)，退化时构建期置为 >= 1.0
     uint   flags;
 };
+```
 
+双面材质、负缩放和形变都会影响法线锥的适用性。确认标志后，还要检查锥轴长度和相机与包围球的距离。
+
+```hlsl
+// @title: 用相机位置与法线锥判断整簇背面 | HLSL 机制片段
 bool IsClusterBackfacing(ClusterNormalConeWS c, float3 cameraPosWS)
 {
     uint blockMask = CLUSTER_FLAG_DOUBLE_SIDED | CLUSTER_FLAG_NEG_SCALE | CLUSTER_FLAG_DEFORMED;
@@ -164,6 +189,7 @@ Hi-Z 也常称 HZB（Hierarchical Z-Buffer）。两者都指深度的分层降�
 遮挡判断的核心输入是保守投影矩形、对象最近深度和对应Hi-Z层，输出是能否确信对象完全被遮住。以下伪代码假定投影矩形已经裁到视口内，采用左上闭、右下开的像素边界；穿近裁剪面的对象由调用方直接保留。选定层级的每个纹素覆盖`2^mip`个基础像素，层内深度已经按前述正反Z规则归约。
 
 ```text
+// @title: 归约投影范围内的深度并判断完全遮挡 | 伪代码
 IsFullyOccluded(pixelRect, nearestDepth, mip, reverseZ):
     scale = 2^mip
     first = floor(pixelRect.min / scale)
@@ -198,6 +224,7 @@ IsFullyOccluded(pixelRect, nearestDepth, mip, reverseZ):
 下面是一段 HLSL 机制片段，输入线程组内候选实例标志数组 `visibleFlags`（0 或 1，无量纲）与上游跨组前缀扫描得到的组基址 `groupBaseOffsets`，演示通过共享内存排他扫描计算组内偏移并按原序写出可见实例槽位：
 
 ```hlsl
+// @title: 将可见标记写入线程组共享内存 | HLSL 机制片段
 static const uint GROUP_SIZE = 64u;
 StructuredBuffer<uint>   candidateSceneIds;
 StructuredBuffer<uint>   visibleFlags;      // 0 或 1 的可见性标记
@@ -215,7 +242,12 @@ void CompactByPrefixSumCS(
     uint flag = (idx < candidateCount) ? (visibleFlags[idx] & 1u) : 0u;
     gsScan[gtid] = flag;
     GroupMemoryBarrierWithGroupSync();
+```
 
+越过候选范围的线程写入 0，仍参与组内同步。组内前缀和减去自身标记，得到当前实例之前的可见实例数。
+
+```hlsl
+// @title: 叠加组基址与局部偏移并按序写出实例 | HLSL 机制片段
     [unroll]
     for (uint stride = 1u; stride < GROUP_SIZE; stride <<= 1u) {
         uint addVal = (gtid >= stride) ? gsScan[gtid - stride] : 0u;
@@ -254,6 +286,7 @@ GPU把可见数量和绘制参数写入间接参数缓冲，随后执行`DrawInd
 下面是一段 HLSL 机制片段，输入候选场景槽位缓冲 `candidateSceneIds`、本批数量 `candidateCount` 与可见列表容量上界 `maxVisibleCapacity`（采用 Reverse-Z 深度约定），展示通过剔除后的原子追加、安全边界写入与溢出诊断登记：
 
 ```hlsl
+// @title: 声明间接绘制参数和可见实例缓冲 | HLSL 机制片段
 struct DrawIndexedIndirectArgs {
     uint indexCount;
     uint instanceCount;
@@ -268,7 +301,12 @@ RWStructuredBuffer<DrawIndexedIndirectArgs> indirectArgs;
 RWByteAddressBuffer                         overflowCounter;
 
 bool TestFrustumAndHiZReverseZ(uint sceneId);
+```
 
+剔除通过的线程用原子加申请槽位。只有槽位在容量内时才写入编号，发生溢出后还需在绘制前限制计数并启用备用绘制路径。
+
+```hlsl
+// @title: 追加可见实例并统计越界请求 | HLSL 机制片段
 [numthreads(64, 1, 1)]
 void CullAndAppendCS(uint3 dtid : SV_DispatchThreadID)
 {
@@ -346,6 +384,7 @@ Mesh Shader输出的图元仍交给硬件光栅器处理。软件光栅化则由
 下面是一段 HLSL 机制片段，输入 32 位打包可见性像素值、像素中心 NDC 坐标（`[-1, 1]`）与三角形三个裁剪空间顶点 `clipPos[3]`，展示标识解包、带退化保护的透视校正重心权重计算及 UV 属性插值：
 
 ```hlsl
+// @title: 解包实例编号和三角形编号 | HLSL 机制片段
 struct VisibilityKey { uint instanceId; uint triangleId; };
 
 VisibilityKey UnpackVisibilityId(uint packedVis)
@@ -360,6 +399,12 @@ bool ReconstructUVFromVisibility(
     float4 clipPos[3], float2 vertUV[3], float2 pixelNdc, out float2 outUV)
 {
     outUV = 0.0f;
+```
+
+调用方按编号取回三角形顶点。先检查齐次坐标和投影面积，再用各顶点的齐次分量校正屏幕重心权重。
+
+```hlsl
+// @title: 用透视校正权重重建像素纹理坐标 | HLSL 机制片段
     if (min(clipPos[0].w, min(clipPos[1].w, clipPos[2].w)) <= 1e-5f) return false;
     float3 invW = rcp(float3(clipPos[0].w, clipPos[1].w, clipPos[2].w));
     float2 p0 = clipPos[0].xy * invW.x, p1 = clipPos[1].xy * invW.y, p2 = clipPos[2].xy * invW.z;

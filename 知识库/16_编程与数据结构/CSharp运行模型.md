@@ -1,6 +1,8 @@
 # CSharp运行模型
 
-编辑器能通过反射创建类型，AOT构建却可能缺少实例或被剥离。C#运行模型先看IL如何变成本机代码，再看值类型复制、装箱、委托可达性与异步状态机。托管回收和原生资源释放有不同职责。
+编辑器里能用反射创建对象，打包后却找不到类型。排查 C# 程序时，要区分构建时保留的代码和运行时仍被引用的对象。
+
+例如配置列出 3 个类型，代码直接构造其中 2 个，第三个只靠字符串查找。若构建时剥离了第三个类型，前两次构造仍会成功。验证时要在目标平台按配置逐个创建这 3 个类型。
 
 ## 编译与程序集
 
@@ -27,9 +29,13 @@ Unity程序集定义（Assembly Definition）固定一组源码的编译与依�
 
 ## 值、引用与可达关系
 
+### 赋值时复制的数据
+
 `class` 是引用类型，变量保存对象引用；`struct` 是值类型，赋值和传参可能复制。
 
 大结构体频繁复制会产生 CPU 成本；可变结构体也容易出现“修改了副本”的错误。小型、不可变、表达单值的数据更适合结构体。
+
+### 装箱与拆箱的类型检查
 
 装箱会把值类型包装为托管对象，例如通过非泛型接口或 `object` 使用。热循环中的装箱会产生分配和 GC 压力。
 
@@ -56,6 +62,7 @@ LINQ提高表达力，但许多操作使用延迟执行、迭代器、委托和�
 以下不可变值键与泛型去装箱机制片段（参考实现）以资产槽位 `Slot` 与代次 `Gen` 为输入，通过 `readonly struct` 实现 `IEquatable<T>` 保证哈希与相等性一致，并以数组 `ref` 引用语义直接更新结构体字段：
 
 ```csharp
+// @title: 按对象标识和代次定义相等性与哈希 | C# 机制片段
 using System;
 using System.Collections.Generic;
 
@@ -69,7 +76,12 @@ public readonly struct AssetKey : IEquatable<AssetKey>
     public override bool Equals(object? obj) => obj is AssetKey k && Equals(k);
     public override int GetHashCode() => HashCode.Combine(Slot, Gen);
 }
+```
 
+判断两个标识是否相同后，还要区分取出结构体副本和直接引用数组元素这两种更新方式。
+
+```csharp
+// @title: 通过数组元素引用更新结构体字段 | C# 机制片段
 public struct UnitStats { public int Hp; }
 
 public static class ValueSemanticsDemo
@@ -91,13 +103,17 @@ public static class ValueSemanticsDemo
 | `class` 引用类型 | 多变量指向同一堆实例，字段修改互相可见 | 托管堆分配，靠可达性追踪回收 | 委托/事件未取消订阅导致短命对象滞留；查引用根链 |
 | 装箱（转 `object`/非泛型接口） | 把值复制到独立托管对象，后续修改原值互不影响 | 触发堆分配并抬高 GC 压力 | 热循环隐式装箱、拆箱类型不匹配；核查 IL 与分配分析器 |
 | LINQ 延迟查询 vs `ToList()` | 延迟查询在每次枚举时重算；`ToList()` 生成浅复制快照 | 迭代器与闭包可能分配托管对象 | 重复枚举产生多次遍历与堆分配；热路径以性能分析器实测核对 |
-| `IDisposable` vs 终结器 | `using` 在作用域退出时确定性释放；终结器仅作兜底 | 终结器推迟对象回收并增加 GC 队列负担 | 原生句柄延迟释放或泄漏；优先 `SafeHandle` 与 `using var` |
+| `IDisposable` vs 终结器 | `using` 在作用域退出时确定性释放；终结器由运行时调度 | 终结器推迟对象回收并增加 GC 队列负担 | 原生句柄延迟释放或泄漏；优先 `SafeHandle` 与 `using var` |
 
 ## 异步状态与继续执行
+
+### 等待与恢复位置
 
 `async`/`await` 将异步方法的续体逻辑编译为状态机，由当前调度上下文推进状态流转。IO 等待期间挂起并归还线程，CPU 密集型计算则需通过线程池或专用任务显式调度。`Task` 表示未来结果，异常会保存在 Task 中，调用方应 `await` 或显式观察。
 
 以读取配置为例，方法先打开流，调用异步读取；若读取尚未完成，编译后的状态机保存流、缓冲与恢复位置，把未完成 Task 返回给调用方。读取完成以后，继续执行部分取得实际结果，验证字节，再返回配置。调用方通过 `await` 等待该 Task 的完成结果，续体所在线程由同步上下文与调度器决定。
+
+在读取操作完成的分支处，观察方法会直接继续还是先把任务交回调用者。两条路径最终都要释放流。
 
 ```mermaid
 flowchart TD
@@ -111,13 +127,18 @@ flowchart TD
     Finally --> Done["Task 进入完成或失败终态"]
 ```
 
+*Fig. 01 · 流程图：异步读取在等待期间保存局部状态，恢复后处理结果并在退出作用域时释放流。*
+
 上图描述异步执行语义，具体状态机字段布局由编译器生成。当 `await` 遇到已完成的操作时，状态机沿同步快路径直接继续执行。续体的调度落点受 await 对象和同步上下文约定控制，目标线程需依据实际上下文规则确认。CPU 密集循环若在首次 `await` 之前执行，调用线程仍会被它阻塞。
+
+### 流的所有权与取消
 
 如果调用者没有等待Task就销毁流，后台读取可能仍借用这个句柄；如果用同步Wait阻塞一个需要处理继续执行的单线程上下文，又可能让完成路径无法运行。把资源作用域覆盖整个异步读取，并让调用链观察完成和异常，才能同时解释这两类故障。取消仍是请求，其终态与借用寿命见 [[16_编程与数据结构/文件IO]]。
 
 以下异步流读取与取消作用域机制片段（参考实现）以配置文件路径 `path`、允许最大字节数 `maxBytes` 与取消令牌 `ct` 为输入，让 `using` 覆盖完整 `await` 周期并以固定块缓冲读取，规避提前关闭句柄与单线程同步阻塞：
 
 ```csharp
+// @title: 打开异步流并准备分块读取缓冲区 | C# 机制片段
 using System;
 using System.IO;
 using System.Threading;
@@ -132,7 +153,12 @@ public static class AsyncConfigReader
             bufferSize: 4096, useAsync: true);
         using var output = new MemoryStream();
         byte[] chunk = new byte[4096];
+```
 
+每次读取都以实际返回的字节数为准。流的所有权要覆盖整个等待过程，直到读完、取消或超出长度上限。
+
+```csharp
+// @title: 按字节上限累计读取结果并响应取消 | C# 机制片段
         while (true)
         {
             int read = await stream.ReadAsync(chunk.AsMemory(), ct).ConfigureAwait(false);
@@ -148,13 +174,21 @@ public static class AsyncConfigReader
 
 ## 读取与确定性释放
 
-`IDisposable` 用于确定性释放文件句柄、原生缓冲、锁等非托管资源。`using`/`using var` 会在作用域结束时调用 `Dispose`。终结器只提供兜底，执行时间不确定，并增加 GC 成本；安全封装原生句柄时优先使用 `SafeHandle`。
+`IDisposable` 用于确定性释放文件句柄、原生缓冲、锁等非托管资源。`using`/`using var` 会在作用域结束时调用 `Dispose`。终结器的执行时间由运行时决定，等待终结还会增加 GC 成本；安全封装原生句柄时优先使用 `SafeHandle`。
 
 C#机制片段使用IDisposable宿主，读取失败或正常退出都由using释放流。
 
 ```csharp
+// @title: 读取指定长度的数据并释放文件 | C# 机制片段
+// 输入路径指向可读的普通文件。
+// 示例要求读取期间文件内容稳定。
+// 作用域结束时释放流。
 using var stream = File.OpenRead(path);
+// 长度按字节计。
+// 转换越界会抛出异常。
 var bytes = new byte[checked((int)stream.Length)];
+// 读取从流起点开始。
+// 提前到达末尾时报告错误。
 stream.ReadExactly(bytes);
 ```
 

@@ -12,7 +12,11 @@ BUILD = Path(__file__).parent / 'build/event-queue'
 
 def verify():
     text = ARTICLE.read_text(encoding='utf-8')
-    fragment = re.search(r'```csharp\n(.*?)\n```', text, re.S).group(1)
+    # Publish and Flush share the same fields and may span multiple excerpts.
+    blocks = re.findall(r'```csharp\n(.*?)\n```', text, re.S)
+    start = next(i for i, block in enumerate(blocks) if 'private Queue<object> m_pending' in block)
+    end = next(i for i in range(start, len(blocks)) if 'm_flushing = false;' in blocks[i])
+    fragment = '\n'.join(blocks[start:end + 1])
     BUILD.mkdir(parents=True, exist_ok=True)
     (BUILD / 'EventQueue.csproj').write_text('''<Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>

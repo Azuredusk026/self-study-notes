@@ -1,6 +1,9 @@
 # Agent资产管线
 
-Agent资产管线把需求解析、资产选择、场景执行、技术验证与审核发布连接成可恢复任务。模型提出语义候选，工具提交明确状态变化，验证器读取实际产物；任务记录保存它们共享的身份、版本与回执。
+审核员确认了房间布局，执行器又移动了一张桌子。发布前要核对报告、批准与实际场景是否指向同一份快照。
+
+假设版本 7 的布局已经通过审核，移动桌子后得到版本 8。此时有 2 份场景，只有 1 份获准发布。
+沿任务记录查找批准时的快照哈希，发布器就能选出版本 7，并把版本 8 留给下一次验证。
 
 ## 阅读顺序
 
@@ -10,7 +13,9 @@ Agent资产管线把需求解析、资产选择、场景执行、技术验证与
 - [[17_AIGC与Agent管线/场景补偿的版本承接]]：取消场景操作如何按局部字段和持久回执承接版本？
 - [[17_AIGC与Agent管线/补偿隔离与冲突接管]]：补偿中间态如何隔离，冲突与残留如何接管？
 
-任务编排定义各阶段消费的记录，几何验证确定布局门禁，条件执行保护读取依赖，补偿版本承接处理逆序恢复，隔离与冲突接管决定取消残留的去向。正式发布消费绑定同一快照的完整报告与批准记录。
+任务编排定义各阶段消费的记录，几何验证检查布局能否通过验收，条件执行保护读取依赖，补偿版本承接处理逆序恢复，隔离与冲突接管决定取消残留的去向。正式发布消费绑定同一快照的完整报告与批准记录。
+
+沿图中场景写入后的分支看，成功和取消分别需要保留哪些记录。
 
 ```mermaid
 flowchart LR
@@ -20,6 +25,8 @@ flowchart LR
     E -->|"取消或故障"| C["补偿版本承接\n(局部字段逆序恢复)"]
     C --> I["补偿隔离与冲突接管\n(残留隔离与冲突决议)"]
 ```
+
+*Fig. 01 · 架构图：执行回执把工具操作连接到布局验证，取消时也给出了逆向恢复的依据。*
 
 ### 阶段契约与共享记录
 
@@ -34,6 +41,7 @@ flowchart LR
 以下 Python 机制片段展示发布门禁如何校对场景快照、验证报告与人工批准记录的哈希绑定（输入均为 UTF-8 字符串标识与整型令牌代次，属于跨阶段契约的最小参考实现）：
 
 ```python
+# @title: 定义发布回执并检查发布代次 | Python 机制片段
 from dataclasses import dataclass
 
 @dataclass(frozen=True)
@@ -56,6 +64,12 @@ def commit_release(
 ) -> PublishReceipt:
     if current_epoch != expected_epoch:
         raise RuntimeError("ReleaseEpochMismatch")
+```
+
+代次匹配后，还要核对验证报告与批准记录绑定的快照。两者都指向待发布场景时才返回新回执。
+
+```python
+# @title: 核对快照并生成发布回执 | Python 机制片段
     if not report_passed or report_snapshot_hash != scene_snapshot_hash:
         raise RuntimeError("ValidationSnapshotMismatch")
     if approval_snapshot_hash != scene_snapshot_hash:
@@ -80,6 +94,7 @@ def commit_release(
 以下 Python 机制片段（参考实现）以任务阶段名、快照哈希与返工轮次为输入，按合法状态转移表推进阶段并在验证返工达到上限时中止自动重排：
 
 ```python
+# @title: 列出各阶段允许到达的状态 | Python 机制片段
 from dataclasses import dataclass
 from typing import Dict, Set
 
@@ -91,7 +106,12 @@ VALID_TRANSITIONS: Dict[str, Set[str]] = {
     "Cancelling":   {"Compensating", "Cancelled"},
     "Compensating": {"Cancelled", "Isolated"},
 }
+```
 
+当前阶段限制下一步的选择。只有从验证退回规划时，才增加返工计数。
+
+```python
+# @title: 校验阶段变化并限制返工次数 | Python 机制片段
 @dataclass
 class AssetTaskState:
     task_id: str
@@ -116,6 +136,7 @@ def advance_task_stage(task: AssetTaskState, next_stage: str,
 以下 JSON 机制片段展示跨阶段共享的任务与产物清单结构，统一使用 UTF-8 标识、SHA-256 哈希与米制局部坐标串接执行回执、验证报告和补偿游标：
 
 ```json
+// @title: 保存任务依赖、执行回执与补偿位置 | JSON 数据示例
 {
   "task_id": "task_room_layout_042",
   "stage": "Validating",
@@ -132,17 +153,14 @@ def advance_task_stage(task: AssetTaskState, next_stage: str,
       "in_version": 2,
       "out_version": 3,
       "local_pos_m": [2.0, 0.0, 0.8]
-    }
-  ],
+    } ],
   "validation_report": {
     "attempt_id": "val_02",
     "snapshot_hash": "sha256:9f2c8b4e1a70d5c3",
     "min_clearance_m": 0.92,
-    "passed": true
-  },
+    "passed": true },
   "compensation_cursor": "op_move_table_B",
-  "release_epoch": 12
-}
+  "release_epoch": 12 }
 ```
 
 ## 推理与工具接口

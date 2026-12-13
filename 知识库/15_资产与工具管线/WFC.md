@@ -1,6 +1,8 @@
 # WFC
 
-随机放模块容易让门对墙，WFC先为每个格子保留候选集合，再用相邻兼容规则逐步缩小。选择一项会影响邻居，因此传播直到稳定；出现空集合时立即触发回退或重试，确保输出只包含合法拼接。
+房间逐格随机放置，门口可能正对一堵墙。WFC 先保留每格可用的模块，再让相邻格子的接口约束逐步排除冲突。
+
+例如右格有 4 个等权候选，其中 2 个向左开门。左格确定向右开门后，右格只剩这 2 个候选。若其他邻居又排除了这两项，就要回溯或重新尝试。
 
 ## 约束求解式生成
 
@@ -10,7 +12,10 @@
 
 ### 求解流程
 
+输入是允许的模块及邻接规则。观察一次选择怎样缩小周围格子的候选集，以及候选耗尽时求解器如何处理。
+
 ```text
+// @title: 按邻接规则逐格选择模块并处理矛盾 | 流程示例
 1. 确定 Pattern 集合      每个单元可能填充的所有模块
 2. 初始化网格            每个单元的候选集 = 全部 Pattern
 3. 施加预设与边界约束，然后对所有单元传播到稳定；空集合立即判为矛盾
@@ -23,13 +28,14 @@
 5. 矛盾时换种子重来，或回退到上一步
 ```
 
-选择熵最小的单元是这个算法的关键启发式。优先处理约束最强的位置，可作为尽早处理受限位置的策略，但收益取决于规则与输入——如果先填自由度高的单元，后面很容易把自己逼进无解。
+最小熵启发式优先处理选择余地较小的单元。在各候选等权时，候选越少，熵越低。先填自由度高的单元可能让矛盾很晚才暴露，具体收益取决于规则和输入。
 
 传播持续执行直到所有单元的候选集合达到不动点。只要某单元候选集发生缩减（即使仍剩多项），都可能令邻居失去兼容选项，因此必须将发生变化的单元重新入队传播。数独求解器也可以加入更强的约束传播，具体传播范围由约束决定。
 
 下方 C++ 参考实现给出 64 位候选掩码网格布局与最小熵单元选取逻辑：输入为二维网格尺寸（单元坐标单位为格）、各单元候选位掩码及正权重表，返回下一个待坍缩单元索引并以稳定随机流打破等熵平局：
 
 ```cpp
+// @title: 定义候选掩码并初始化平局处理 | C++ 机制片段
 struct WfcGrid {
     int width, height;
     std::vector<uint64_t> domain;   // 每格以 64 位掩码表示剩余候选 Pattern
@@ -40,6 +46,12 @@ int pick_min_entropy_cell(const WfcGrid& g, std::mt19937_64& rng) {
     int best_cell = -1;
     double best_score = std::numeric_limits<double>::infinity();
     std::uniform_real_distribution<double> tie_jitter(0.0, 1e-6);
+```
+
+每一位对应一个候选模块。扫描格子时先区分空集合与已确定的格子，再用剩余候选的权重计算熵。
+
+```cpp
+// @title: 选出下一次需要确定模块的格子 | C++ 机制片段
     for (int i = 0; i < g.width * g.height; ++i) {
         uint64_t m = g.domain[i];
         if (m == 0 || (m & (m - 1)) == 0) continue;  // 跳过空集或已坍缩单元
@@ -58,6 +70,8 @@ int pick_min_entropy_cell(const WfcGrid& g, std::mt19937_64& rng) {
 }
 ```
 
+先看空集合触发的回溯，再看所有格子都确定后执行的可达性检查。接口逐对吻合时，房间仍可能分成两个互不连通的区域。
+
 ```mermaid
 flowchart TD
     Init["初始化网格与预置边界约束"] --> Prop0["全网格入队执行首次一致性传播"]
@@ -73,10 +87,12 @@ flowchart TD
     PropLocal --> HasEmpty
 ```
 
+*Fig. 01 · 流程图：首次传播检查预置条件，每次选择后更新邻域，最终布局还需通过全局约束。*
+
 ### 工程要点
 
 - **权重**。给模式加权可以控制内容倾向，例如让走廊比房间更常出现，避免结果呈现均匀的噪声感；
-- **预设约束**。生成前可以固定某些单元——入口、出口、必经房间——它们在流程开始前就已坍缩，且不被后续步骤改变。这是把设计意图注入程序化流程的主要手段；
+- **预设约束**。生成前先固定入口、出口和必经房间，让这些单元各保留指定模块。传播若使它们失去可行解，求解器就报告矛盾。
 - **矛盾处理**。矛盾属于约束求解中的正常分支，实现必须设定最大重试次数，超出上限后立即明确报错终止；
 - **确定性**。种子加重试序号共同决定随机流，同样的输入必须得到同样的输出，否则无法复现问题。
 
@@ -93,6 +109,7 @@ WFC 适合规则固定、模块数量庞大的重复性空间堆叠。由于算�
 下方 Python 机制片段展示预设约束下带重试上限的确定性求解外循环，以及坍缩完成后的入口至出口全局 BFS 连通校验：输入为基础种子、最大重试次数、预设单元映射与可通行模块集合，输出合法布局或显式失败预算：
 
 ```python
+# @title: 初始化入口到出口的广度优先搜索 | Python 机制片段
 from collections import deque
 import random
 
@@ -105,6 +122,12 @@ def check_entry_exit_connected(tiles: list[int], neighbors: list[list[tuple[int,
         cur = queue.popleft()
         if cur == exit_cell:
             return True
+```
+
+队列中只保留等待访问的格子。搜索无法抵达出口时，外层循环还可以在预算内换种子重新生成。
+
+```python
+# @title: 检查邻格通行性并限制重新生成的次数 | Python 机制片段
         for _, nb in neighbors[cur]:
             if nb not in visited and tiles[nb] in passable:
                 visited.add(nb)
@@ -127,6 +150,7 @@ def solve_with_budget(base_seed: int, max_retries: int,
 设格子 i 的候选集合为 $S_i$，朝方向 d 的兼容表 `allowed[d][a]` 给出模块 a 允许的邻居模块。传给邻居 j 的候选上界是所有剩余模块兼容集合的并集：
 
 ```text
+// @title: 合并允许的邻接模块并向相邻格子传播约束 | 伪代码
 queue = all cells  // 首次传播；后续坍缩从候选发生变化的单元开始
 while queue not empty:
     i = pop(queue)
@@ -148,6 +172,7 @@ while queue not empty:
 下方 Python 最小参考实现给出位掩码表示的邻域并集约束传播与加权香农熵计算：输入为各格子候选集、按方向索引的兼容表 `allowed[dir][tile]` 与正权重表 `weights`，传播返回布尔值标示是否保持一致：
 
 ```python
+# @title: 计算加权熵并初始化待传播队列 | Python 机制片段
 from collections import deque
 import math
 
@@ -160,6 +185,12 @@ def propagate(candidates: list[set[int]], neighbors: list[list[tuple[int, int]]]
               allowed: dict[int, dict[int, set[int]]], seed_cells: list[int]) -> bool:
     queue = deque(seed_cells)
     in_queue = set(seed_cells)
+```
+
+每取出一个格子，就要核对邻格的候选是否仍有支持。候选减少的邻格会继续影响更远的位置。
+
+```python
+# @title: 传播候选集合的变化并报告空集合 | Python 机制片段
     while queue:
         cell = queue.popleft()
         in_queue.discard(cell)

@@ -1,6 +1,9 @@
 # GPU同步与屏障
 
-Compute已经写出了结果，接下来的顶点着色器却读到旧数据，这时再调用一次Draw通常解决不了问题。GPU各流水线阶段高度重叠执行，命令提交的先后顺序仅决定排队次序，写入结果的内存可见性必须依靠显式同步屏障保证。我们沿着访问阶段、资源范围与队列关系，把必要依赖写成屏障，再用帧标记检查读者拿到的是哪次结果。
+计算着色器刚写完缓冲，顶点着色器却读到了旧值。要让写入对后续读取可见，必须把资源范围和实际读写阶段一起写进同步依赖。
+
+例如一个缓冲保存 8 个位置，计算着色器只更新后 4 个。同步若只覆盖下标 0 到 3，刚更新的 4 项就全部落在范围外。
+先圈定下标 4 到 7 的字节区间，再核对写入来自计算阶段、读取发生在顶点阶段。两项都吻合才覆盖了这次访问。
 
 ## GPU访问依赖
 
@@ -17,6 +20,7 @@ Vulkan 的 stage mask 选择相关执行阶段，access mask 选择读写类型�
 以下使用 Vulkan 1.3 `synchronization2`，缓冲由计算着色器写入，再作为顶点存储缓冲读取。示例省略命令池与资源创建，缓冲在同一队列使用。
 
 ```cpp
+// @title: 让计算写入对顶点着色器读取可见 | C++ 机制片段
 VkBufferMemoryBarrier2 barrier{};
 barrier.sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2;
 barrier.srcStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
@@ -48,6 +52,7 @@ vkCmdPipelineBarrier2(commandBuffer, &dependency);
 下面的最小参考实现演示 Vulkan 1.3 下将颜色附件的指定 Mip 与数组层安全转换到片元着色采样布局（输入 `discardOldContents` 显式区分整图丢弃与保留原内容，`mipCount` 与 `layerCount` 须完整覆盖后续采样器访问的子资源范围）：
 
 ```cpp
+// @title: 根据内容保留需求填写图像源状态 | C++ 机制片段
 void TransitionColorAttachmentToSampled(VkCommandBuffer cmd, VkImage image,
                                         uint32_t baseMip, uint32_t mipCount,
                                         uint32_t baseLayer, uint32_t layerCount,
@@ -62,6 +67,12 @@ void TransitionColorAttachmentToSampled(VkCommandBuffer cmd, VkImage image,
     imgBarrier.oldLayout = discardOldContents
         ? VK_IMAGE_LAYOUT_UNDEFINED
         : VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+```
+
+目标访问为着色器采样。屏障还要指定实际读取的各级纹理与数组层，才能覆盖采样范围。
+
+```cpp
+// @title: 设置只读布局并提交图像屏障 | C++ 机制片段
     imgBarrier.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
     imgBarrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
     imgBarrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
@@ -82,6 +93,8 @@ void TransitionColorAttachmentToSampled(VkCommandBuffer cmd, VkImage image,
 
 ### 队列同步
 
+沿计算队列、图形队列、CPU 三条路径分别追踪等待条件。图形队列取得数据与 CPU 允许回收内存发生在不同的时刻。
+
 ```mermaid
 flowchart TD
     subgraph Compute["计算队列"]
@@ -96,6 +109,8 @@ flowchart TD
     B -->|"队列间依赖 (Semaphore/Fence)"| C
     D -->|"帧完成信号 (Fence)"| E
 ```
+
+*Fig. 01 · 机制示意图：计算队列通知图形队列读取，图形队列完成后再向 CPU 发出帧完成信号。*
 
 Vulkan semaphore 用于 GPU 提交间依赖；fence 通常用于 CPU 查询或等待提交完成。Timeline semaphore 可以用递增值管理多个依赖。D3D12 fence 同时支持队列 signal、队列 wait 与 CPU 等待，其语义更接近 Vulkan Timeline Semaphore，与同名 Vulkan fence 的职责范围有所不同。
 
@@ -114,6 +129,7 @@ Vulkan 独占资源跨 queue family 使用时，通常还需要匹配的 release
 下面的机制片段展示计算队列通过 Timeline Semaphore 向图形队列发布缓冲结果的 `vkQueueSubmit2` 调用配对（`timelineVal` 为单调递增完成值；图形队列将等待阶段精确限定到消费该缓冲的 `VERTEX_SHADER` 阶段，跨不同队列族的独占资源须在两端命令缓冲内配套录制 release/acquire 屏障）：
 
 ```cpp
+// @title: 提交计算命令并发出时间线信号 | C++ 机制片段
 VkResult SubmitComputeThenGraphics(VkQueue computeQueue, VkCommandBuffer computeCmd,
                                    VkQueue graphicsQueue, VkCommandBuffer graphicsCmd,
                                    VkSemaphore timelineSem, uint64_t computeDoneVal,
@@ -133,7 +149,12 @@ VkResult SubmitComputeThenGraphics(VkQueue computeQueue, VkCommandBuffer compute
     computeSubmit.pSignalSemaphoreInfos = &computeSignal;
     VkResult r = vkQueueSubmit2(computeQueue, 1, &computeSubmit, VK_NULL_HANDLE);
     if (r != VK_SUCCESS) return r;
+```
 
+计算提交成功后，图形队列使用同一个信号值作为等待条件，等待阶段对准读取缓冲的顶点着色器。
+
+```cpp
+// @title: 让图形提交在读取前等待计算结果 | C++ 机制片段
     VkSemaphoreSubmitInfo gfxWait = computeSignal;
     gfxWait.stageMask = VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT;
     VkSemaphoreSubmitInfo gfxSignal = computeSignal;
@@ -160,6 +181,7 @@ VkResult SubmitComputeThenGraphics(VkQueue computeQueue, VkCommandBuffer compute
 下面的参考实现演示 Vulkan 1.3 下独占缓冲由计算队列移交图形队列的 Release / Acquire 所有权转移与多消费者屏障配置（输入 `offset` 与 `size` 单位为字节；当 `computeFamily == graphicsFamily` 且同队列串联录制时退化为单次队列族内屏障，跨队列族时则分别在两端命令缓冲录制配对屏障并配合前文 Timeline Semaphore 建立队列顺序）：
 
 ```cpp
+// @title: 确定缓冲传输两端的访问阶段 | C++ 机制片段
 void RecordExclusiveBufferTransfer(VkCommandBuffer computeCmd, VkCommandBuffer graphicsCmd,
                                    VkBuffer buffer, VkDeviceSize offset, VkDeviceSize size,
                                    uint32_t computeFamily, uint32_t graphicsFamily)
@@ -174,7 +196,12 @@ void RecordExclusiveBufferTransfer(VkCommandBuffer computeCmd, VkCommandBuffer g
         VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT;
     const VkAccessFlags2 dstAccess =
         VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT;
+```
 
+根据队列族关系选择屏障形式。跨族使用独占缓冲时，释放和获取操作必须指向相同的缓冲范围。
+
+```cpp
+// @title: 记录同队列屏障或配对的所有权转移 | C++ 机制片段
     VkBufferMemoryBarrier2 b{ VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2 };
     b.srcStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
     b.srcAccessMask = VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;

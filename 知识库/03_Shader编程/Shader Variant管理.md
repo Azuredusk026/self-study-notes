@@ -1,10 +1,10 @@
 # Shader Variant管理
 
-给材质加几个开关，编辑器里只是多了几个选项，构建却可能突然变慢。参与条件编译的开关会组合成不同GPU程序，还与Pass、平台和质量档位一起扩展。管理变体就是先说清哪些组合会出现，再保证构建保留它们，首次使用时也有正确的准备路径。
+材质里多加几个开关，构建却可能指数级变慢。编译期 Keyword 会与 Pass、平台和质量档位连乘，因此须先界定合法变体集合，再统一执行剥离与分阶段预热。
 
 ## 着色程序构建
 
-典型过程：
+下面的流程图展示 Shader 从源码预处理、跨平台中间表示到驱动 PSO 创建的编译链路，区分构建期字节码生成与运行时管线对象准备的边界：
 
 ```mermaid
 flowchart LR
@@ -14,12 +14,13 @@ flowchart LR
     IR --> ISA["平台后端或驱动\n生成 GPU 指令"]
     ISA --> PSO["创建 Pipeline State"]
 ```
+*Fig. 01 · 流程图：Shader 源码经预处理、IR 与平台 ISA 编译最终生成驱动 Pipeline State 的构建链路。*
 
 Unity/Unreal 可能在构建时完成大部分编译，但驱动仍可能在运行时创建或缓存平台程序和 Pipeline State。不同平台的缓存边界不同。
 
 ## Variant 和 Permutation
 
-假设有 $n$ 个互相独立的二元 Feature，理论组合数是 $2^n$。如果每组 Keyword 有不同选项，组合数是各组数量的乘积。
+假设有 6 个互相独立的二元 Feature，理论组合数是 $2^6 = 64$；若再乘上 4 个 Pass 与 3 个平台，就会扩展到 768 个候选变体。如果每组 Keyword 有不同选项，组合数是各组数量的乘积。
 
 变体组合仅由参与编译期 Keyword/Permutation 的条件展开；源码中普通的运行时 `if` 分支保留在同一程序内部，十个运行时 `if` 只对应单个编译变体。
 
@@ -54,6 +55,7 @@ Unity/Unreal 可能在构建时完成大部分编译，但驱动仍可能在运�
 以下是 Unity ShaderLab/HLSL 中区分全局多编译、材质局部特性与运行时位标志开关的机制片段：全局光照状态声明为 `multi_compile`，材质静态特性声明为 `shader_feature_local` 限定于局部关键字空间，轻量动态开关交由 `cbuffer` 位掩码处理以控制变体乘积。
 
 ```hlsl
+// @title: Unity 全局多编译、局部特性与位掩码分流 | ShaderLab/HLSL 片段
 // 全局引擎状态：运行时按场景灯光切换，构建阶段保留对应组合
 #pragma multi_compile _ _MAIN_LIGHT_SHADOWS _MAIN_LIGHT_SHADOWS_CASCADE
 // 材质静态特性：按材质实际引用剥离，并限制在 Shader 本地关键字空间
@@ -89,9 +91,10 @@ Ubershader通常指承载大量材质功能的统一Shader设计，具体实现�
 
 ## Unreal 的变体构成
 
-Unreal 将材质变体建模为若干正交编译维度的乘积，区别于以扁平 Keyword 字符串集合组织变体的方式。理解这个乘法结构才能判断从哪里削减。
+Unreal 将材质变体建模为若干正交编译维度的乘积，区别于以扁平 Keyword 字符串集合组织变体的方式。以下连乘公式以平台、母材质静态参数、顶点工厂与着色器类型为输入维度，界定材质相关候选程序数量的上界：
 
 ```text
+// @title: Unreal 材质变体多维连乘上界模型 | 编译维度公式
 材质相关候选组合上界 =
   ShaderPlatform 数
   × (母材质数 × 每个母材质的静态开关组合 × 材质质量级别数)
@@ -112,7 +115,7 @@ Unreal 将材质变体建模为若干正交编译维度的乘积，区别于以�
 
 动态标量、向量与纹理参数值，以及保持顶点布局不变的网格数据，通常只改变输入。静态开关、静态材质参数和顶点工厂选择属于编译维度，需要按组合计数。
 
-这条界线很实用——美术调整动态材质参数不增加变体，但引入一个两种状态都需使用的独立静态维度，可能使相关组合翻倍；只使用其中一种状态或存在互斥条件时应按实际集合计数。
+这条界线很实用：美术调整动态材质参数不增加变体，但引入一个两种状态都需使用的独立静态维度，可能使相关组合翻倍；只使用其中一种状态或存在互斥条件时应按实际集合计数。
 
 ### 内存与包体构成
 
@@ -129,7 +132,7 @@ Unreal 将材质变体建模为若干正交编译维度的乘积，区别于以�
 
 ### 四个优化方向
 
-1. **减少变体数量**：从连乘公式的各项入手——删除材质用不到的 Usage 标记、合并母材质、减少静态开关、收敛质量级别数、控制 VF 与 ShaderType 的开关数量。材质 Usage 会允许相应用途参与候选组合，最终数量还由目标平台和编译过滤条件决定，应以构建统计定位主要来源；
+1. **减少变体数量**：从连乘公式的各项入手，删除材质用不到的 Usage 标记、合并母材质、减少静态开关、收敛质量级别数、控制 VF 与 ShaderType 的开关数量。材质 Usage 会允许相应用途参与候选组合，最终数量还由目标平台和编译过滤条件决定，应以构建统计定位主要来源；
 2. **压缩**：对 Shader Library 压缩，分别测量包体收益、解压时间和解压后的驻留内存；
 3. **按机型分包**：提前判断各机型实际需要的 Shader 集合，分包下发，同时减小包体与内存；
 4. **按需加载与剔除**：按平台、材质级别、画质、场景分别剔除，按目标引擎公开的缓存策略与预算管理 PSO 驻留。
@@ -181,24 +184,19 @@ Warmup 的作用是提前触发部分 Shader/平台对象准备，减少第一�
 以下 C# 机制片段展示分帧预热 `ShaderVariantCollection` 与分阶段耗时采集逻辑：每帧按预算上限 `variantsPerFrame` 推进预热并单独累计引擎侧变体准备耗时（毫秒），以便与场景首次绘制时的驱动 PSO 创建耗时拆开定位。
 
 ```csharp
+// @title: 分帧预热 ShaderVariantCollection 与分阶段耗时采集 | Unity C# 机制片段
 using System.Diagnostics;
 using UnityEngine;
 
-struct WarmupTelemetry
-{
-    public int    warmedCount;
-    public int    frameSteps;
+struct WarmupTelemetry {
+    public int warmedCount, frameSteps;
     public double shaderWarmupMs;
-    public bool   completed;
+    public bool completed;
 }
 
 void StepVariantWarmup(
-    ShaderVariantCollection collection,
-    int variantsPerFrame,
-    ref WarmupTelemetry telemetry)
-{
-    if (collection == null || telemetry.completed)
-        return;
+    ShaderVariantCollection collection, int variantsPerFrame, ref WarmupTelemetry telemetry) {
+    if (collection == null || telemetry.completed) return;
 
     long startTick = Stopwatch.GetTimestamp();
     // 按单帧变体上限分批预热，控制加载阶段的单帧尖峰
@@ -214,9 +212,10 @@ void StepVariantWarmup(
 
 ### 剥离规则的实现位置
 
-Unity 在构建期通过 `IPreprocessShaders` 回调逐 Pass 提供变体列表，允许实现方删除条目：
+Unity 在构建期通过 `IPreprocessShaders` 回调逐 Pass 提供变体列表，输入当前着色器 `shader`、代码段元数据 `snippet` 与可变变体列表 `data`，允许实现方按条件移除条目：
 
 ```csharp
+// @title: 构建期按本地关键字与配置开关剥离变体 | Unity Editor C# 片段
 // Unity Editor接口片段；项目提供已验证的targetFeatureDisabled配置
 class VariantStripper : IPreprocessShaders
 {
@@ -250,9 +249,10 @@ class VariantStripper : IPreprocessShaders
 
 实际键还要包含Shader、Pass、阶段、平台、质量档位和规范化关键字集合。将缺失集合 $R-S$ 作为构建失败项，将多余集合 $S-R$ 作为可继续分析的体积项。后者可能包含未被采集覆盖的合法路径，应先核查来源。
 
-以下 Python 参考实现展示构建后变体集合覆盖校验逻辑：每条键由着色器名、Pass、平台、质量档位与排序后的关键字元组组成，函数将缺失集合 $R - S$ 标为阻断失败项，并将多余集合 $S - R$ 归类为待核查的体积候选。
+以下 Python 参考实现先定义变体键规范化结构：输入着色器名 `shader`、Pass 名 `pass_name`、目标平台 `platform`、质量档位 `quality` 与关键字集合 `keywords`，将排序后的元组固化为不可变键，消除集合顺序差异：
 
 ```python
+# @title: 变体键结构与关键字元组规范化 | Python 参考实现
 from dataclasses import dataclass
 
 @dataclass(frozen=True)
@@ -267,11 +267,17 @@ def normalize_key(shader: str, pass_name: str, platform: str,
                   quality: str, keywords: set[str]) -> VariantKey:
     # 规范化关键字顺序，消除集合顺序差异造成的假阴性
     return VariantKey(shader, pass_name, platform, quality, tuple(sorted(keywords)))
+```
 
+将预期组合与构建产物转换为上述规范化 `VariantKey` 后，以下校验函数以需求字典 `required`（键为变体、值为功能所有者）和产物集合 `shipped` 为输入，将缺失集合 $R - S$ 标为阻断失败项，并将多余集合 $S - R$ 归类为待核查的体积候选项：
+
+```python
+# @title: 需求变体覆盖集合差集与阻断校验 | Python 参考实现
 def verify_variant_coverage(
     required: dict[VariantKey, str],
     shipped: set[VariantKey],
 ) -> tuple[list[tuple[VariantKey, str]], set[VariantKey]]:
+    # 计算缺失集合 R - S 与多余体积候选项 S - R
     missing = [(key, owner) for key, owner in required.items() if key not in shipped]
     extra = shipped - set(required.keys())
     return missing, extra

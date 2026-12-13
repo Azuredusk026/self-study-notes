@@ -1,8 +1,10 @@
 # ReSTIR支持域与归一化
 
-来源蓄水池可能照不到当前像素能接收的光。本文说明这种支持差异怎样影响合并，以及两遍归一化如何维护贡献乘数。源池j保存代表Yj、乘数Wj、计数Mj及源表面；当前目标为非负函数targetCurrent，当前完整贡献为f，所有量采用同一光样本测度。单像素RIS、面积到参数测度转换和A/B/C/H帧调度见[[12_光线追踪/ReSTIR]]。
+跨表面合并时，邻域与历史蓄水池常照不到当前像素的光源，直接按总计数 M 归一化会让画面偏暗。按外生支持集执行两遍重评估与连续目标权重分配，才能维持无偏贡献乘数 W。
 
 ## 支持域修正与归一化
+
+下文源池 $j$ 保存代表 $Y_j$、乘数 $W_j$、计数 $M_j$ 及源表面；当前目标为非负函数 `targetCurrent`，当前完整贡献为 $f$，所有量采用同一光样本测度。单像素 RIS、面积到参数测度转换和 A/B/C/H 帧调度见[[12_光线追踪/ReSTIR]]。
 
 ### 支持失配的能量损失
 
@@ -35,19 +37,28 @@ $$\int f(y)\frac{\sum_jM_j1[y\in S_j]}{D(y)}dy=\int f(y)dy.$$
 
 支持不能从保留下来的光样本倒推。评价`Y属于Sj`时，要取得源表面位置、几何/着色法线、材质参数和当时采用的光源集合，按源的目标函数重新评价Y。如果源在重采样前把遮挡样本清零，还要在该源表面检查可见性；只看BRDF为正会把实际被删除的候选误当成可生成，D便偏大，图像变暗。
 
-下面的机制片段演示支持分区归一化阶段如何遍历冻结的已接受来源集合、计算支持覆盖计数 $D(Y)$ 并在分母退化时安全回退到当前新鲜池（输入 `selectedY` 采用统一参数测度，`sources[0]` 为覆盖完整当前支持的本地新鲜池）：
+下面的机制片段先定义单个来源表面对指定参数样本 `(lightId, uv)` 的支持域判定接口（统一采用参数测度，若源池在采样阶段清零了遮挡样本，则需在源表面同步复核可见性）：
 
 ```hlsl
+// @title: 判定选中光样本是否落在源表面有效支持域内 | HLSL 机制片段
 bool IsInSourceSupport(SurfaceCtx srcSurf, uint lightId, float2 uv, bool srcUsesVisibility)
 {
+    // 源表面参数域目标值为零即代表该光处于背面或零贡献区
     float srcTarget = EvalTargetParam(srcSurf, lightId, uv);
     if (srcTarget <= 0.0f)
         return false;
+
     if (srcUsesVisibility)
         return TraceSourceVisibility(srcSurf, lightId, uv) > 0.5f;
+
     return true;
 }
+```
 
+支持判定就绪后，支持分区归一化遍历冻结的 `acceptedCount` 来源数组累加支持计数 `supportM`，并在分母退化时回退到本地新鲜池 `sources[0].pool`：
+
+```hlsl
+// @title: 基于支持覆盖计数 D(Y) 的分区归一化与退化回退 | HLSL 机制片段
 Reservoir FinalizePartitionNormalization(Reservoir merged, SourceEntry sources[MAX_SRC],
                                          uint acceptedCount, SurfaceCtx curSurf,
                                          bool srcUsesVisibility)
@@ -89,6 +100,7 @@ $$W=\frac{S}{\hat p_x(Y)}\frac{h_s(Y)}{\sum_jM_jh_j(Y)}.$$
 本页采用连续目标权重作为时空复用的计算路线，二值支持形式用于解释和诊断。以下伪代码把两者用同一函数h表达。`accepted`由表面对应、版本和邻域规则先确定，两遍使用完全相同的源集合；每项保留池、源表面和源目标评价上下文。`targetCurrent`与h均采用同一光样本测度。
 
 ```text
+// @title: 连续目标权重两遍合并主流程 | 算法伪代码
 S = 0; selected = invalid; selectedSource = invalid
 for j in accepted:
     if reservoir[j].hasSample:
@@ -110,22 +122,22 @@ else:
 
 源目标和支持约定正确时，选中源自身应贡献正分母。若分母为零、数值非有限或选中来源无法复原，本次复用发生契约错误：记录诊断，使用仍完整保留的当前新鲜池；分母检查失败时保留当前池的有效估计，并修复来源目标与支持记录。
 
-下面的机制片段演示统一参数测度下的两遍连续权重合并（`sources[0]` 固定为当前像素的新鲜候选池，两遍遍历严格共享同一份外生 `acceptedCount` 来源列表）：
+下面的机制片段先执行第一遍流式选样（`sources[0]` 固定为当前像素的新鲜候选池，统一采用参数测度与外生计数 `effectiveM`，输出保留了 `selectedSource` 的未归一化蓄水池）：
 
 ```hlsl
+// @title: 两遍合并第一遍——当前表面流式选样与来源记录 | HLSL 机制片段
 struct SourceEntry {
-    Reservoir pool;          // 已归一化的源池（含 lightId, uv, W, M）
-    SurfaceCtx surf;         // 源表面几何、材质与版本上下文
-    uint       effectiveM;   // 外生调度分配的计数 m_j
+    Reservoir  pool;       // 已归一化的源池（含 lightId, uv, W, M）
+    SurfaceCtx surf;       // 源表面几何、材质与版本上下文
+    uint       effectiveM; // 外生调度分配的计数 m_j
 };
 
-Reservoir MergeTwoPassMIS(SourceEntry sources[MAX_SRC], uint acceptedCount,
-                          SurfaceCtx curSurf, inout uint rngState)
+Reservoir SelectMergedSamplePass1(SourceEntry sources[MAX_SRC], uint acceptedCount,
+                                  SurfaceCtx curSurf, inout uint rngState)
 {
     Reservoir outPool = EmptyReservoir();
-    uint totalM = 0u;
     for (uint i = 0u; i < acceptedCount; ++i) {
-        totalM += sources[i].effectiveM;
+        outPool.M += sources[i].effectiveM;
         if (!HasValidSample(sources[i].pool)) continue;
         float targetCur = EvalTargetParam(curSurf, sources[i].pool.lightId, sources[i].pool.uv);
         float a = targetCur * sources[i].pool.W * (float)sources[i].effectiveM;
@@ -136,7 +148,18 @@ Reservoir MergeTwoPassMIS(SourceEntry sources[MAX_SRC], uint acceptedCount,
             outPool.selectedSource = (int)i;
         }
     }
-    outPool.M = totalM;
+    return outPool;
+}
+```
+
+拿到唯一最终代表与 `selectedSource` 后，第二遍遍历完全相同的 `acceptedCount` 列表在各源表面重新评价 $h_j(Y)$，并在分母退化时安全回退到本地新鲜池 `sources[0].pool`：
+
+```hlsl
+// @title: 两遍合并第二遍——源表面重评估与 MIS 乘数归一化 | HLSL 机制片段
+Reservoir MergeTwoPassMIS(SourceEntry sources[MAX_SRC], uint acceptedCount,
+                          SurfaceCtx curSurf, inout uint rngState)
+{
+    Reservoir outPool = SelectMergedSamplePass1(sources, acceptedCount, curSurf, rngState);
     if (!HasValidSample(outPool)) { outPool.W = 0.0f; return outPool; }
 
     float denom = 0.0f, numer = 0.0f;
@@ -147,7 +170,8 @@ Reservoir MergeTwoPassMIS(SourceEntry sources[MAX_SRC], uint acceptedCount,
     }
     float curTarget = EvalTargetParam(curSurf, outPool.lightId, outPool.uv);
     float w = (outPool.weightSum * numer) / (curTarget * denom);
-    if (!(denom > 0.0f && curTarget > 0.0f && isfinite(w))) return sources[0].pool;
+    if (!(denom > 0.0f && curTarget > 0.0f && isfinite(w)))
+        return sources[0].pool; // 契约异常时回退到当前新鲜池
     outPool.W = w;
     return outPool;
 }
@@ -162,6 +186,8 @@ Reservoir MergeTwoPassMIS(SourceEntry sources[MAX_SRC], uint acceptedCount,
 把这些场景和调度数据合称G，并先固定G。池本身仍是随机的：一个源可能选a，也可能选b，两个源甚至可能来自同一个祖先。对固定G，每一项来源及m已确定，函数`c_j(y)=m_j*h_j(y)/sum_k(m_k*h_k(y))`也确定。由源池关系，对任意g有：
 
 $$E[g(Y)W\mid G]=\sum_j\int_{S_j\cap S_x}g(y)c_j(y)\,dy=\int_{S_x}g(y)\,dy.$$
+
+下面的流程图展示外生调度状态 $G$ 在两遍合并中的约束边界：重点观察 $G$ 如何冻结同一份接受来源集合与 $m_j$，以及当前新鲜池 $A$ 必须先提供完整支持覆盖 $S_x$。
 
 ```mermaid
 flowchart TD
@@ -181,6 +207,7 @@ flowchart TD
     P2 --> Norm
     Norm --> Next
 ```
+*Fig. 01 · 流程图：外生调度 G 冻结来源集合后，经第一遍当前表面流式选样与第二遍各源表面重评估维护无偏乘数 W。*
 
 等号先消去本次替换的选择概率，再逐项使用源池的条件估计关系；求和的线性性对各源相关性保持兼容。每帧的当前新鲜池覆盖Sx，保证Sx上各来源份额之和为1。初始池满足这个关系，因此时域输出、空间输出和下一帧历史可以依次归纳。再次平均独立的调度随机性G，结论仍成立。上述推导固定的对象是外生调度G，历史采样内容仍保持随机变量身份；若将某次已实现的历史内容当作已知常量代入，原有的无偏期望关系即告失效。
 
@@ -208,6 +235,7 @@ flowchart TD
 下面的机制片段用于输出归一化诊断视图，把朴素总 $M$ 归一化与连续 MIS 归一化的比值偏差、异常高权重尖峰以及契约回退事件映射为屏幕 RGB 伪彩色（输入乘数均位于统一参数测度，`spikeThreshold` 为工程设定的高权重警戒阈值）：
 
 ```hlsl
+// @title: 支持失配与高权重尖峰诊断伪彩色编码 | HLSL 机制片段
 float3 EncodeNormalizationDiagnostic(float wNaive, float wMis,
                                      bool fallbackTriggered, float spikeThreshold)
 {
@@ -234,9 +262,10 @@ float3 EncodeNormalizationDiagnostic(float wNaive, float wMis,
 
 动态面光源按[[12_光线追踪/ReSTIR#面积测度与参数测度的交接]]统一的“稳定光ID、平方参数u/v”测度表示样本，当前贡献含当前面积雅可比，历史乘数已在初始写池时转换为W_param，源支持按当时的光几何和面积评价。若接口输入仍是世界面积域的W_area，先按源面积转换再合并；整份光ID版本重新分配或参数化整体改变时，旧样本已无法唯一映射，按版本规则重建该段历史；单个光删除仍采用[[12_光线追踪/ReSTIR#面积测度与参数测度的交接]]中的目标置零与保留来源规则。新增光源由当前新鲜池覆盖，旧池在新增光域上的h为零，仅在其余光域继续参与贡献，使得动态场景可在异质支持域下正常运行。
 
-下面的最小参考实现展示跨帧光源版本校验与单灯 ID 重映射（`INVALID_LIGHT_ID` 标记单灯已删除或退化；版本不兼容时直接拒绝整份历史来源，单灯删除时仅将本帧目标置零并保留来源记录）：
+下面的最小参考实现先定义跨帧光源版本头与参数化纪元检查接口（纪元号 `prevParamEpoch != curParamEpoch` 时整份历史参数化规则失效，按版本规则拒绝该来源）：
 
 ```hlsl
+// @title: 光源参数化纪元版本校验与重映射状态定义 | HLSL 机制片段
 static const uint INVALID_LIGHT_ID = 0xFFFFFFFFu;
 
 struct LightVersionHeader {
@@ -248,15 +277,24 @@ struct LightVersionHeader {
 
 enum HistoryRemapStatus { REMAP_OK = 0, REMAP_LIGHT_DELETED = 1, REMAP_EPOCH_INVALID = 2 };
 
+bool IsLightEpochCompatible(LightVersionHeader hdr)
+{
+    return (hdr.prevParamEpoch == hdr.curParamEpoch);
+}
+```
+
+纪元号一致后，再通过映射表 `prevToCurIdTable` 将前帧光源索引转换为当前光源 ID；遇到单灯删除或越界时返回 `REMAP_LIGHT_DELETED`，上层仅将该样本本帧目标置零并保留来源计数与历史支持：
+
+```hlsl
+// @title: 跨帧单灯稳定 ID 重映射与删除分流 | HLSL 机制片段
 HistoryRemapStatus RemapHistoryLightId(LightVersionHeader hdr,
                                        StructuredBuffer<uint> prevToCurIdTable,
                                        uint prevLightId,
                                        out uint curLightId)
 {
     curLightId = INVALID_LIGHT_ID;
-    if (hdr.prevParamEpoch != hdr.curParamEpoch)
+    if (!IsLightEpochCompatible(hdr))
         return REMAP_EPOCH_INVALID; // 参数化整体失效，按版本规则拒绝该来源
-
     if (prevLightId >= hdr.prevLightCount)
         return REMAP_LIGHT_DELETED;
 

@@ -52,36 +52,48 @@ Barycentric Weight 为 $(1-u-v,u,v)$，可用于插值 UV、法线、切线和�
 - 射线方向未归一化时的距离语义；
 - Alpha-tested 三角形命中后的纹理可见性。
 
-下面的最小参考实现展示 Möller-Trumbore 射线-三角形求交及其共面容差、背面剔除与查询区间裁剪（输入射线与三角形顶点位于同一坐标系，输出的 `t` 与射线方向尺度一致，`bary` 为重心权重 $(1-u-v, u, v)$）：
+下面的最小参考实现先在三角形所在平面完成 Möller-Trumbore 行列式求解、背面/共面保护与重心坐标 $(u,v)$ 裁剪（输入射线与三角形顶点位于同一坐标系，返回是否落入三角形面内及原始射线分母倒数 `invDet`）：
 
 ```hlsl
+// @title: Möller-Trumbore 平面行列式求解与重心边界裁剪 | HLSL 机制片段
+bool IntersectTrianglePlaneUV(float3 origin, float3 dir, float3 v0, float3 v1, float3 v2,
+                              bool cullBackface, out float outU, out float outV,
+                              out float outInvDet, out float3 outQvec)
+{
+    outU = 0.0f; outV = 0.0f; outInvDet = 0.0f; outQvec = 0.0f;
+    float3 e1 = v1 - v0, e2 = v2 - v0;
+    float3 pvec = cross(dir, e2);
+    float det = dot(e1, pvec);
+    if (cullBackface ? (det <= 1e-7f) : (abs(det) <= 1e-7f))
+        return false; // 背面或射线与三角形平面近似平行保护
+
+    outInvDet = 1.0f / det;
+    float3 tvec = origin - v0;
+    outU = dot(tvec, pvec) * outInvDet;
+    if (outU < 0.0f || outU > 1.0f) return false;
+
+    outQvec = cross(tvec, e1);
+    outV = dot(dir, outQvec) * outInvDet;
+    return (outV >= 0.0f && (outU + outV) <= 1.0f);
+}
+```
+
+确认命中落在三角形边界内之后，再沿 `e2` 计算射线参数 `t` 并执行查询区间 `[tMin, tMax]` 裁剪（输出的 `outT` 与射线方向尺度一致，`outBary` 为重心权重 $(1-u-v, u, v)$）：
+
+```hlsl
+// @title: 三角形命中距离 t 求解与区间裁剪 | HLSL 机制片段
 bool IntersectTriangleMT(float3 origin, float3 dir, float tMin, float tMax,
                          float3 v0, float3 v1, float3 v2, bool cullBackface,
                          out float outT, out float3 outBary)
 {
     outT = tMax;
     outBary = 0.0f;
-    float3 e1 = v1 - v0;
-    float3 e2 = v2 - v0;
-    float3 pvec = cross(dir, e2);
-    float det = dot(e1, pvec);
+    float u, v, invDet;
+    float3 qvec;
+    if (!IntersectTrianglePlaneUV(origin, dir, v0, v1, v2, cullBackface, u, v, invDet, qvec))
+        return false;
 
-    if (cullBackface) {
-        if (det <= 1e-7f) return false;
-    } else {
-        if (abs(det) <= 1e-7f) return false; // 射线与三角形平面近似平行保护
-    }
-
-    float invDet = 1.0f / det;
-    float3 tvec = origin - v0;
-    float u = dot(tvec, pvec) * invDet;
-    if (u < 0.0f || u > 1.0f) return false;
-
-    float3 qvec = cross(tvec, e1);
-    float v = dot(dir, qvec) * invDet;
-    if (v < 0.0f || (u + v) > 1.0f) return false;
-
-    float t = dot(e2, qvec) * invDet;
+    float t = dot(v2 - v0, qvec) * invDet;
     if (t < tMin || t > tMax) return false;
 
     outT = t;
@@ -109,6 +121,7 @@ AABB 求交便宜、合并容易，适合 BVH 节点。物体旋转后 World AAB
 射线与盒子处于同一空间，`boxMin`、`boxMax` 定义轴对齐边界。逐轴区间相交得到进入和离开距离：
 
 ```hlsl
+// @title: 带平行轴分支保护的 AABB 平板求交 | HLSL 机制片段
 bool IntersectAabb(float3 origin, float3 direction,
                    float3 boxMin, float3 boxMax,
                    out float tEnter, out float tExit)
@@ -183,9 +196,10 @@ $A_P/A_L/A_R$ 是父、左右包围范围表面积，$N_L/N_R$ 是图元数，$C
 
 LBVH 用 Morton 编码把空间位置编码排序，再并行生成层级。它适合 GPU 快速构建，但树质量通常低于精细 SAH。工程中可先 LBVH，再局部优化或重建上层。
 
-下面的最小参考实现演示 BVH 构建阶段的 SAH 分桶划分成本评估（输入 `bins` 为沿候选分割轴统计的 `kBinCount` 个质心桶，包围盒坐标与面积采用世界空间单位，`parentArea` 为父节点包围盒表面积）：
+下面的最小参考实现先通过前后缀扫描汇总每个候选切分点左右两侧的包围盒与图元计数（输入 `bins` 为沿候选分割轴统计的质心桶，包围盒坐标与半表面积采用世界空间单位）：
 
 ```cpp
+// @title: 统计 SAH 分桶左右前缀与后缀包围盒 | C++ 最小参考实现
 struct Aabb { float3 minPt, maxPt; };
 struct SahBin { Aabb bounds; uint32_t primCount = 0; };
 
@@ -194,15 +208,11 @@ float AabbHalfArea(const Aabb& b) {
     return e.x * e.y + e.y * e.z + e.z * e.x;
 }
 
-int FindBestSahSplit(const SahBin* bins, int binCount, float parentHalfArea,
-                     float costTraverse, float costIntersect, float& outBestCost)
-{
-    constexpr int kMaxBins = 16;
-    Aabb leftBox[kMaxBins], rightBox[kMaxBins];
-    uint32_t leftCnt[kMaxBins], rightCnt[kMaxBins];
+void BuildSahPrefixSuffix(const SahBin* bins, int binCount,
+                          Aabb* leftBox, uint32_t* leftCnt,
+                          Aabb* rightBox, uint32_t* rightCnt) {
     Aabb runL = EmptyAabb(), runR = EmptyAabb();
     uint32_t accL = 0, accR = 0;
-
     for (int i = 0; i < binCount - 1; ++i) {
         runL = UnionAabb(runL, bins[i].bounds);
         accL += bins[i].primCount;
@@ -213,6 +223,20 @@ int FindBestSahSplit(const SahBin* bins, int binCount, float parentHalfArea,
         accR += bins[r].primCount;
         rightBox[r - 1] = runR; rightCnt[r - 1] = accR;
     }
+}
+```
+
+前缀与后缀区间准备就绪后，单次线性遍历所有有效非空分割面，按 `parentHalfArea` 与图元数量评估 SAH 代价并选出最低代价切分点：
+
+```cpp
+// @title: 线性扫描分桶前缀后缀选择最优 SAH 切分点 | C++ 最小参考实现
+int FindBestSahSplit(const SahBin* bins, int binCount, float parentHalfArea,
+                     float costTraverse, float costIntersect, float& outBestCost)
+{
+    constexpr int kMaxBins = 16;
+    Aabb leftBox[kMaxBins], rightBox[kMaxBins];
+    uint32_t leftCnt[kMaxBins], rightCnt[kMaxBins];
+    BuildSahPrefixSuffix(bins, binCount, leftBox, leftCnt, rightBox, rightCnt);
 
     int bestSplit = -1;
     outBestCost = FLT_MAX;
@@ -241,6 +265,8 @@ int FindBestSahSplit(const SahBin* bins, int binCount, float parentHalfArea,
 
 最近命中查询宜优先访问进入距离更近的子节点。任意命中或遮挡查询找到第一个有效遮挡就可以退出。
 
+下面的流程图跟踪一条世界空间射线穿过 TLAS 与 BLAS 节点的遍历路径，重点关注按 `tEnter` 近节点优先排序以及叶节点命中后实时收紧 `tMax` 裁剪远端子树的过程。
+
 ```mermaid
 flowchart TD
     Start["输入世界射线\n(origin, dir, tMin, tMax)"]
@@ -263,17 +289,42 @@ flowchart TD
     Leaf -->|"遍历栈为空"| Done
     Skip -->|"遍历栈为空"| Done
 ```
+*Fig. 01 · 流程图：TLAS 实例逆变换至 BLAS 局部空间，按 tEnter 近节点优先遍历并实时收紧 tMax 裁剪远子树。*
 
 实现可使用显式栈、跳转或父节点指针的无栈遍历，或宽 BVH 一次测试多个子节点。GPU 上还要考虑 Wave 内射线访问不同节点造成的执行分歧。
 
-下面的机制片段展示紧凑 BVH2 节点布局与显式栈近节点优先遍历，同时输出 `visitedNodes` 供包围盒访问热度诊断使用（输入射线与节点包围盒处于同一局部空间，命中更近三角形后即时收紧 `closestT` 裁剪远子树）：
+下面的机制片段先定义紧凑的 32 字节 `BvhNode` 布局与双子节点测试入栈函数（输入射线与节点包围盒处于同一局部空间，命中双子节点时把远节点先压入栈底、近节点置于栈顶）：
 
 ```hlsl
+// @title: 紧凑 BVH2 节点布局与近节点优先入栈排序 | HLSL 机制片段
 struct BvhNode {
     float3 boxMin;    uint leftFirst; // 内部节点为左子索引，叶节点为首图元偏移
     float3 boxMax;    uint primCount; // 0 表示内部节点，>0 表示叶节点图元数
 };
 
+void PushOrderedBvhChildren(StructuredBuffer<BvhNode> nodes, uint leftIdx,
+                            float3 origin, float3 dir, float tMin, float closestT,
+                            inout uint stack[32], inout int sp)
+{
+    uint c0 = leftIdx, c1 = leftIdx + 1u;
+    float tEn0, tEx0, tEn1, tEx1;
+    bool h0 = IntersectAabb(origin, dir, nodes[c0].boxMin, nodes[c0].boxMax, tEn0, tEx0)
+           && tEn0 <= closestT && tEx0 >= tMin;
+    bool h1 = IntersectAabb(origin, dir, nodes[c1].boxMin, nodes[c1].boxMax, tEn1, tEx1)
+           && tEn1 <= closestT && tEx1 >= tMin;
+    if (h0 && h1 && sp + 2 <= 32) {
+        bool swapOrder = tEn0 > tEn1; // 远节点先入栈，近节点居栈顶优先弹出
+        stack[sp++] = swapOrder ? c0 : c1; stack[sp++] = swapOrder ? c1 : c0;
+    } else if ((h0 || h1) && sp + 1 <= 32) {
+        stack[sp++] = h0 ? c0 : c1;
+    }
+}
+```
+
+节点排序入栈封装之后，主遍历循环持续弹出栈顶节点、执行叶节点图元求交并在命中更近表面后即时收紧 `closestT`，同时累计 `visitedNodes` 供访问热度诊断：
+
+```hlsl
+// @title: 显式栈 BVH2 最近命中遍历与热度统计 | HLSL 机制片段
 bool TraverseBvhClosestHit(StructuredBuffer<BvhNode> nodes, float3 origin, float3 dir,
                            float tMin, inout float closestT, out uint visitedNodes)
 {
@@ -292,18 +343,7 @@ bool TraverseBvhClosestHit(StructuredBuffer<BvhNode> nodes, float3 origin, float
                                              origin, dir, tMin, closestT) || hitAny;
             continue;
         }
-        uint c0 = node.leftFirst, c1 = node.leftFirst + 1u;
-        float tEn0, tEx0, tEn1, tEx1;
-        bool h0 = IntersectAabb(origin, dir, nodes[c0].boxMin, nodes[c0].boxMax, tEn0, tEx0)
-               && tEn0 <= closestT && tEx0 >= tMin;
-        bool h1 = IntersectAabb(origin, dir, nodes[c1].boxMin, nodes[c1].boxMax, tEn1, tEx1)
-               && tEn1 <= closestT && tEx1 >= tMin;
-        if (h0 && h1) {
-            bool swapOrder = tEn0 > tEn1; // 远节点先入栈，近节点居栈顶优先弹出
-            if (sp + 2 <= 32) { stack[sp++] = swapOrder ? c0 : c1; stack[sp++] = swapOrder ? c1 : c0; }
-        } else if (h0 || h1) {
-            if (sp + 1 <= 32) stack[sp++] = h0 ? c0 : c1;
-        }
+        PushOrderedBvhChildren(nodes, node.leftFirst, origin, dir, tMin, closestT, stack, sp);
     }
     return hitAny;
 }

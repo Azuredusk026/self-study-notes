@@ -1,6 +1,9 @@
 # GPU资源绑定
 
-材质参数已经上传，着色器却采到别的纹理，问题可能出在绑定表与对象寿命。描述符向GPU描述资源的内存地址、视图格式与访问方式，数据上传与写后读同步则由传输流程与显式内存屏障分别承担。先把布局、索引和更新频率对应起来，再检查GPU尚未结束访问时哪些槽位需保持存活。
+材质参数已经上传，模型却贴上了别人的纹理。着色器按索引查询描述符，索引与描述符页必须来自同一份材质快照。
+
+假设两页描述符各有 64 个槽位。旧页的第 8 号槽指向木纹，新页的第 8 号槽指向石纹。
+两次读取的索引都在范围内，却得到 2 种不同结果。排查时把页版本和槽号一起记下，再检查对应的上传是否完成。
 
 ## 寻址与布局
 
@@ -39,6 +42,7 @@ Vulkan集合兼容还涉及管线布局中此前集合的布局与push constant�
 缓冲记录按 `minUniformBufferOffsetAlignment` 对齐，每个帧使用独立的未完成区间。示例绑定已创建的descriptor set，基础偏移固定为0，bufferSize为实际缓冲字节数。宿主先验证记录大小不超过maxUniformBufferRange，并提供`<cstdint>`、`<limits>`、`<stdexcept>`及Vulkan头文件。所有偏移和长度以字节计；参数无效时在记录绑定命令前报告错误。
 
 ```cpp
+// @title: 验证材质常量偏移并绑定动态描述符 | C++ 机制片段
 VkDeviceSize alignment = limits.minUniformBufferOffsetAlignment;
 VkDeviceSize recordSize = sizeof(MaterialConstants);
 const VkDeviceSize maxSize = std::numeric_limits<VkDeviceSize>::max();
@@ -105,14 +109,24 @@ set0/binding0仍保存相机uniform。新的set1包含四个绑定，并配合8�
 以下为两个阶段的接口片段，宿主将相机块与网格输入接入顶点入口：
 
 ```glsl
+// @title: 用绘制索引选择模型矩阵 | GLSL 机制片段
+// 对象数组按 std430 布局。
 // 顶点阶段
-layout(set=1,binding=0,std430) readonly buffer Objects { mat4 model[]; };
+// 矩阵索引必须落在已上传的范围内。
+layout(set=1,binding=0,std430) readonly buffer Objects {
+    // 推送常量由宿主在绘制前设置。
+    mat4 model[];
+};
+// 两个索引分别选择对象与材质。
 layout(push_constant) uniform Draw { uint objectIndex; uint materialIndex; } draw;
+// 顶点入口另行提供位置和相机矩阵。
 // gl_Position = viewProjection * model[draw.objectIndex] * vec4(position,1);
-
 ```
 
+片元阶段使用绘制参数中的材质索引选择纹理。索引要对应本次绘制绑定的描述符数组。
+
 ```glsl
+// @title: 根据材质索引从描述符数组采样纹理 | GLSL 机制片段
 // 片元阶段
 #extension GL_EXT_nonuniform_qualifier : require
 layout(set=1,binding=1,std430) readonly buffer Materials { uvec4 material[]; };
@@ -133,6 +147,8 @@ vec4 ReadBaseColor(vec2 uv) {
 
 纹理B加载完成时，先创建兼容的图像与视图，上传内容并建立消费队列等待，再分配新槽位8、写入B的描述符。这里采用不可变描述符页：已发布给录制快照的页保持不变；需要新描述符就建立新的集合或堆页，并只写尚未被录制引用的页。新页还要填齐这份渲染快照中所有材质会访问的槽位：可以从CPU侧视图描述重新创建整套描述符并保持索引，也可以重排槽位后一起重建材质索引表。若只写B的槽位8，却让其余材质沿用旧页的整数索引，绑定新页后它们会读到空洞或另一资源。页封闭后构造新的材质记录，记录textureIndex=8，同时保存它所属的描述符页身份。B的上传完成依赖也挂在这份快照上：更新描述符仅完成视图寻址记录，像素数据的实际可用性须通过快照挂载的上传完成依赖来保障。
 
+从对象索引和材质索引分别出发，沿材质记录找到描述符页。再看已发布快照、正在录制的命令和已提交工作各自何时释放引用。
+
 ```mermaid
 flowchart LR
     Reg["CPU 资源注册表\n(资源 ID / 代次 / 加载状态)"]
@@ -152,6 +168,8 @@ flowchart LR
     Snap -->|"发布引用与令牌交接"| Retain
     Retain -->|"所有消费队列 Fence 达标"| Free
 ```
+
+*Fig. 01 · 架构图：对象表与材质表随描述符页一起发布，页面回收受录制引用及队列完成值约束。*
 
 后台生成快照时，任务固定整页读取集合：所有被引用资源的ID、期望内容哈希与请求代次，全部材质记录和对象表的目标版本，以及布局、设备和资源集合代次。空槽的回退选择也来自这份集合，新增或移除材质会改变集合代次。注册表、材质目标和快照发布通过同一发布入口排序；入口比较整个读取集合仍符合当前目标，再共同切换对象表、材质表和描述符页。细粒度版本不便维护时，用整份渲染输入快照代次作保守比较。
 
@@ -184,6 +202,7 @@ CPU在快照发布锁内把新材质记录、描述符页、资源引用和上�
 下面的参考实现演示不可变绑定快照的设备代次校验、录制令牌向提交记录的安全交接以及三方引用回收判定（输入 `activeDeviceGen` 与 `batch.deviceGen` 为单调递增设备代次，`submitFence` 与 `completedFence` 为队列单调递增完成值；所有状态变更均须在设备提交锁内执行，提交后若 Signal 失败则转入设备故障路径保持引用存活）：
 
 ```cpp
+// @title: 记录绑定快照与录制批次的持有关系 | C++ 机制片段
 enum class BatchState { Recorded, Submitting, Cancelled };
 
 struct BindingSnapshot {
@@ -198,7 +217,12 @@ struct RecordedBatch {
     uint64_t         deviceGen = 0;
     BatchState       state     = BatchState::Recorded;
 };
+```
 
+提交前，在设备锁内检查设备代次和批次状态。提交完成值登记后，才允许减少录制引用。
+
+```cpp
+// @title: 移交快照引用并判断能否回收 | C++ 机制片段
 bool TryTransitionToSubmit(RecordedBatch& batch, uint64_t activeDeviceGen, bool deviceRunning)
 {
     // 须在设备状态锁内调用：校验设备状态与代次后再完成状态切换

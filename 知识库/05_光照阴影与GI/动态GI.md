@@ -11,26 +11,17 @@ SSGI可把着色点P附近的偏移起点与半球方向D组成射线`P+tD`，�
 以下 HLSL 机制片段在右手观察空间（相机朝 `-Z`，深度为正线性距离）下执行固定步进、厚度容差命中判定与离屏回退标记：
 
 ```hlsl
-// 机制片段：观察空间 SSGI 线性步进与厚度容差命中判定
+// @title: 观察空间 SSGI 线性步进与厚度容差命中判定 | HLSL 机制片段
 bool TraceScreenSpaceRay(
-    float3 originVS,
-    float3 dirVS,
-    float stepSize,
-    float thickness,
-    uint maxSteps,
-    float4x4 projMatrix,
-    Texture2D<float> linearDepthTex,
-    SamplerState pointClamp,
-    out float2 hitUV)
+    float3 originVS, float3 dirVS, float stepSize, float thickness, uint maxSteps,
+    float4x4 projMatrix, Texture2D<float> linearDepthTex, SamplerState pointClamp, out float2 hitUV)
 {
     hitUV = 0.0;
     float3 posVS = originVS;
-    for (uint i = 1; i <= maxSteps; ++i)
-    {
+    for (uint i = 1; i <= maxSteps; ++i) {
         posVS += dirVS * stepSize;
         float4 clip = mul(projMatrix, float4(posVS, 1.0));
-        if (clip.w <= 1e-5)
-            return false;
+        if (clip.w <= 1e-5) return false;
         float2 uv = clip.xy / clip.w * float2(0.5, -0.5) + 0.5;
         if (any(uv < 0.0) || any(uv > 1.0))
             return false; // 离屏：由调用端切至世界空间缓存或环境回退
@@ -38,8 +29,7 @@ bool TraceScreenSpaceRay(
         float rayDepth = -posVS.z;
         float sceneDepth = linearDepthTex.SampleLevel(pointClamp, uv, 0).r;
         float delta = rayDepth - sceneDepth;
-        if (delta > 0.0 && delta < thickness)
-        {
+        if (delta > 0.0 && delta < thickness) {
             hitUV = uv;
             return true;
         }
@@ -59,29 +49,20 @@ bool TraceScreenSpaceRay(
 以下 HLSL 机制片段在世界空间体素网格内根据锥半角正切 `tanHalfAngle` 计算查询 Mip 层级，并沿锥轴执行前到后透射率累积（输入颜色为预乘或独立线性 HDR 辐亮度与占据不透明度）：
 
 ```hlsl
-// 机制片段：各向同性体素锥层级步进与前到后透射率累积
+// @title: 各向同性体素锥层级步进与前到后透射率累积 | HLSL 机制片段
 float4 TraceVoxelCone(
-    float3 originWS,
-    float3 dirWS,
-    float tanHalfAngle,
-    float voxelSize,
-    float maxDist,
-    float3 volumeMinWS,
-    float3 volumeInvExtent,
-    float maxMip,
-    Texture3D<float4> voxelRadianceTex,
-    SamplerState trilinearClamp)
+    float3 originWS, float3 dirWS, float tanHalfAngle, float voxelSize, float maxDist,
+    float3 volumeMinWS, float3 volumeInvExtent, float maxMip,
+    Texture3D<float4> voxelRadianceTex, SamplerState trilinearClamp)
 {
     float3 accumColor = 0.0;
     float transmittance = 1.0;
     float dist = voxelSize * 1.5; // 避开着色点自身体素自遮挡
-    while (dist < maxDist && transmittance > 0.02)
-    {
+    while (dist < maxDist && transmittance > 0.02) {
         float diameter = max(2.0 * dist * tanHalfAngle, voxelSize);
         float mip = clamp(log2(diameter / voxelSize), 0.0, maxMip);
         float3 uvw = (originWS + dirWS * dist - volumeMinWS) * volumeInvExtent;
-        if (any(uvw < 0.0) || any(uvw > 1.0))
-            break;
+        if (any(uvw < 0.0) || any(uvw > 1.0)) break;
 
         float4 sampleVal = voxelRadianceTex.SampleLevel(trilinearClamp, uvw, mip);
         accumColor += transmittance * sampleVal.a * sampleVal.rgb;
@@ -99,31 +80,20 @@ float4 TraceVoxelCone(
 以下 HLSL 最小参考实现在世界空间全局 SDF 体积中执行带保守步长缩放 `stepScale` 与迭代上限的球面追踪，输出命中距离 `hitDist` 供后续表面缓存查询：
 
 ```hlsl
-// 最小参考实现：带保守步长缩放的世界空间全局 SDF 球面追踪
+// @title: 带保守步长缩放的世界空间全局 SDF 球面追踪 | HLSL 最小参考实现
 bool TraceGlobalSDF(
-    float3 originWS,
-    float3 dirWS,
-    float maxDist,
-    float hitEpsilon,
-    float stepScale,
-    uint maxSteps,
-    float3 sdfMinWS,
-    float3 sdfInvExtent,
-    Texture3D<float> globalSdfTex,
-    SamplerState trilinearClamp,
-    out float hitDist)
+    float3 originWS, float3 dirWS, float maxDist, float hitEpsilon, float stepScale, uint maxSteps,
+    float3 sdfMinWS, float3 sdfInvExtent, Texture3D<float> globalSdfTex,
+    SamplerState trilinearClamp, out float hitDist)
 {
     hitDist = maxDist;
-    float t = hitEpsilon * 2.0;
-    for (uint i = 0; i < maxSteps && t < maxDist; ++i)
-    {
+    float t = hitEpsilon * 2.0; // 沿方向前移以避开起点表面自相交
+    for (uint i = 0; i < maxSteps && t < maxDist; ++i) {
         float3 uvw = (originWS + dirWS * t - sdfMinWS) * sdfInvExtent;
-        if (any(uvw < 0.0) || any(uvw > 1.0))
-            return false;
+        if (any(uvw < 0.0) || any(uvw > 1.0)) return false;
 
         float dist = globalSdfTex.SampleLevel(trilinearClamp, uvw, 0).r;
-        if (dist <= hitEpsilon)
-        {
+        if (dist <= hitEpsilon) {
             hitDist = t;
             return true;
         }
@@ -151,7 +121,7 @@ Screen Probe 把探针布置在屏幕或重建表面附近，能把计算集中�
 
 ### 距离可见性与时间更新
 
-规则探针 DDGI 从射线追踪、距离矩累积、历史有效混合到着色期切比雪夫可见性查询的运行流程如下：
+规则探针 DDGI 从射线追踪、距离矩累积、历史有效混合到着色期切比雪夫可见性查询的运行流程如下，请重点观察历史有效性分支与槽位复用时的重置时机：
 
 ```mermaid
 flowchart LR
@@ -164,6 +134,7 @@ flowchart LR
     Reset --> Pub
     Pub --> Query["着色点 8 角三线性插值\n乘以切比雪夫可见性与有效权重"]
 ```
+*Fig. 01 · 流程图：DDGI 探针批次更新、历史失效重置与切比雪夫可见性查询流程。*
 
 以规则探针DDGI为例，射线记录入射辐射亮度与首次命中距离。辐照度图按余弦权重累积光照；另一份方向图保存距离均值 $\mu=E[d]$ 与二阶矩 $m_2=E[d^2]$。命中距离用世界长度单位，未命中射线按预设最大追踪距离编码，不能与辐照度混用格式。
 
@@ -176,7 +147,7 @@ v(r)=\begin{cases}1&r\le\mu\\
 \end{cases}
 $$
 
-该公式基于单侧概率上界构造近似可见性，给出的是可见比例的保守估计。若同一方向足迹内距离2和6各占一半，则 $\mu=4,\sigma^2=4$；在 $r=5$ 处，上式给0.8，而真实可见比例只有0.5。这解释了矩方法为何仍可能漏光。实际系统还会加入法线权重、探针有效性、查询偏移及经过标定的压缩权重，仅凭两阶距离矩无法彻底消除薄墙漏光。
+该公式基于单侧概率上界构造近似可见性，给出的是可见比例的保守估计。若同一方向足迹内距离2和6各占一半，则 $\mu=4,\sigma^2=4$；在 $r=5$ 处，上式给0.8，而真实可见比例只有0.5。这解释了矩方法为何仍可能漏光。实际系统还会加入法线权重、探针有效性、查询偏移及经过标定的压缩权重，仅凭两阶距离矩只能压低而无法完全消除薄墙漏光。
 
 空间插值时，将 [[05_光照阴影与GI/Light Probe]] 的八角权重与可见性、有效标记相乘，最后除以有效权重和。探针在物体内部时，可由背面命中比例分类或重定位；没有有效探针时采用明示的环境回退。
 
@@ -185,7 +156,7 @@ $$
 以下 HLSL 最小参考实现在世界长度单位与线性 HDR 辐照度空间下，分别给出距离矩切比雪夫可见性权重计算及带失效重置的时间滞后混合：
 
 ```hlsl
-// 最小参考实现：DDGI 距离矩切比雪夫可见性权重与时间滞后混合
+// @title: DDGI 距离矩切比雪夫可见性权重与时间滞后混合 | HLSL 最小参考实现
 float ComputeChebyshevVisibility(float distToProbe, float2 depthMoments)
 {
     float mean = depthMoments.x;
@@ -210,7 +181,10 @@ float3 BlendProbeIrradiance(
 }
 ```
 
+在宿主侧调度上述 `ComputeChebyshevVisibility` 与 `BlendProbeIrradiance` 时，输入本帧更新预算、探针代次与位置状态，输出同步发布的探针图集，伪代码调度步骤如下：
+
 ```text
+// @title: 探针批次更新与历史有效性宿主调度步序 | 伪代码
 为本批次选择探针，保留更新代次与世界位置
 追踪新射线，分别累积辐照度、距离和距离平方
 根据背面命中、有效射线数和位置变化判定历史是否有效

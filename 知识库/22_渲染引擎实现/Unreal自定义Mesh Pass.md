@@ -1,6 +1,9 @@
 # Unreal自定义Mesh Pass
 
-一个效果需要筛选特定网格、选择着色器并写入独立附件时，Mesh Pass把这些规则集中成一组绘制。文章沿组件、网格描述、处理器和绘制命令展开，说明哪些状态能缓存、哪些数据必须在本帧更新。
+选中对象的遮罩漏掉了一部分网格。沿组件、场景代理和网格批次追踪，可以区分对象筛选、顶点输入与着色器选择造成的遗漏。
+
+例如场景有 3 个可见网格，每个只提交 1 个批次，其中 2 个被选中。若这 2 个批次都符合材质要求，遮罩处理器应接收 2 个。
+若处理器只收到 1 个，先查代理是否提交了另一批次。若收到 2 个却只生成 1 条绘制命令，再查材质与着色器是否匹配。
 
 ## 版本与证据范围
 
@@ -8,7 +11,7 @@
 
 ## 组件与绘制命令
 
-组件状态经过逐层转换，形成能交给RHI的绘制描述：
+从组件出发，观察可变状态何时交给渲染线程、网格批次何时被处理器转成绘制命令。
 
 ```mermaid
 flowchart TD
@@ -17,6 +20,8 @@ flowchart TD
     M3 --> M4["FMeshDrawCommand\n(无状态，可排序、缓存、合并)"]
     M4 --> M5["RHICommandList\n(图形 API 命令)"]
 ```
+
+*Fig. 01 · 架构图：组件经场景代理提供网格批次，处理器为匹配的批次生成可提交的绘制命令。*
 
 ### FPrimitiveSceneProxy
 
@@ -54,9 +59,9 @@ MeshDrawCommand 使用对应通道的排序键组织绘制。具体位字段与�
 
 Vertex Factory 回答一个问题：顶点数据以什么布局存在，Shader 如何读取它。
 
-静态网格、骨骼网格、GPU 蒙皮、实例化静态网格、地形、粒子——它们的顶点数据组织方式完全不同，但都要能配合同一批材质。Vertex Factory 就是这个适配层：材质定义“表面长什么样”，Vertex Factory 定义“顶点从哪来”，两者的组合决定实际编译哪些 Shader 变体。
+静态网格、骨骼网格、GPU 蒙皮、实例化静态网格、地形和粒子的顶点数据组织方式完全不同，但都要能配合同一批材质。Vertex Factory 就是这个适配层：材质定义“表面长什么样”，Vertex Factory 定义“顶点从哪来”，两者的组合决定实际编译哪些 Shader 变体。
 
-这个笛卡尔积是 Unreal Shader 数量庞大的根源之一，也是 `ShouldCompilePermutation` 存在的原因——它逐一过滤掉无意义的组合。
+这个笛卡尔积是 Unreal Shader 数量庞大的根源之一，也是 `ShouldCompilePermutation` 存在的原因。它逐一过滤掉无意义的组合。
 
 ### 三套顶点流
 
@@ -74,18 +79,14 @@ Vertex Factory 回答一个问题：顶点数据以什么布局存在，Shader �
 
 下面是API中立布局示例，位置和法线为三个32位浮点数，UV为两个32位浮点数，总步长32字节：
 
-```text
-stream 0, stride 32 bytes
-position: offset 0,  float3, attribute 0
-normal:   offset 12, float3, attribute 1
-uv:       offset 24, float2, attribute 2
-```
+流 0 的步长为 32 字节。位置使用属性 0，从偏移 0 读取 `float3`。法线使用属性 1，从偏移 12 读取 `float3`。UV 使用属性 2，从偏移 24 读取 `float2`。
 
 该示例展示一份自定义顶点流布局（实际 `FLocalVertexFactory` 的槽位以对应引擎版本声明为准）。若把法线偏移写成16，Shader会把法线后两项和UV第一项拼成一个向量；资源绑定本身仍合法，模型却会出现错误光照。用纯轴向法线和规则UV网格输入，检查顶点输入及顶点Shader输出，能够直接定位字节解释错误。
 
 下方 UE5.4 风格 C++ 机制片段对应上述 32 字节交错顶点流，输入流 0 的 `FVertexBuffer`，通过编译期结构体大小与偏移校验构造 `FVertexDeclarationElementList`，保障字节布局与着色器槽位一致。
 
 ```cpp
+// @title: 由交错顶点布局构造顶点属性声明 | C++ 机制片段
 struct FCustomInterleavedVertex
 {
     FVector3f Position; // offset 0,  attribute 0
@@ -124,6 +125,7 @@ Vertex Factory创建声明之前，缓冲和数据描述必须已经建立。初
 下方 HLSL（UE `.ush` 风格）机制片段以对象空间顶点流或 `VertexId` 为输入，演示 `MANUAL_VERTEX_FETCH` 开关控制下 SRV 主动拉取与固定 Input Assembler 双通路的统一解码。
 
 ```hlsl
+// @title: 统一解码主动读取和固定输入的顶点属性 | HLSL 机制片段
 struct FCustomVFInput
 {
     float3 Position : ATTRIBUTE0;
@@ -161,7 +163,7 @@ Shading Model ID的位宽属于具体材质路径的编码约定。扩展前逐�
 
 ## 自定义 Mesh Pass
 
-当效果需要独立的绘制批次——例如只有特定对象参与、需要写入专属 Buffer、或需要不同的渲染状态——就需要新增 Mesh Pass。
+当现有通道无法同时满足对象筛选、专属缓冲写入和渲染状态要求时，可以新增独立的 Mesh Pass。
 
 接入时先注册通道类型与处理器创建函数，再由 `FMeshPassProcessor` 筛选 MeshBatch，并选择 Shader 和渲染状态。场景渲染器显式调度通道，资源消费者和同步决定合法位置。枚举注册与实际执行顺序是两项工作。
 
@@ -172,6 +174,7 @@ Shading Model ID的位宽属于具体材质路径的编码约定。扩展前逐�
 以“只画不透明选中对象到遮罩”为例，处理器先读取项目持有的选择标志，再检查材质混合模式。通过筛选的MeshBatch才进入Shader选择，Shader再与该批次的Vertex Factory配对。以下伪代码展开决策；`BuildMeshDrawCommands`对应UE处理器接口，参数细节由目标版本提供。
 
 ```text
+// @title: 按网格批次选择着色器和绘制状态 | 伪代码
 AddMeshBatch(batch, primitive):
     if primitive.selectionFlag == false: return
     if batch.material.blendMode != Opaque: return
@@ -189,6 +192,7 @@ AddMeshBatch(batch, primitive):
 下方 UE5.4 风格 C++ 机制片段对应上述筛选路径：输入为渲染侧 `FMeshBatch`、`FPrimitiveSceneProxy` 与已配置深度/混合状态的 `PassDrawRenderState`，演示在 `FMeshPassProcessor::AddMeshBatch` 中按选中标志与混合模式过滤、配对 Vertex Factory 着色器并构建 `FMeshDrawCommand`：
 
 ```cpp
+// @title: 过滤选中网格并匹配着色器组合 | C++ 机制片段
 void FSelectionMaskMeshProcessor::AddMeshBatch(
     const FMeshBatch& RESTRICT MeshBatch,
     uint64 BatchElementMask,
@@ -207,7 +211,12 @@ void FSelectionMaskMeshProcessor::AddMeshBatch(
     TMeshProcessorShaders<FSelectionMaskVS, FSelectionMaskPS> PassShaders;
     if (!TryGetSelectionMaskShaders(Material, MeshBatch.VertexFactory->GetType(), PassShaders))
         return;
+```
 
+通过筛选的批次仍需使用与场景深度一致的测试规则。补齐材质参数和排序键后，处理器才能生成绘制命令。
+
+```cpp
+// @title: 设置只读深度测试并构建遮罩绘制命令 | C++ 机制片段
     FMeshPassProcessorRenderState DrawState(PassDrawRenderState);
     DrawState.SetDepthStencilState(
         TStaticDepthStencilState<false, CF_DepthNearOrEqual>::GetRHI()); // 只读场景深度，遵循引擎深度约定
@@ -240,6 +249,7 @@ void FSelectionMaskMeshProcessor::AddMeshBatch(
 下方 UE5.4 风格 C++ 参考实现以 `FRDGBuilder`、视图区域与只读场景深度 `SceneDepthTexture` 为输入，演示遮罩临时纹理声明、清空与深度只读绑定以及返回 `FRDGTextureRef` 供下游消费的 RDG 接入结构。
 
 ```cpp
+// @title: 为选中遮罩创建图内颜色附件 | C++ 机制片段
 BEGIN_SHADER_PARAMETER_STRUCT(FSelectionMaskPassParameters, )
     SHADER_PARAMETER_STRUCT_REF(FViewUniformShaderParameters, View)
     SHADER_PARAMETER_RDG_UNIFORM_BUFFER(FSceneUniformParameters, Scene)
@@ -252,7 +262,12 @@ FRDGTextureRef AddSelectionMaskPass(FRDGBuilder& GraphBuilder, const FViewInfo& 
     FRDGTextureDesc MaskDesc = FRDGTextureDesc::Create2D(
         Extent, PF_R8, FClearValueBinding::Black, TexCreate_RenderTargetable | TexCreate_ShaderResource);
     FRDGTextureRef MaskTexture = GraphBuilder.CreateTexture(MaskDesc, TEXT("SelectionMask"));
+```
 
+将遮罩设为清空后写入的颜色目标，同时保留场景深度供只读测试。下游通道通过返回的纹理句柄读取遮罩。
+
+```cpp
+// @title: 绑定场景深度并注册遮罩光栅通道 | C++ 机制片段
     auto* Params = GraphBuilder.AllocParameters<FSelectionMaskPassParameters>();
     Params->View = View.ViewUniformBuffer;
     Params->RenderTargets[0] = FRenderTargetBinding(MaskTexture, ERenderTargetLoadAction::EClear);

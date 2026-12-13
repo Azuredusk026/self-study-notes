@@ -1,6 +1,10 @@
 # C++构建与对象模型
 
-资产插件与宿主分别编译，公共头文件约定可见声明，链接器连接定义。本文沿构建产物进入对象内部，说明构建故障、布局、多态和异常保证。稳定的跨模块接口见 [[16_编程与数据结构/插件接口与对象借用]]。
+插件和宿主都能单独编译，链接时却找不到入口。先检查目标文件里有没有匹配的定义，再检查双方如何解释对象布局。
+
+例如 2 个源文件都调用同一个普通外部函数。公共头里的 1 份声明足以让两边通过编译。若最终链接的目标文件里只有 2 处引用、0 份定义，链接器就无法解析符号。
+
+对象的复制、移动和异常保证决定了资源如何交接。跨模块传递资源的接口约定见 [[16_编程与数据结构/插件接口与对象借用]]。
 
 ## C++构建与模块边界
 
@@ -8,7 +12,9 @@
 
 ### C++ 构建链
 
-插件的asset.cpp和宿主的editor.cpp分别编译，二者通过公共头约定CreateAsset。每个文件先经过下面的构建链：
+插件的asset.cpp和宿主的editor.cpp分别编译，二者通过公共头约定CreateAsset。两份源文件分别经过预处理和编译。
+
+从目标文件处分开看两条路径。直接链接时就要解析外部符号，归档进静态库的目标文件则留到使用该库时再链接。
 
 ```mermaid
 flowchart LR
@@ -18,6 +24,8 @@ flowchart LR
     Obj --> LinkStep["Link"] --> Out["Executable / Dynamic Library"]
     Obj --> Arch["Archive"] --> SLib["Static Library"] --> Consumer["后续消费方的 Link"]
 ```
+
+*Fig. 01 · 流程图：源文件分别编译为目标文件，链接器把需要的定义组合成可执行文件或动态库。*
 
 预处理器展开 `#include`、宏和条件编译。编译器对每个翻译单元生成目标文件。链接器解析跨文件符号、库依赖和最终地址。静态库由归档工具汇集目标文件，符号解析留到消费它的最终链接。
 
@@ -40,10 +48,11 @@ flowchart LR
 
 例如a.cpp与b.cpp都包含定义了普通全局变量的公共头，各自编译都能成功，链接时却可能产生重复定义。包含保护只在单个翻译单元内起作用，不能合并这两份定义。让头只声明`extern int counter`，并在一个.cpp提供定义，才使两个调用方引用同一实体；C++17的内联变量则遵循另一套允许多处定义的契约。
 
-以下公共头隔离与显式实例化机制片段（参考实现）以资产解码器对外声明为输入，通过前置声明、PImpl 句柄与 `extern template` 抑制调用侧重复实例化，将实现依赖收口到单一翻译单元：
+以下公共头隔离与显式实例化机制片段（参考实现）以资产解码器对外声明为输入，通过前置声明、PImpl 句柄与 `extern template` 抑制调用侧重复实例化，让一个翻译单元负责具体实现。
 
 ```cpp
-// asset_decoder.h —— 稳定公共头，仅暴露前置声明与不透明实现指针
+// @title: 用前置声明和显式实例化隔离实现依赖 | C++ 机制片段
+// asset_decoder.h 是稳定公共头，仅暴露前置声明与不透明实现指针
 #pragma once
 #include <cstddef>
 #include <cstdint>
@@ -116,6 +125,7 @@ C++ 标准规定了多态行为，虚表的具体内存布局属于各编译器�
 以下解码器虚接口与防切片机制片段（参考实现）以只读字节缓冲和长度（单位为字节）为输入，通过虚析构、`override`/`final` 约束与独立 `init()` 两段初始化规避构造期虚分派与对象切片问题：
 
 ```cpp
+// @title: 声明解码接口并分离构造和初始化 | C++ 机制片段
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -131,7 +141,12 @@ protected:
     IAssetDecoder(const IAssetDecoder&) = delete;            // 阻止按值复制引发对象切片
     IAssetDecoder& operator=(const IAssetDecoder&) = delete;
 };
+```
 
+基类定义初始化顺序，派生类在对象构造完成后才接收字节缓冲和长度。
+
+```cpp
+// @title: 实现具体的图像解码器并约束虚函数覆盖 | C++ 机制片段
 class PngDecoder final : public IAssetDecoder {
 public:
     bool init(std::size_t reserve_bytes) override {
@@ -159,6 +174,7 @@ private:
 以下最小参考实现展示了 C++17 跨边界结构体布局静态校验（单位为字节，显式消除隐式填充）与基于 RAII Copy-and-Swap 的强异常安全缓冲赋值机制：
 
 ```cpp
+// @title: 在编译期核对跨模块头部的字段偏移 | C++ 机制片段
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -172,7 +188,12 @@ struct alignas(4) AssetHeaderABI {
 };
 static_assert(sizeof(AssetHeaderABI) == 8, "ABI header size mismatch");
 static_assert(offsetof(AssetHeaderABI, payload_bytes) == 4, "offset mismatch");
+```
 
+确认头部布局后，还要处理字节缓冲的所有权。先准备副本再交换内容，可以在复制失败时保留原值。
+
+```cpp
+// @title: 通过复制与交换实现缓冲区赋值 | C++ 机制片段
 class ByteBuffer {
 public:
     ByteBuffer(const uint8_t* src, std::size_t n)
@@ -201,7 +222,11 @@ private:
 
 ## Win32 与 COM 边界
 
+### 窗口线程与清理顺序
+
 本节以插件M中的解码器A为例：A在界面线程T创建窗口并注册消息来源。Win32 GUI程序从消息队列取出事件，经`TranslateMessage`和`DispatchMessage`送到窗口过程`WndProc`。`WPARAM`、`LPARAM`的含义由消息类型决定，平台层据此解码为稳定事件，宿主跳板再按模块代次决定能否交给M。来源注册、已排队事件和正在执行的窗口过程分别持有状态，关闭时才能分别注销、取消和排空。
+
+### 接口引用与释放
 
 COM用接口与二进制契约连接组件。对象通过`QueryInterface`查询接口，用`AddRef/Release`管理引用计数，接口以GUID标识。资产解码器持有的COM接口也属于关闭资源；智能指针只管理引用释放，还需遵守接口的Apartment、线程模型与封送要求。STA中的直接调用限定于所属线程；同一MTA允许多个线程按对象的同步契约直接调用。
 
@@ -210,6 +235,7 @@ COM引用也按交接点计数。成功的`QueryInterface`给调用者一份需�
 以下 COM 引用计数封装与 STA 线程亲和校验机制片段（参考实现）以接口指针与所属线程标识 `sta_tid_` 为输入，在同线程内配对调用 `AddRef`/`Release`，并支持显式转移独立引用：
 
 ```cpp
+// @title: 保存 COM 接口指针和所属线程 | C++ 机制片段
 #include <cassert>
 #include <thread>
 #include <utility>
@@ -223,6 +249,12 @@ template <typename T>
 class StaComPtr {
     T* ptr_ = nullptr;
     std::thread::id sta_tid_;
+```
+
+独立持有一份接口引用需要配对增加和释放引用计数。封装类借助线程标识检查调用位置。
+
+```cpp
+// @title: 检查线程并管理 COM 引用的转移和释放 | C++ 机制片段
 public:
     explicit StaComPtr(T* ptr = nullptr)
         : ptr_(ptr), sta_tid_(std::this_thread::get_id()) {}

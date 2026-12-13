@@ -31,7 +31,7 @@ Auto Exposure 通常从亮度直方图或平均对数亮度估计目标，再按
 以下 HLSL 机制片段给出摄影式曝光参数（光圈值 `N`、秒级快门 `t`、感光度 `ISO`）到线性倍率的换算，以及线性 sRGB 颜色到对数亮度直方图桶索引的边界映射：
 
 ```hlsl
-// 机制片段：EV100 换算曝光倍率与对数亮度直方图桶映射
+// @title: EV100 换算曝光倍率与对数亮度直方图桶映射 | HLSL 机制片段
 static const float3 kRec709Luma = float3(0.2126, 0.7152, 0.0722);
 
 float ComputeEV100(float apertureFNumber, float shutterSeconds, float iso)
@@ -73,16 +73,14 @@ $k$ 是目标中灰，例如本模型取0.18。直方图方案先限制亮度范
 以下 HLSL 机制片段以对数亮度加权和 `weightedLogLumSum`、有效权重和 `weightSum`、上一帧线性曝光 `prevExposure` 及秒级步长 `deltaTime` 为输入，执行明暗分设时间常数的对数域平滑适应与极值边界保护：
 
 ```hlsl
-// 机制片段：对数域帧率无关自动曝光适应（含空集合回退与极值钳制）
-struct AutoExposureConfig
-{
+// @title: 对数域帧率无关自动曝光适应与极值钳制 | HLSL 机制片段
+struct AutoExposureConfig {
     float middleGrey;  // 目标中灰系数 k（如 0.18）
     float minExposure; // 防止高亮画面发散的曝光下限
     float maxExposure; // 防止全黑画面发散的曝光上限
     float tauBright;   // 明适应时间常数（秒，正值）
     float tauDark;     // 暗适应时间常数（秒，正值）
 };
-
 float AdaptExposureLog2(
     float prevExposure, float weightedLogLumSum, float weightSum,
     float deltaTime, AutoExposureConfig cfg)
@@ -111,7 +109,7 @@ float AdaptExposureLog2(
 
 ## 历史曝光换算
 
-场景线性颜色在预曝光存储、自动测光适应、历史缓冲对齐与显示曝光换算之间的数据流如下：
+下面的流程图描绘了场景线性颜色在预曝光存储、自动测光、历史对齐与显示曝光换算之间的数据流，请重点观察预曝光倍率 $p_t$ 与显示曝光 $e_t$ 在各节点间的比值换算关系。
 
 ```mermaid
 flowchart LR
@@ -125,17 +123,19 @@ flowchart LR
     Adapt --> DispScale
     DispScale --> TM["送入 Tone Mapping 曲线"]
 ```
+*Fig. 01 · 流程图：场景线性光照经预曝光缓冲、对数域时间适应、历史尺度重投影对齐到显示曝光换算的完整链路。*
 
-令当前场景真实线性颜色为 $C_t$，写入缓冲的正预曝光倍率为 $p_t$，则 $S_t=p_tC_t$。前帧历史为 $H_{t-1}=p_{t-1}C_{t-1}$，重投影后换到当前存储尺度时应乘 $p_t/p_{t-1}$。显示曲线所需的倍率为 $e_t$，当前存储值只需再乘 $e_t/p_t$。
+令当前场景真实线性颜色为 $C_t$，写入缓冲的正预曝光倍率为 $p_t$，则 $S_t=p_tC_t$。前帧历史为 $H_{t-1}=p_{t-1}C_{t-1}$，重投影后换到当前存储尺度时应乘 $p_t/p_{t-1}$。显示曲线所需的倍率为 $e_t$，当前存储值只需再乘 $e_t/p_t$。以下 HLSL 机制片段以预曝光存储的线性颜色 `history` / `storedScene` 与正的线性曝光倍率 `previousScale`、`currentScale`、`displayExposure` 为输入，输出对齐到当前缓冲尺度或显示曝光尺度的线性颜色：
 
 ```hlsl
+// @title: 跨帧历史预曝光尺度对齐与显示曝光换算 | HLSL 机制片段
 float3 HistoryInCurrentScale(float3 history, float previousScale, float currentScale)
 {
-    return history * (currentScale / previousScale);
+    return history * (currentScale / previousScale); // 换算到当前缓冲预曝光尺度
 }
 float3 ExposureForDisplay(float3 storedScene, float currentScale, float displayExposure)
 {
-    return storedScene * (displayExposure / currentScale);
+    return storedScene * (displayExposure / currentScale); // 换算到显示曲线所需曝光尺度
 }
 ```
 

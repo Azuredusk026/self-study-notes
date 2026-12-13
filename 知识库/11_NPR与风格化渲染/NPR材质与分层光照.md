@@ -1,6 +1,6 @@
 # NPR材质与分层光照
 
-将 NdotL 简单切分为亮暗两档可以快速产出基础卡通明暗，但在多光源叠加、实时阴影切入与多材质共存的场景中，明暗分界往往会偏离预期造型。NPR 材质先定义明暗坐标和区域规则，再决定颜色、高光与遮挡怎样组合。每项遮罩能单独显示，才能知道风格来自哪份数据。
+直接切分 NdotL 往往在多光源和阴影切入时偏离预期造型。NPR 材质须先对齐明暗坐标与材质区域规则，再控制颜色、高光与遮挡的组合顺序，并保持各路遮罩可单独排查。
 
 ## 风格参数
 
@@ -13,7 +13,7 @@
 - 角色和场景是否共享同一颜色 Script；
 - 描边、Bloom、Fog 和色调映射是否改变色块。
 
-这些规则应成为美术可调参数和资产规范。只给每个材质自由调 Ramp，最终会产生互不一致的角色和场景。
+这些规则应成为美术可调参数和资产规范。只给每个材质自由调 Ramp，最终会产生互不一致的角色和场景。下面的流程图概括了几何法线、材质 ID、明暗坐标与多光源规则在后处理前的串联关系，请重点留意漫反射分层与材质特征层在多光源阶段的汇合顺序：
 
 ```mermaid
 flowchart LR
@@ -25,6 +25,7 @@ flowchart LR
     D --> E
     E --> F["后处理链校验\n(Fog + Exposure + Tone Mapping)"]
 ```
+*Fig. 01 · 流程图：资产输入经明暗坐标与材质 ID 路由至 Ramp 分层和材质特征层，按主光定调、附加光受限补光规则汇入后处理校验。*
 
 ## 明暗坐标与颜色层
 
@@ -73,9 +74,10 @@ Ramp 用明暗坐标采样一维或二维 LUT。与写死 `step` 相比，它能
 
 ### Ramp 分层采样
 
-输入法线和光方向处于同一空间。`halfLambert` 把 $N\cdot L$ 映射到 $[0,1]$，材质行选择一条 Ramp：
+以下 HLSL 机制片段在世界空间采样：输入单位法线 `normalWS`、指向主光的单位方向 `lightDirWS`、材质行坐标 `materialRowUv`（范围 $[0, 1]$）、基础色 `baseColor`、阴影色板 `shadowTint` 与阴影可见性 `visibility`（范围 $[0, 1]$），经 `halfLambert` 映射到 $[0, 1]$ 后查表输出最终漫反射受光色彩 `litColor`：
 
 ```hlsl
+// @title: Half-Lambert 明暗坐标与二维 Ramp 分层采样 | HLSL 机制片段
 float ndotl = dot(normalize(normalWS), normalize(lightDirWS));
 float halfLambert = ndotl * 0.5 + 0.5;
 float2 rampUv = float2(saturate(halfLambert), materialRowUv);
@@ -129,10 +131,10 @@ $r$ 是粗糙度或美术控制量。金属可用更硬、更有色的高光；�
 
 Fresnel 项在 NPR 中的取舍取决于具体视觉目标。保留 Fresnel 时，需限制其在暗部产生失控亮边；关闭 Fresnel 时，则由显式 Rim 与 Specular 规则维持边缘轮廓可读性。
 
-以下 HLSL 机制片段演示材质级风格化高光与受限边缘光求值：输入世界空间单位法线 `normalWS`、指向主光的单位方向 `lightDirWS`、指向相机的单位视线 `viewDirWS`、材质高光参数 `p` 与阴影可见性 `shadowVis`，先对退化半角向量做长度保护，再结合屏幕导数抗锯齿输出清晰高光色块与受亮部约束的 Rim 轮廓。
+以下 HLSL 机制片段演示材质级风格化高光求值：输入世界空间单位法线 `normalWS`、指向主光的单位方向 `lightDirWS`、指向相机的单位视线 `viewDirWS`、阴影可见性 `shadowVis`、高光遮罩 `specMask` 与参数结构体 `p`，先对退化半角向量做长度保护，再结合屏幕导数抗锯齿输出受阴影约束的清晰高光色块：
 
 ```hlsl
-// 机制片段：材质级风格化高光色块与暗部受限边缘光（世界空间单位向量）
+// @title: 风格化高光参数与截断色块求值 | HLSL 机制片段
 struct ToonSpecularParams
 {
     float  specThreshold;   // 高光截断阈值 [0, 1]
@@ -144,7 +146,7 @@ struct ToonSpecularParams
     float3 rimColor;
 };
 
-float3 EvalStylizedSpecularAndRim(
+float3 EvalStylizedSpecular(
     float3 normalWS, float3 lightDirWS, float3 viewDirWS,
     float shadowVis, float specMask, ToonSpecularParams p)
 {
@@ -152,17 +154,27 @@ float3 EvalStylizedSpecularAndRim(
     float halfLen = length(halfSum);
     float ndoth = (halfLen > 1e-4) ? saturate(dot(normalWS, halfSum / halfLen)) : 0.0;
     float specShape = pow(ndoth, max(p.specPower, 1.0));
-
     float aaWidth = max(fwidth(specShape), p.specSmoothness * 0.5);
     float specStep = smoothstep(p.specThreshold - aaWidth, p.specThreshold + aaWidth, specShape);
-    float3 specTerm = p.specColor * (specStep * specMask * shadowVis);
+    return p.specColor * (specStep * specMask * shadowVis);
+}
+```
 
+高光波瓣依赖光源与视线半角方向及遮罩裁剪，而边缘光由视线掠射角驱动并在阴影区受控衰减；将边缘光拆分为独立函数后，附加光与阴影策略可以分别开关两项输出。输入同为世界空间单位向量与参数结构体 `p`，输出暗部受限的边缘光色彩：
+
+```hlsl
+// @title: 暗部受限的风格化边缘光求值 | HLSL 机制片段
+float3 EvalConstrainedRim(
+    float3 normalWS, float3 lightDirWS, float3 viewDirWS,
+    float shadowVis, ToonSpecularParams p)
+{
     float ndotv = saturate(dot(normalWS, viewDirWS));
     float ndotl = saturate(dot(normalWS, lightDirWS));
+    // 通过 rimShadowLimit 约束背光面与阴影区内的边缘光强度
     float rimShape = (1.0 - ndotv) * lerp(p.rimShadowLimit, 1.0, ndotl * shadowVis);
     float rimAA = max(fwidth(rimShape), 0.02);
     float rimStep = smoothstep(p.rimThreshold - rimAA, p.rimThreshold + rimAA, rimShape);
-    return specTerm + p.rimColor * rimStep;
+    return p.rimColor * rimStep;
 }
 ```
 
@@ -215,20 +227,21 @@ MatCap 用观察空间法线映射二维材质球，适合提供固定高光、�
 
 同一个物体受到两盏灯照射时，过渡宽度由存储位置决定控制粒度。保存到GBuffer的宽度随像素材质变化，保存在光源的数据则随灯变化。
 
-以明暗过渡的软硬度为例：
+以下 HLSL 片段以明暗点积 `ndotl`（范围 $[-1, 1]$）、光照偏移量 `toonLightOffset` 与光源级软硬度参数 `smoothness`（非负）为输入，输出漫反射分层权重 `toonNoL`（范围 $[0, 1]$）：
 
 ```hlsl
+// @title: 光源级明暗过渡软硬度阈值求值 | HLSL 机制片段
 float level   = 0.5 - toonLightOffset;
 float toonNoL = smoothness > 0.0
     ? smoothstep(level - smoothness * 0.5, level + smoothness * 0.5, ndotl)
     : step(level, ndotl);
 ```
 
-`smoothness` 为零时使用硬阈值，避免向 `smoothstep` 传入相等边界；负值在参数验证时拒绝。如果 `smoothness` 来自 GBuffer，那么同一个物体被任何光源照射时软硬度都一致——无法做到“一盏很硬的背光加一盏很软的补光”这种美术常用的打光手法。
+`smoothness` 为零时使用硬阈值，避免向 `smoothstep` 传入相等边界；负值在参数验证时拒绝。如果 `smoothness` 来自 GBuffer，那么同一个物体被任何光源照射时软硬度都一致，因此无法满足“一盏硬背光配合一盏软补光”的常用打光需求。
 
 反过来，高光的软硬度更适合放在物体上，因为它直接表达材质属性，不同部位需要不同取值。
 
-一个实践中的划分是：**漫反射的过渡软硬度放在光源，高光的软硬度放在物体**。这种不对称初看割裂，但它对应了真实的需求差异——前者是打光意图，后者是材质属性。
+一个实践中的划分是：**漫反射的过渡软硬度放在光源，高光的软硬度放在物体**。这种不对称初看割裂，但它对应了真实的需求差异：前者表达打光意图，后者刻画材质属性。
 
 参数归属由控制对象决定。若艺术目标同时需要灯光软硬和材质局部阈值，可以分别保存两者，再定义组合顺序，避免用单一参数承担两种职责。
 

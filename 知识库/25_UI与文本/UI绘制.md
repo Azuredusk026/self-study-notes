@@ -14,7 +14,7 @@
 - 输入命中区域；
 - DPI、分辨率和安全区。
 
-布局和渲染可以分开更新。文本或尺寸不变时，缓存布局和网格能减少 CPU 工作；父级尺寸、字体回退或本地化内容变化时，需要让相关子树失效并重新排版。
+布局和渲染可以分开更新。文本或尺寸不变时，缓存布局和网格能减少 CPU 工作；父级尺寸、字体回退或本地化内容变化时，需要让相关子树失效并重新排版。下面的流程图展示一次 UI 局部失效后，从布局计算、单次 DPI 缩放、裁剪求交到按画家顺序合批提交的完整流转，重点关注有效裁剪区如何同时约束输入命中与绘制命令。
 
 ```mermaid
 flowchart LR
@@ -25,6 +25,7 @@ flowchart LR
     U4 -->|"按画家顺序生成图元"| U6["相邻合批检查\n状态键一致且缓冲有余量"]
     U6 --> U7["动态顶点/索引环形缓冲\n按批次提交 GPU 绘制"]
 ```
+*Fig. 01 · 流程图：UI 局部失效后经布局、单次 DPI 缩放与裁剪求交，同时驱动输入命中与按画家顺序的合批提交。*
 
 ## 控件提交与裁剪
 
@@ -34,32 +35,29 @@ flowchart LR
 
 嵌套 Mask 需要维护层级和 Stencil 值。Stencil 位数有限，深层嵌套需要回退策略。频繁改变 Scissor、Stencil 和材质也会打断批次。
 
-九宫格把矩形分成四角、四边和中心。设源图宽100、左右边框各20，目标宽160，横向位置为`[0,20,140,160]`，对应源图UV为`[0,0.2,0.8,1]`；纵轴同样分四个位置，再生成九个矩形。角的像素尺寸保持20，中心由60拉伸成120。若目标宽只有30，边框总宽40已经放不下：一种明确策略是按30/40等比收缩左右边框到15，中心宽度归零。直接继续使用20会产生倒置的中心四边形。选择保持角尺寸并允许溢出也是另一种布局策略，必须与裁剪及命中范围一致。
+九宫格把矩形分成四角、四边和中心。例如源图宽 100 px、左右边框各 20 px，目标宽 160 px 时，横向切分位置为 `[0, 20, 140, 160]`，对应源图 UV 为 `[0, 0.2, 0.8, 1]`；纵轴同样分四个位置，再生成九个矩形。角的像素尺寸保持 20 px，中心由 60 px 拉伸成 120 px。若目标宽只有 30 px，边框总宽 40 px 已经放不下：一种明确策略是按 30 / 40 等比收缩左右边框到 15 px，中心宽度归零。直接继续使用 20 px 会产生倒置的中心四边形。选择保持角尺寸并允许溢出也是另一种布局策略，必须与裁剪及命中范围一致。
 
-以下最小参考实现演示九宫格单轴切分坐标与 UV 的计算机制片段；尺寸单位为像素，当目标长度小于两侧边框之和时按比例收缩边框，使中心段归零并避免生成倒置四边形：
+以下最小参考实现演示九宫格单轴切分坐标与 UV 的计算机制片段；输入原点、目标长度与源图边框（单位：像素），输出切分点与归一化 UV，当目标长度小于两侧边框之和时按比例收缩边框使中心段归零：
 
 ```cpp
+// @title: 计算九宫格单轴切分坐标与归一化 UV | C++ 最小参考实现
 struct SliceAxis {
     float pos[4]; // 目标控件单轴 4 个切分点 (像素)
     float uv[4];  // 对应源纹理单轴 4 个归一化 UV [0, 1]
 };
-
 SliceAxis ComputeNineSliceAxis(float origin, float targetSize,
                                float srcSize, float borderStart, float borderEnd) {
     SliceAxis out{};
     float safeSrc = (srcSize > 1e-6f) ? srcSize : 1.0f;
     float borderSum = borderStart + borderEnd;
-    float scale = (borderSum > targetSize && borderSum > 1e-6f)
-        ? (targetSize / borderSum)
-        : 1.0f; // 目标不足以容纳双边框时等比收缩，中心段归零
-
+    // 目标不足以容纳双边框时等比收缩，中心段归零
+    float scale = (borderSum > targetSize && borderSum > 1e-6f) ? (targetSize / borderSum) : 1.0f;
     float b0 = borderStart * scale;
     float b1 = borderEnd * scale;
     out.pos[0] = origin;
     out.pos[1] = origin + b0;
     out.pos[2] = origin + targetSize - b1;
     out.pos[3] = origin + targetSize;
-
     out.uv[0] = 0.0f;
     out.uv[1] = borderStart / safeSrc;
     out.uv[2] = (safeSrc - borderEnd) / safeSrc;
@@ -70,9 +68,10 @@ SliceAxis ComputeNineSliceAxis(float origin, float targetSize,
 
 ### 有效裁剪与命中
 
-父裁剪区域为`[0,0,100,80)`，子控件请求`[30,-10,150,20)`时，实际可绘制区域是交集`[30,0,100,20)`。区间使用左闭右开，边界相接但没有面积时直接跳过绘制。以下为显示像素坐标的机制伪代码：
+例如父裁剪区域为 `[0, 0, 100, 80)`、子控件请求 `[30, -10, 150, 20)` 时，实际可绘制区域是交集 `[30, 0, 100, 20)`。区间使用左闭右开，边界相接但没有面积时直接跳过绘制。以下像素坐标伪代码输入父级与子级边界，输出交集裁剪矩形并跳过空区域：
 
 ```text
+// @title: 计算父子左闭右开裁剪交集并剔除空矩形 | 像素坐标伪代码
 clip.left   = max(parent.left, child.left)
 clip.top    = max(parent.top, child.top)
 clip.right  = min(parent.right, child.right)
@@ -80,13 +79,13 @@ clip.bottom = min(parent.bottom, child.bottom)
 if clip.left >= clip.right or clip.top >= clip.bottom: skip
 ```
 
-输入命中也使用这个有效区域。否则滚出窗口的按钮虽然被Scissor挡住，仍可能收到点击。旋转控件先把输入点变换到局部空间，矩形Scissor只负责屏幕上的保守范围，精确形状由局部命中与遮罩判定。
+输入命中也使用这个有效区域。否则滚出窗口的按钮虽然被 Scissor 挡住，仍可能收到点击。旋转控件先把输入点变换到局部空间，矩形 Scissor 只负责屏幕上的保守范围，精确形状由局部命中与遮罩判定。
 
-以下 C++ 参考实现演示左闭右开有效裁剪区求交、共用有效区的指针命中判断，以及在布局到帧缓冲边界执行单次 DPI 缩放并转换为 OpenGL 左下原点 Scissor 矩形：
+以下 C++ 参考实现输入左闭右开布局矩形（单位：布局像素）与指针坐标，先求父子有效裁剪交集，再在同一有效区内完成指针命中判定：
 
 ```cpp
+// @title: 计算有效裁剪交集并执行同区命中测试 | C++ 最小参考实现
 struct RectF { float left, top, right, bottom; }; // 布局坐标，左闭右开 [L, T, R, B)
-struct ScissorGL { int x, y, w, h; };
 
 bool IntersectClip(RectF parent, RectF child, RectF& outClip) {
     outClip.left = std::max(parent.left, child.left);
@@ -100,6 +99,13 @@ bool HitTestClipped(float px, float py, RectF effectiveClip) {
     return px >= effectiveClip.left && px < effectiveClip.right
         && py >= effectiveClip.top && py < effectiveClip.bottom;
 }
+```
+
+布局坐标下的有效裁剪区在提交渲染后端前需映射到物理帧缓冲像素。以下 C++ 片段输入有效裁剪矩形、视口原点（布局单位）、单次 `dpiScale` 与帧缓冲尺寸（像素），输出 OpenGL 左下原点整数 Scissor 矩形：
+
+```cpp
+// @title: 将布局裁剪区单次缩放到 OpenGL 左下原点 Scissor | C++ 最小参考实现
+struct ScissorGL { int x, y, w, h; };
 
 bool ToOpenGLScissor(RectF clipLayout, float viewportOriginX, float viewportOriginY,
                      float dpiScale, int fbWidth, int fbHeight, ScissorGL& out) {
@@ -107,7 +113,7 @@ bool ToOpenGLScissor(RectF clipLayout, float viewportOriginX, float viewportOrig
     int r = std::clamp(int(std::ceil((clipLayout.right - viewportOriginX) * dpiScale)), 0, fbWidth);
     int t = std::clamp(int(std::floor((clipLayout.top - viewportOriginY) * dpiScale)), 0, fbHeight);
     int b = std::clamp(int(std::ceil((clipLayout.bottom - viewportOriginY) * dpiScale)), 0, fbHeight);
-    if (l >= r || t >= b) return false;
+    if (l >= r || t >= b) return false; // 缩放裁剪后为空矩形时跳过提交
     out = {l, fbHeight - b, r - l, b - t};
     return true;
 }
@@ -127,9 +133,10 @@ bool ToOpenGLScissor(RectF clipLayout, float viewportOriginX, float viewportOrig
 
 使用一个超大动态网格也有更新和上传成本。实践中按失效区域、Canvas 或绘制层级拆分，使静态部分能够缓存，动态数字和滚动列表只更新必要 Buffer。
 
-绘制列表按画家顺序生成后，仅合并相邻且状态兼容的命令。状态键包括纹理页、Shader与材质参数、混合状态、裁剪区域、模板引用及深度状态。半透明A、B、A三条命令即使两条A共用同一纹理，仍须严格保持画家顺序分批提交，防止跨过B合批导致重叠处混合结果错误。
+绘制列表按画家顺序生成后，仅合并相邻且状态兼容的命令。状态键包括纹理页、Shader 与材质参数、混合状态、裁剪区域、模板引用及深度状态。半透明 A、B、A 三条命令即使两条 A 共用同一纹理，仍须严格保持画家顺序分批提交，防止跨过 B 合批导致重叠处混合结果错误。以下伪代码输入按画家顺序排列的绘制命令列表，按状态键兼容性与缓冲区余量合并相邻批次并输出 GPU 提交序列：
 
 ```text
+// @title: 按画家顺序与状态键合并相邻绘制批次 | 伪代码流程
 for command in paintOrder:
     key = (texture, material, blend, scissor, stencil, depth)
     if currentBatch.key == key and buffersHaveCapacity:
@@ -141,22 +148,28 @@ for command in paintOrder:
 flush currentBatch
 ```
 
-动态索引还要叠加当前批次顶点基址。16位索引接近上限时主动拆批，或者使用受后端支持的32位索引；合批条件须同时满足状态兼容与缓冲区容量约束。临时顶点和索引区间在GPU完成读取之前保持有效，下一帧上传使用环形区间与完成值控制复用。
+动态索引还要叠加当前批次顶点基址。16 位索引接近上限时主动拆批，或者使用受后端支持的 32 位索引；合批条件须同时满足状态兼容与缓冲区容量约束。临时顶点和索引区间在 GPU 完成读取之前保持有效，下一帧上传使用环形区间与完成值控制复用。
 
-以下 C++ 机制片段按画家顺序合并相邻且 `BatchKey` 完全一致的 Quad 绘制命令，在 16 位索引接近 65535 上限时主动拆批，并按当前批次顶点基址重定位索引：
+以下数据结构定义 UI 顶点属性（坐标、UV 与打包颜色）、用于比较合批兼容性的 6 维状态键 `BatchKey`，以及记录动态缓冲偏移的批次描述符：
 
 ```cpp
+// @title: 定义 UI 顶点格式与合批状态键结构 | C++ 最小参考实现
 struct UiVertex { float x, y, u, v; uint32_t rgba; };
 struct BatchKey {
     uint32_t textureId, materialId, blendMode, stencilRef, depthState;
-    int scissor[4];
+    int scissor[4]; // 物理像素 Scissor 矩形 [x, y, w, h]
     bool operator==(const BatchKey& o) const = default;
 };
 struct UiDrawBatch {
     BatchKey key;
     uint32_t vertexOffset, vertexCount, indexOffset, indexCount;
 };
+```
 
+状态键结构定义完成后，合批阶段还需结合缓冲区容量上限决定是否新建批次。以下 C++ 机制片段输入当前 `BatchKey` 与 4 个 Quad 顶点，在 16 位索引接近 65535 顶点数上限时主动拆批，并输出重定位后的批次内索引与缓冲区间：
+
+```cpp
+// @title: 按画家顺序合并 Quad 并处理 16 位索引上限拆批 | C++ 最小参考实现
 void AppendQuadPainterOrder(const BatchKey& key, const UiVertex quad[4],
                             std::vector<UiVertex>& vtxBuf, std::vector<uint16_t>& idxBuf,
                             std::vector<UiDrawBatch>& batches) {

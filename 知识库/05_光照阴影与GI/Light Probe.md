@@ -23,29 +23,20 @@ Probe 的主要工程难题集中在布点、可见性与表达能力上：
 以下 HLSL 机制片段给出 16 字节对齐的 7 个 `float4` 打包结构（含 27 个已卷积余弦核的线性 HDR 球谐系数与 1 个有效性标量）以及按世界空间单位法线 `normalWS` 求值漫反射辐照度的最小参考实现：
 
 ```hlsl
-// 机制片段：16 字节对齐的 SH9 打包结构（112 字节/探针）与余弦卷积实基求值
-struct PackedSH9Probe
-{
-    float4 r0; // cR[0..3]
-    float4 r1; // cR[4..7]
-    float4 g0; // cG[0..3]
-    float4 g1; // cG[4..7]
-    float4 b0; // cB[0..3]
-    float4 b1; // cB[4..7]
-    float4 tail; // (cR[8], cG[8], cB[8], validity)
+// @title: 16 字节对齐 SH9 打包结构与余弦卷积辐照度求值 | HLSL 机制片段
+struct PackedSH9Probe {
+    float4 r0, r1; // R 通道 SH 系数 cR[0..7]
+    float4 g0, g1; // G 通道 SH 系数 cG[0..7]
+    float4 b0, b1; // B 通道 SH 系数 cB[0..7]
+    float4 tail;   // (cR[8], cG[8], cB[8], validity)
 };
 
-float3 EvaluateSH9Irradiance(PackedSH9Probe p, float3 normalWS)
-{
+float3 EvaluateSH9Irradiance(PackedSH9Probe p, float3 normalWS) {
     float3 n = normalize(normalWS);
     float4 b0 = float4(0.282095, 0.488603 * n.y, 0.488603 * n.z, 0.488603 * n.x);
-    float4 b1 = float4(
-        1.092548 * n.x * n.y,
-        1.092548 * n.y * n.z,
-        0.315392 * (3.0 * n.z * n.z - 1.0),
-        1.092548 * n.x * n.z);
+    float4 b1 = float4(1.092548 * n.x * n.y, 1.092548 * n.y * n.z,
+                       0.315392 * (3.0 * n.z * n.z - 1.0), 1.092548 * n.x * n.z);
     float b8 = 0.546274 * (n.x * n.x - n.y * n.y);
-
     float3 irradiance;
     irradiance.r = dot(p.r0, b0) + dot(p.r1, b1) + p.tail.x * b8;
     irradiance.g = dot(p.g0, b0) + dot(p.g1, b1) + p.tail.y * b8;
@@ -62,7 +53,7 @@ float3 EvaluateSH9Irradiance(PackedSH9Probe p, float3 normalWS)
 
 ## 三线性 Probe 插值
 
-Light Probe 从离线捕获投影到运行时着色查询的数据流如下：
+Light Probe 从离线捕获投影到运行时着色查询的数据流如下，请重点追踪网格钳位、8 角点有效权重与全失效回退分支：
 
 ```mermaid
 flowchart LR
@@ -76,10 +67,12 @@ flowchart LR
     Norm --> Eval["按表面法线求值辐照度\n(Lambert: albedo * E / pi)"]
     Fall --> Eval
 ```
+*Fig. 01 · 流程图：Light Probe 离线 SH9 投影与运行时三线性插值、可见性重归一化数据流。*
 
-规则网格内的着色点先转为 Probe 网格坐标，再对包围它的八个 Probe 做三线性插值。每个 Probe 保存相同基底下的 SH 系数：
+规则网格内的着色点输入世界空间坐标 `positionWS`、网格原点 `gridOriginWS`、单元尺寸 `cellSize`（长度单位一致）与维度 `gridSize`，先转为 Probe 网格坐标再对包围它的八个 Probe 做三线性插值，输出同一 SH9 基底下的插值系数：
 
 ```hlsl
+// @title: 规则网格八角点三线性 SH9 探针插值 | HLSL 机制片段
 struct SH9 { float3 c[9]; };
 StructuredBuffer<float3> ProbeCoefficients : register(t0);
 
@@ -130,33 +123,27 @@ SH9 InterpolateProbes(float3 positionWS, float3 gridOriginWS,
 以下 HLSL 机制片段展示带有效权重重归一化、全失效回退与诊断着色的最小参考实现，输入为 8 个角点的原始三线性权重 `trilinearW`、可见性/有效掩码 `visMask` 及环境回退辐照度 `fallbackIrradiance`（线性 HDR）：
 
 ```hlsl
-// 最小参考实现：八角有效权重重归一化与漏光/失效诊断输出
+// @title: 八角有效权重重归一化与漏光失效诊断 | HLSL 最小参考实现
 float3 DiagnoseProbeWeights(
-    float trilinearW[8],
-    float visMask[8],
-    float3 cornerIrradiance[8],
-    float3 fallbackIrradiance,
-    bool showDiagnosticOverlay)
+    float trilinearW[8], float visMask[8], float3 cornerIrradiance[8],
+    float3 fallbackIrradiance, bool showDiagnosticOverlay)
 {
     float weightSum = 0.0;
     float3 accum = 0.0;
     [unroll]
-    for (uint i = 0; i < 8; ++i)
-    {
+    for (uint i = 0; i < 8; ++i) {
         float w = trilinearW[i] * saturate(visMask[i]);
         weightSum += w;
         accum += cornerIrradiance[i] * w;
     }
-
     bool useFallback = (weightSum <= 1e-5);
     float3 resolved = useFallback ? fallbackIrradiance : (accum / weightSum);
     if (!showDiagnosticOverlay)
         return resolved;
 
-    // 诊断编码：红=触发全失效回退，绿->黄=有效权重和比例，供薄墙与边界排查
-    if (useFallback)
-        return float3(1.0, 0.0, 0.0);
-    return lerp(float3(1.0, 0.85, 0.0), float3(0.0, 0.85, 0.2), saturate(weightSum));
+    // 诊断编码：红=触发全失效回退，黄->绿=有效权重和比例，供薄墙与边界排查
+    return useFallback ? float3(1.0, 0.0, 0.0)
+        : lerp(float3(1.0, 0.85, 0.0), float3(0.0, 0.85, 0.2), saturate(weightSum));
 }
 ```
 

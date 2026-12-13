@@ -1,10 +1,10 @@
 # Shadow Map
 
-一块表面是否受光，取决于光源与它之间有没有遮挡。Shadow Map 把这个问题转成两份深度的比较：先从光源看场景，记录最近表面，再检查当前接收点是否位于它后面。比较得到可见性，材质与光源随后决定这部分光有多亮。
+表面是否受光取决于光源深度与接收深度的相对前后。先从光源视锥写入最近遮挡深度，再在着色侧按同一投影与深度约定比较并过滤；比较输出受光可见性，再交由材质与光源求值。
 
 ## Shadow Map 流程
 
-从光源深度生成到相机侧着色过滤的两阶段管线如下：
+从光源深度生成到相机侧着色过滤的两阶段管线如下，请重点追踪 Pass 1 与 Pass 2 之间的深度约定对齐及过滤路径分支：
 
 ```mermaid
 flowchart LR
@@ -21,6 +21,7 @@ flowchart LR
     end
     Depth -->|"Shadow Map / Depth Array"| Filter
 ```
+*Fig. 01 · 流程图：Shadow Map 光源深度生成、偏置修正及 PCF/PCSS 相机侧可见性查询管线。*
 
 ### 生成
 
@@ -79,6 +80,7 @@ Poisson Disk、旋转采样核和时域抖动可以减少规则图案，但会�
 硬件比较采样器可以把深度比较和过滤组合起来。下面的 HLSL 代码执行一个 3x3 PCF 核，`shadowCoord.xy` 已在 $[0,1]$，`shadowCoord.z` 与 Shadow Map 使用同一深度约定：
 
 ```hlsl
+// @title: 3x3 硬件比较采样器 PCF 可见性过滤 | HLSL 机制片段
 float SampleShadowPCF(float3 shadowCoord, float bias)
 {
     uint width, height;
@@ -88,10 +90,8 @@ float SampleShadowPCF(float3 shadowCoord, float bias)
 
     for (int y = -1; y <= 1; ++y)
         for (int x = -1; x <= 1; ++x)
-            visibility += ShadowMap.SampleCmpLevelZero(
-                ShadowSampler,
-                shadowCoord.xy + float2(x, y) * texel,
-                shadowCoord.z - bias);
+            visibility += ShadowMap.SampleCmpLevelZero( // 常规 Z 下执行 LESS_EQUAL 比较
+                ShadowSampler, shadowCoord.xy + float2(x, y) * texel, shadowCoord.z - bias);
 
     return visibility / 9.0;
 }
@@ -141,7 +141,7 @@ $$
 
 如果 $z_r$、$z_b$ 已还原成同一光源空间中的正线性距离，便得到前面的形式。方向光的角半径模型还需要单独推导，不能直接套用有限距离面光源的分母。分母对应**光源到遮挡物**的距离 $d_b$（区分于遮挡物到接收面的间距 $d_r-d_b$），这是容易记反的地方。
 
-两个直接推论：遮挡物贴近接收面时 $d_r\approx d_b$，半影趋近于零，这就是接触硬化；遮挡物贴近光源时 $d_b$ 很小，半影急剧放大。
+两个直接推论：遮挡物贴近接收面时 $d_r\approx d_b$，半影趋近于零，这就是接触硬化；遮挡物贴近光源时 $d_b$ 很小，半影急剧放大。例如面光源宽度 0.5 m、光源到遮挡物距离 2 m、到接收面距离 6 m 时，半影世界宽度为 0.5 × (6 - 2) / 2 = 1.0 m；若正交投影覆盖宽度为 20 m，换算到 UV 过滤半径即为 1.0 / (2 × 20) = 0.025。
 
 **适用前提。**
 
@@ -165,7 +165,7 @@ $$
 
 这里的 $w_l,w_p$ 都是完整宽度，采样半径取半宽；若实现把 `lightSize` 定义为半径，则必须整套改用半径约定。有限距离的透视光源在接收深度 $d_r$ 处横向覆盖宽度为 $W(d_r)=2d_r\tan(\theta_x/2)$，所以 $r_{uv}=w_p/[4d_r\tan(\theta_x/2)]$。方向光应先由角半径与遮挡间距估计世界半影，再使用正交覆盖换算。
 
-级联阴影中每一级的 $W$ 不同，同一个 $w_p$ 在各级对应的 UV 半径也不同。这是级联过渡处软硬程度突变的常见原因——必须逐级换算，不能全局共用一个系数。
+级联阴影中每一级的 $W$ 不同，同一个 $w_p$ 在各级对应的 UV 半径也不同。这是级联过渡处软硬程度突变的常见原因，因此必须逐级换算，避免全局共用一个系数。
 
 采样半径还需要设上限。半径过大时，固定的采样数会导致采样点过于稀疏，产生条带状噪声；此时应当同步增加采样数，或接受半影宽度被截断。
 
@@ -190,7 +190,7 @@ Bias 太小会 Acne，太大会 Peter Panning，让阴影与物体脚底分离�
 
 ### 偏置改变的输入
 
-普通Z下，真实接收深度0.5002与贴图0.5000比较会被判阴影；接收端减0.0003后成为0.4999，比较通过。若这份0.0002差值来自同一斜面的采样误差，偏置修复自阴影；若它来自真正贴近表面的遮挡物，相同偏置又会抹去接触阴影。
+例如在常规 Z 下，真实接收深度 0.5002 与贴图 0.5000 比较会被判入阴影；接收端减去 0.0003 偏置后成为 0.4999，比较即可通过。若这份 0.0002 差值来自同一斜面的采样误差，偏置修复自阴影；若它来自真正贴近表面的遮挡物，相同偏置又会抹去接触阴影。
 
 常量偏置给全部深度相同数值变化，投影深度的非线性使其世界距离效果随位置变化。斜率偏置根据深度相对屏幕的变化量增大偏移，照顾斜面跨纹素的误差。Normal Bias先沿法线移动世界接收点或投射几何，再投影；它也会移动UV，所以薄片轮廓和阴影形状可能改变。Receiver Plane方法利用接收面深度梯度，为每个PCF邻居估计该平面应有的深度，再比较残差，避免仅用中心深度解释整个核。实际API的深度偏置量化和符号需按后端核对。
 
@@ -240,16 +240,16 @@ NDC 深度范围取决于 API。OpenGL 默认使用 $[-1,1]$，Direct3D 和常�
 下面的伪代码表达矩阵构造的数据流：
 
 ```cpp
+// @title: 级联阴影单层光空间正交矩阵构造 | C++ 伪代码
 Matrix BuildCascadeMatrix(float splitNear, float splitFar)
 {
     Matrix sliceProj = Perspective(fov, aspect, splitNear, splitFar);
     Vector4 corners[8] = InverseProjectNdcCorners(sliceProj * view);
 
     Vector3 center = Average(corners);
-    Matrix lightView = LookAt(center - lightDir * casterRange,
-                              center, stableUp);
+    Matrix lightView = LookAt(center - lightDir * casterRange, center, stableUp);
     Bounds bounds = FitLightSpaceBounds(corners, lightView);
-    bounds.ExpandDepth(casterRange);
+    bounds.ExpandDepth(casterRange); // 容纳视锥外沿光照方向投射进来的 Caster
 
     Matrix lightProj = Orthographic(bounds.min, bounds.max);
     return lightProj * lightView;
@@ -271,9 +271,10 @@ Matrix BuildCascadeMatrix(float splitNear, float splitFar)
 像素先计算正的观察空间深度，再找到包含它的分层区间。随后使用对应光空间矩阵和 Texture Array Layer：
 
 ```glsl
+// @title: 按正观察空间深度选择 CSM 级联层级 | GLSL 机制片段
 int SelectCascade(vec3 positionWS)
 {
-    float viewDepth = -(view * vec4(positionWS, 1.0)).z;
+    float viewDepth = -(view * vec4(positionWS, 1.0)).z; // 右手观察空间相机朝 -Z
     int layer = cascadeCount - 1;
 
     for (int i = 0; i < cascadeCount - 1; ++i) {
@@ -388,14 +389,13 @@ $L_y$ 接近零时 $t$ 趋于无穷；还需拒绝 $t<0$ 的反向投影。偏�
 查询时用从光源到接收点的向量同时完成方向寻址和距离比较：
 
 ```glsl
+// @title: 点光源 Cubemap 径向距离阴影比较 | GLSL 机制片段
 float PointShadow(vec3 positionWS)
 {
     vec3 lightToPoint = positionWS - lightPositionWS;
     float receiverDistance = length(lightToPoint);
-    float blockerDistance = textureLod(pointShadowMap, lightToPoint, 0.0).r
-                          * shadowFar;
-    return receiverDistance - shadowBias > blockerDistance
-         ? 1.0 : 0.0;
+    float blockerDistance = textureLod(pointShadowMap, lightToPoint, 0.0).r * shadowFar;
+    return receiverDistance - shadowBias > blockerDistance ? 1.0 : 0.0; // 1 表示处于阴影中
 }
 ```
 

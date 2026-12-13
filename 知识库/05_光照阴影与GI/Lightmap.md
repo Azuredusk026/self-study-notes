@@ -30,7 +30,7 @@ Lightmap 把静态表面的烘焙光照保存到纹理。运行时通过独立�
 以下 HLSL 机制片段给出 Directional Lightmap 的最小参考实现，输入为世界空间单位法线 `normalWS`、线性 HDR 辐照度贴图 `LightmapColor` 与方向贴图 `LightmapDir`（`rgb` 映射 `[0,1]` 到 `[-1,1]` 主导方向，`a` 保存方向性权重）：
 
 ```hlsl
-// 机制片段：Directional Lightmap 方向解码与法线贴图调制
+// @title: Directional Lightmap 方向解码与法线贴图调制 | HLSL 最小参考实现
 float3 EvaluateDirectionalLightmap(
     float2 lightmapUV,
     float4 scaleBias,
@@ -55,7 +55,7 @@ float3 EvaluateDirectionalLightmap(
 
 ## 运行时查询
 
-Lightmap 从离线烘焙、图集打包到运行时着色查询的核心流程如下：
+Lightmap 从离线烘焙、图集打包到运行时着色查询的核心流程如下，请重点留意 UV2 图表边距隔离与不同光照模式的数据归属分支：
 
 ```mermaid
 flowchart LR
@@ -68,13 +68,24 @@ flowchart LR
     Flat --> Shade["乘反照率除 pi 后\n与实时直接光按归属叠加"]
     Dir --> Shade
 ```
+*Fig. 01 · 流程图：Lightmap 离线烘焙打包、UV2 变换与方向性模式运行时查询流程。*
 
 以下HLSL机制片段约定纹理为线性浮点RGB辐照度，已包含间接可见性，未乘材质反照率，着色器可直接按线性数值采样。宿主提供 `Texture2D<float4> Lightmap`、线性采样器和当前物体的 `scaleBias`；采用RGBM等编码时，必须替换为该格式的解码函数。
 
 ```hlsl
-float2 uv = lightmapUV * scaleBias.xy + scaleBias.zw;
-float3 irradiance = Lightmap.Sample(LinearClamp, uv).rgb;
-float3 diffuse = baseColor * irradiance / 3.14159265;
+// @title: 非方向性线性 HDR Lightmap 采样与 Lambert 求值 | HLSL 机制片段
+float3 EvaluateScalarLightmap(
+    Texture2D<float4> Lightmap,
+    SamplerState LinearClamp,
+    float2 lightmapUV,
+    float4 scaleBias,
+    float3 baseColor)
+{
+    float2 uv = lightmapUV * scaleBias.xy + scaleBias.zw;
+    float3 irradiance = Lightmap.Sample(LinearClamp, uv).rgb;
+    // 纹理已保存线性 HDR 辐照度，乘反照率并除 pi 得 Lambert 漫反射
+    return baseColor * irradiance / 3.14159265;
+}
 ```
 
 若数据已保存漫反射出射颜色，就不能重复乘反照率或除π。方向性Lightmap另保存方向约束，用于法线响应。
@@ -88,7 +99,7 @@ float3 diffuse = baseColor * irradiance / 3.14159265;
 以下 HLSL 机制片段在 UV2 空间内根据图集分辨率 `atlasSize`、基础层保护边宽度 `paddingTexels` 与当前计算得到的 `requestedMip`，将采样坐标内缩半个纹素并限制最大安全 Mip 层级，防止跨图表渗色：
 
 ```hlsl
-// 机制片段：Lightmap 图表半纹素内缩与安全 Mip 上限约束
+// @title: Lightmap 图表半纹素内缩与安全 Mip 上限约束 | HLSL 机制片段
 float3 SampleChartSafeLightmap(
     Texture2D<float4> lightmapAtlas,
     SamplerState linearClamp,

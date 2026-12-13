@@ -1,10 +1,17 @@
 # ComfyUI工作流
 
-节点图连通仅表明端口类型兼容，模型与潜变量的语义匹配仍需单独校验。一份可复现工作流需要把输入怎样进入节点、任务何时执行，以及哪些文件证明完成连起来。这里以自托管文生图为例，沿图、请求ID和输出清单追踪一次任务。
+生成任务已被服务器接收，页面却一直没有新图片。排查时要把节点输入、排队记录与磁盘上的产物对应起来。
+
+假设请求指定了 2 个保存节点，历史记录里只有 1 个节点返回文件名。即便那张图能打开，清单仍缺 1 项。
+按请求标识查到执行记录，再逐个核对输出节点，就能区分任务仍在运行、分支执行失败和文件写入失败。
 
 ## 执行图与数据语义
 
+### 采样输入与解码器
+
 检查点加载器可同时给出去噪模型、文本编码器和VAE。正负文本分别编码为条件，初始潜变量提供空间尺寸与批量，采样器输出去噪潜变量，VAE再解码成图像：
+
+先看采样器接收哪些条件，再沿潜变量追到解码和保存节点。
 
 ```mermaid
 flowchart LR
@@ -16,13 +23,18 @@ flowchart LR
     VD --> SI["Save Image"]
 ```
 
+*Fig. 01 · 架构图：文本编码器提供条件，采样器更新潜变量，匹配的 VAE 把结果解码成图像。*
+
 图中的每条线都连接一个明确输出槽。例如模型、文本编码器和VAE即使来自同一加载器，也是不同输出。把VAE接到解码器只说明它接受该类型；不同模型使用的潜变量通道、尺度和训练语义仍须匹配。错误VAE有时仍能输出图片，须通过模型身份校验与视觉检查排查颜色异常。采样与条件模型机制分别见 [[17_AIGC与Agent管线/扩散模型]]、[[17_AIGC与Agent管线/生成条件控制]]。
+
+### 执行图与界面布局
 
 编辑器保存的工作流还含节点位置等界面数据。API执行图按节点ID记录类型与输入，上游连接表达为节点ID和输出槽。假设采样器引用加载器的模型输出，而解码器误引用另一加载器的VAE，只按截图检查顺序就可能漏掉这份差异。提交前须检查实际节点引用关系与模型身份，连线颜色只反映端口类型。
 
 以下 Python 机制片段（参考实现）以 ComfyUI API 执行图字典、采样器与解码器节点 ID 及兼容表为输入，按显式输出槽索引核对模型与 VAE 的实际引用绑定：
 
 ```python
+# @title: 沿节点连线找到模型与解码器的输入 | Python 机制片段
 from typing import Dict, Tuple
 
 def _upstream_node(graph: Dict[str, Dict], node_id: str, input_key: str) -> Tuple[str, int]:
@@ -39,6 +51,12 @@ def verify_sampler_vae_binding(
 ) -> Tuple[str, str]:
     ckpt_node, model_slot = _upstream_node(api_graph, sampler_id, "model")
     vae_node, vae_slot = _upstream_node(api_graph, vae_decode_id, "vae")
+```
+
+找到上游节点后，再核对输出槽位和模型兼容表。节点名称相同也可能接入了不同的数据。
+
+```python
+# @title: 检查模型与 VAE 的实际来源 | Python 机制片段
     if model_slot != 0:
         raise ValueError(f"Unexpected model output slot: {model_slot}")
     ckpt_name = api_graph[ckpt_node]["inputs"]["ckpt_name"]
@@ -54,7 +72,11 @@ def verify_sampler_vae_binding(
 
 ## 固定依赖与参数
 
+### 模型版本
+
 同一名称的检查点可能被另一份权重覆盖，所以任务保存模型、VAE、LoRA与控制模型的内容哈希，并固定ComfyUI与自定义节点提交。模型登记库用逻辑ID映射工作进程的本地路径，启动时校验内容，避免工作流依赖某个人电脑的绝对目录。模型获取与许可登记在执行前完成，生成进程只读取已登记依赖。
+
+### 请求参数与复现条件
 
 外部参数集中写成一份请求：文本、种子、宽高与批量、采样步数、CFG、采样器与调度器、去噪强度，以及适配器权重、活动窗口、参考图和遮罩。每个字段定义范围和单位，排队前拒绝不存在的模型、非法尺寸及不兼容组合。工作流哈希与请求参数一起进入任务记录，否则内部节点的默认值改变会成为未记录的输入变化。
 
@@ -63,6 +85,7 @@ def verify_sampler_vae_binding(
 以下 Python 参考实现以像素尺寸（单位：px）、采样参数、API 工作流字典与逻辑模型 SHA-256 登记表为输入，在入队前校验依赖哈希、潜空间步幅对齐与参数边界：
 
 ```python
+# @title: 定义一次生成请求所需的参数 | Python 机制片段
 import hashlib
 import json
 from dataclasses import dataclass
@@ -78,7 +101,12 @@ class RenderRequest:
     cfg: float
     seed: int
     batch_size: int
+```
 
+请求入队前核对潜空间步幅和采样范围，并为执行图与模型依赖留下可复查的摘要。
+
+```python
+# @title: 校验生成参数并固定工作流版本 | Python 机制片段
 def freeze_render_job(req: RenderRequest, workflow_api: Dict,
                       model_hashes: Dict[str, str], latent_stride_px: int = 8) -> Dict:
     for mid in (req.ckpt_id, req.vae_id):
@@ -99,24 +127,34 @@ def freeze_render_job(req: RenderRequest, workflow_api: Dict,
 
 ## 提交与完成确认
 
+### 请求与执行记录
+
 外围任务先保存请求，再向服务提交API图。自托管`/prompt`校验并接纳后返回`prompt_id`。任务记录把自己的job ID与该ID关联，随后通过`/ws`观察进度，并用`/history/{prompt_id}`查询完成记录：
 
 ```text
+// @title: 追踪请求编号并验证输出文件 | 伪代码
+// 先保存可重建请求的输入。
 job = persist(workflowHash, inputHashes, parameters, expectedOutputNodes)
+// 服务器接收请求后返回标识。
 reply = POST /prompt with API graph
 persist mapping(job.id, reply.prompt_id)
+// 进度事件用于观察执行。
 observe /ws; recover status through /history/{prompt_id}
+// 最终状态取决于产物校验。
 validate every expected output
 commit output manifest, then mark job Succeeded
 ```
 
 这是接口协议伪代码，请求库、认证和服务地址由部署提供。收到提交响应时任务只是Queued，服务实际开始后才是Running。假设job17已保存prompt_id=Q，WebSocket在生成途中断开；恢复后继续查询Q，避免另行提交job18。连接断开仅表示通信中断，GPU计算可能仍在继续，贸然重发新请求会引发重复执行。
 
+### 回执丢失后的核对
+
 更困难的情况是服务接纳了请求，提交响应却丢失，外围没有拿到prompt_id。此时超时属于结果未知状态，服务本身也不会按外围job ID去重。执行层须依赖可查询的操作登记、受控输出标识与产物对账确认状态；缺少这些能力时先保持未知状态并在暂存区排查，防止重复发布。通用恢复边界见 [[17_AIGC与Agent管线/Agent资产管线]]。
 
 以下 Python 最小参考实现展示外围任务层如何在断连恢复后按 `prompt_id` 查询 `/history/{prompt_id}`，并对每个预期输出节点核对本地文件完整性与 SHA-256 哈希（输入为任务记录、API 历史字典、预期输出节点 ID 集合与暂存目录路径）：
 
 ```python
+# @title: 分块读取文件并计算 SHA-256 | Python 机制片段
 import hashlib
 from pathlib import Path
 from typing import Dict, List, Set, Tuple
@@ -127,7 +165,12 @@ def sha256_file(path: Path) -> str:
         for chunk in iter(lambda: handle.read(65536), b""):
             digest.update(chunk)
     return digest.hexdigest()
+```
 
+把文件摘要和历史记录里的输出节点一一对应。缺少任意预期文件时，清单仍然不完整。
+
+```python
+# @title: 按请求历史逐项确认生成结果 | Python 机制片段
 def reconcile_history_outputs(
     history_record: Dict[str, Dict],
     expected_nodes: Set[str],
@@ -162,7 +205,11 @@ def reconcile_history_outputs(
 
 ## 失败、取消与容量
 
+### 显存与请求规模
+
 OOM反映当前请求与设备容量不匹配。相同参数持续重试会反复触发显存溢出并阻塞后续任务。调度器限制GPU并发与显存峰值，可改用更大设备，或按允许范围降低批量、分辨率与精度；改变生成参数后使用新变体ID，原始请求与降级结果分别保留。
+
+### 取消确认与失败验证
 
 取消也先记录请求，再等待执行终态，之后才清理该尝试的临时文件。后台仍在写入时删除目录容易导致清理失败，或留下随后落盘的孤立文件。自定义节点异常保存输入、节点版本、堆栈和已生成文件，由调度器判断是否可重试。工作进程退出后，还要确认其外部子进程已停止写入。
 

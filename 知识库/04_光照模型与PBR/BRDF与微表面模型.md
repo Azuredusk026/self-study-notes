@@ -96,6 +96,8 @@ f_s=\frac{D(\mathbf H)F(\mathbf V,\mathbf H)G(\mathbf L,\mathbf V)}
 {4(\mathbf N\cdot\mathbf L)(\mathbf N\cdot\mathbf V)}
 $$
 
+下面的流程图拆解了单向直接光 BRDF 的计算链路，请重点追踪粗糙度平方 $\alpha$ 与半向量 $\mathbf H$ 如何分别驱动分布项 $D$、遮蔽项 $G$、菲涅尔项 $F$ 以及漫反射与镜面反射之间的能量分配。
+
 ```mermaid
 flowchart LR
     In["输入单位向量 N, V, L\n线性材质 baseColor, metallic, roughness, F0"] --> Pre["预计算半向量与粗糙度\nH = normalize(V + L)\nα = max(roughness^2, 0.002)"]
@@ -109,6 +111,7 @@ flowchart LR
     Spec --> Out["直接光单向响应\n再乘光源贡献与可见性"]
     Diff --> Out
 ```
+*Fig. 01 · 流程图：微表面直接光求值中半向量与粗糙度映射驱动 D、G、F 及漫反射、镜面项合成的数据流向。*
 
 #### D：Normal Distribution Function
 
@@ -156,9 +159,10 @@ $$
 
 #### 代码中的组合顺序
 
-以下 HLSL 机制函数展开 GGX、可分离 Smith 与 Schlick。`N`、`V`、`L` 是同一空间的单位向量，后两者从表面指向观察者和光源。颜色已在线性空间，`metallic`、`roughness`、`F0` 和 `baseColor` 均在 $[0,1]$。函数返回含入射余弦的响应，调用端乘光源贡献、可见性和距离衰减，不能再乘一次 `NoL`。
+以下 HLSL 机制片段首先独立计算 GGX 法线分布、可分离 Smith 遮蔽与 Schlick 菲涅尔三项，输入夹角余弦（无量纲 $[0,1]$）、微表面粗糙度 `alpha` 与正入射反射率 `F0`（线性空间），输出对应分量权重。
 
 ```hlsl
+// @title: 计算 GGX 分布、可分离 Smith 遮蔽与 Schlick 菲涅尔项 | HLSL 机制片段
 static const float PI = 3.14159265359;
 
 float DistributionGGX(float NoH, float alpha)
@@ -180,7 +184,12 @@ float3 FresnelSchlick(float VoH, float3 F0)
     float f = pow(1.0 - VoH, 5.0);
     return F0 + (1.0 - F0) * f;
 }
+```
 
+将上述三个微表面基础项拆出独立函数，可以在材质调试阶段单独可视化 D、G、F 通道，同时保证直接光与离线 IBL 预积分共用同一数学定义。下面的直接光组合函数接收同一坐标空间的单位向量 `N`、`V`、`L`（后两者从表面指向观察者和光源）与线性材质参数（`baseColor`、`metallic`、`roughness`、`F0` 均在 $[0,1]$），输出含入射余弦 `NoL` 的单向响应，调用端只需再乘光源贡献、可见性与距离衰减，不能重复乘 `NoL`。
+
+```hlsl
+// @title: 组合微表面镜面项与 Lambert 漫反射直接光响应 | HLSL 机制片段
 float3 EvaluateDirectResponse(
     float3 N, float3 V, float3 L,
     float3 baseColor, float metallic, float roughness, float3 F0)
@@ -227,30 +236,25 @@ float3 EvaluateDirectResponse(
 以下 HLSL 机制片段展示材质参数解码与粗糙度映射结构：输入为线性空间 `baseColor`、`metallic`、`inputRoughness` 与电介质反射控制量 `reflectance`（均在 $[0,1]$），统一输出微表面计算所需的 `alpha` 下限与 `f0`。
 
 ```hlsl
-struct MaterialInputs
-{
+// @title: 解码 PBR 材质输入并计算粗糙度平方 alpha 与 F0 | HLSL 机制片段
+struct MaterialInputs {
     float3 baseColor;       // 线性空间反照率 [0, 1]
     float  metallic;        // 金属度 [0, 1]
     float  inputRoughness;  // 原始粗糙度或光滑度 [0, 1]
     float  reflectance;     // 电介质反射控制量（默认 0.5 对应 F0=0.04）
 };
-
-struct BrdfSurfaceParams
-{
+struct BrdfSurfaceParams {
     float3 diffuseAlbedo;
     float3 f0;
     float  perceptualRoughness;
     float  alpha;
 };
-
-BrdfSurfaceParams BuildBrdfSurface(MaterialInputs src, bool isSmoothnessInput)
-{
+BrdfSurfaceParams BuildBrdfSurface(MaterialInputs src, bool isSmoothnessInput) {
     BrdfSurfaceParams p;
     float perceptual = isSmoothnessInput ? (1.0 - src.inputRoughness) : src.inputRoughness;
     p.perceptualRoughness = clamp(perceptual, 0.045, 1.0);
     // 平方映射让美术感知变化更均匀，并保持与 IBL 烘焙端相同的下限
     p.alpha = max(p.perceptualRoughness * p.perceptualRoughness, 0.002);
-
     float dielectricF0 = 0.16 * src.reflectance * src.reflectance;
     p.f0 = lerp(float3(dielectricF0, dielectricF0, dielectricF0), src.baseColor, src.metallic);
     p.diffuseAlbedo = src.baseColor * (1.0 - src.metallic);
@@ -267,6 +271,7 @@ BrdfSurfaceParams BuildBrdfSurface(MaterialInputs src, bool isSmoothnessInput)
 以下 HLSL 参考实现采用定向反照率查表进行镜面多次散射能量补偿：输入为 BRDF LUT 在 $(N\cdot V, \text{perceptualRoughness})$ 处返回的系数 `dfg` 与材质 `f0`，依据单次散射积分 $E_{ss}=A+B$ 计算补偿倍率并乘到单次镜面结果 `singleScatterSpec` 上。
 
 ```hlsl
+// @title: 基于定向反照率 LUT 计算镜面多次散射能量补偿 | HLSL 机制片段
 // dfg.xy 为 BRDF LUT 在 (NoV, perceptualRoughness) 处的 (A, B) 积分系数
 float3 ApplyMultiScatterCompensation(
     float3 singleScatterSpec,
@@ -305,6 +310,7 @@ float3 EvaluateCompensatedIblSpecular(
 以下 Python 参考实现给出各向同性 GGX 与可分离 Smith 模型的垂直入射白炉数值积分检查：在单位辐射亮度环境 $L_i=1$、$F_0=1$ 且 $N=V=(0,0,1)$ 条件下对 $\mu_L=N\cdot L\in[0,1]$ 执行中点黎曼积分，用于核对单次微表面模型在 $\alpha=1$ 时与解析值 $1-\ln 2$ 的一致性。
 
 ```python
+# @title: 验证 GGX 与可分离 Smith 模型的垂直入射白炉数值积分 | Python 参考实现
 import math
 
 def smith_g1(mu: float, alpha: float) -> float:

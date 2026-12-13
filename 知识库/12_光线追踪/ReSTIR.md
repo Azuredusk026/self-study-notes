@@ -1,6 +1,6 @@
 # ReSTIR
 
-光源很多时，一个像素只看几次候选，容易漏掉重要贡献。ReSTIR 用一个蓄水池保存代表样本及统计量，再把附近像素和历史帧的代表样本拿到当前像素重新评价。它压缩的是候选集合；要得到正确亮度，还必须补回选择概率和样本计数。
+多光源下每像素只采少量候选会丢失亮光；仅传回代表颜色也会放大高频亮部。ReSTIR 用蓄水池压缩候选集并跨帧、跨像素重评估，同时按选择概率与来源支持计数还原无偏亮度。
 
 ## 单像素的重要性重采样
 
@@ -25,6 +25,7 @@
 以下是算法伪代码。`random01`给出独立的$[0,1)$随机数；实际抽到的候选提议密度为正，输入权重非负，权重和、计数与最终乘数必须在工作精度下可表示为有限值。宿主按预算和动态范围验证这些前提，数值失效时报告错误；任意截断大权重会改变估计，不能以稳定数值为由宣称仍无偏。零权重仍计入候选总数；全零流保持无有效样本。
 
 ```text
+// @title: 单像素流式重要性重采样（RIS）主循环 | 算法伪代码
 M = 0; S = 0; selected = invalid
 for candidate in candidates:
     M += 1
@@ -59,9 +60,10 @@ $$\sum_i\frac{w_i}{S}\frac{f(y_i)S}{M\hat p(y_i)} = \frac1M\sum_i\frac{f(y_i)}{p
 - **单灯删除或退化**：单个光被删除或当前退化时，将其当前目标置零，该代表退出选择，同时保留来源集合、M和历史支持评价，防止因随机选中的单个代表失效而误删整池。
 - **面积变化与新增光源**：面积变化且仍非退化时正常映射；新增ID位于旧来源支持外，其h为零，由本帧新鲜候选补足。
 
-下面的最小参考实现展示参数测度下发光三角形的几何重建、退化保护以及面积域乘数到参数域乘数的交接（顶点位于世界空间且单位为米，`uv` 位于 $[0,1)^2$，输出面积单位为平方米）：
+下面的最小参考实现先完成参数测度下发光三角形的几何重建与退化保护（顶点位于世界空间且单位为米，`uv` 位于 $[0,1)^2$，输出面积单位为平方米）：
 
 ```hlsl
+// @title: 参数测度下发光三角形采样点重建与退化保护 | HLSL 机制片段
 struct EmissiveTriangle {
     float3 v0, v1, v2;   // 世界空间顶点（米）
     float3 emission;     // 出射辐亮度 Le
@@ -71,9 +73,7 @@ struct EmissiveTriangle {
 bool ReconstructTriangleSample(EmissiveTriangle tri, float2 uv,
                                out float3 posWS, out float3 normalWS, out float areaM2)
 {
-    float3 e1 = tri.v1 - tri.v0;
-    float3 e2 = tri.v2 - tri.v0;
-    float3 crossVec = cross(e1, e2);
+    float3 crossVec = cross(tri.v1 - tri.v0, tri.v2 - tri.v0);
     float doubleArea = length(crossVec);
     areaM2 = 0.5f * doubleArea;
     if (areaM2 <= 1e-6f) { // 退化三角形保护
@@ -81,12 +81,31 @@ bool ReconstructTriangleSample(EmissiveTriangle tri, float2 uv,
         return false;
     }
     float a = sqrt(saturate(uv.x));
-    float b0 = 1.0f - a;
-    float b1 = a * (1.0f - saturate(uv.y));
-    float b2 = a * saturate(uv.y);
+    float b0 = 1.0f - a, b1 = a * (1.0f - saturate(uv.y)), b2 = a * saturate(uv.y);
     posWS = b0 * tri.v0 + b1 * tri.v1 + b2 * tri.v2;
     normalWS = crossVec / doubleArea;
     return true;
+}
+```
+
+几何位置与三角形面积确立后，初始蓄水池写出前须把面积测度下的提议密度、目标值与乘数统一换算到参数测度，使跨帧变形时历史乘数保持与几何面积解耦（输入面积单位为平方米，`wArea` 为面积域贡献乘数）：
+
+```hlsl
+// @title: 面积测度贡献、目标与乘数到参数测度的交接 | HLSL 机制片段
+struct AreaToParamSample {
+    float fParam;      // 参数域完整贡献 A * f_area
+    float targetParam; // 参数域目标值 A * target_area
+    float pdfParam;    // 参数域提议密度 A * p_area
+};
+
+AreaToParamSample ConvertAreaSampleToParam(float fArea, float targetArea, float pdfArea, float areaM2)
+{
+    AreaToParamSample outSample = { 0.0f, 0.0f, 0.0f };
+    if (areaM2 <= 1e-6f) return outSample;
+    outSample.fParam = areaM2 * fArea;
+    outSample.targetParam = areaM2 * targetArea;
+    outSample.pdfParam = areaM2 * pdfArea;
+    return outSample;
 }
 
 float ConvertAreaWeightToParam(float wArea, float srcAreaM2)
@@ -103,9 +122,10 @@ $$w_j=\hat p_x(y_j)W_jM_j$$
 
 将这些权重送进同一替换过程，累计候选数为 $M=\sum_jM_j$，最终仍按 $W=S/[M\hat p_x(y)]$ 归一化。这条以总计数归一化的形式要求各源覆盖相同支持。跨表面背向、可见性筛除或光源集合变化会改变支持。先把这种失配补进归一化，再把完整合并过程用于每帧的数据流。
 
-下面给出统一参数测度 `y=(lightId, u, v)` 下单像素流式更新与跨源重评估合并的最小参考实现（输入均为有限非负值，`targetAtCurrent` 为当前表面参数域目标值，`effectiveM` 为外生调度给定的来源计数）：
+下面先给出统一参数测度 `y=(lightId, u, v)` 下的蓄水池结构体与流式替换核心（输入权重 `weight` 为有限非负值，`rand01` 位于 $[0,1)$）：
 
 ```hlsl
+// @title: 蓄水池参数测度数据结构与流式替换更新 | HLSL 机制片段
 struct Reservoir {
     uint   lightId;        // 稳定光源 ID（0xFFFFFFFF 表示空样本）
     float2 uv;             // 单位平方参数坐标 [0, 1)^2
@@ -127,13 +147,19 @@ bool StreamUpdate(inout Reservoir dst, uint lightId, float2 uv,
     }
     return false;
 }
+```
 
+跨源合并阶段先累计外生计数 `effectiveM` 保持分母记账完整，再按当前表面目标值 `targetAtCurrent` 与源乘数 `src.W` 构造合并权重并送入 `StreamUpdate`：
+
+```hlsl
+// @title: 跨源蓄水池重评估权重计算与合并 | HLSL 机制片段
 void CombineSourceReservoir(inout Reservoir dst, Reservoir src, uint effectiveM,
                             float targetAtCurrent, int sourceIndex, float rand01)
 {
     dst.M += effectiveM;
     if (src.lightId == 0xFFFFFFFFu || effectiveM == 0u)
         return;
+
     // 在目标像素表面重新评价源样本的重要性，输入 W 为已归一化的参数域乘数
     float mergeWeight = targetAtCurrent * src.W * (float)effectiveM;
     StreamUpdate(dst, src.lightId, src.uv, mergeWeight, sourceIndex, rand01);
@@ -180,6 +206,8 @@ void CombineSourceReservoir(inout Reservoir dst, Reservoir src, uint effectiveM,
 
 合并的计算、支持和递归条件确定以后，下一步是把它们接到一帧的数据流。下面采用一轮时域加一轮空间的完整数据流：当前候选写入A，时域结果写入B，空间结果写入C，最终着色读取C，帧结束后把C保存为下一帧的历史H。每次读取的池保存光源稳定ID、平方参数u/v（也可保存能还原它们的重心坐标）、选中参数域目标值、W_param和M，并关联产生该池的表面与目标函数版本；流式更新期间另用局部S。S和W职责不同，序列化时不能混为同一个尚未归一化的值。
 
+下面的流程图展示单帧内 A、B、C、H 四个蓄水池的读写边界，重点核对显式内存屏障冻结 B、两遍 MIS 归一化以及帧末不可变历史快照的发布顺序。
+
 ```mermaid
 flowchart LR
     Init["初始候选池 A\n(单像素 K 次提议, 存 W_param)"]
@@ -196,6 +224,7 @@ flowchart LR
     Spat --> Shade
     Spat -->|"帧末不可变版本发布"| Hist
 ```
+*Fig. 01 · 流程图：单帧内初始池 A、时域池 B、空间池 C 与历史快照 H 的流转边界、显式内存屏障及版本发布依赖。*
 
 ### 历史数据的联合寿命
 
@@ -211,9 +240,10 @@ A、B、C采用分别可读写的资源版本，各阶段通过写后读依赖�
 
 这些条件仅用于检验表面对应关系，支持域是否一致仍受遮挡与光照范围影响（例如法线相近的两个表面之间可能隔着遮挡墙），因此通过几何接受后仍须执行前述两遍归一化。阈值以场景尺度和法线误差设定，各工程依据自身输入契约确定具体取值。
 
-下面的机制片段给出时域重投影接受判定的完整条件链（屏幕坐标采用归一化 UV，位置与距离阈值为世界空间米，法线为单位向量，`motionUv` 为当前像素指向前帧的 UV 偏移）：
+下面的机制片段先完成时域重投影坐标裁剪与最近邻有效槽位定位（屏幕坐标采用归一化 UV，`motionUv` 为当前像素指向前帧的 UV 偏移，禁止对离散表面槽位做线性插值）：
 
 ```hlsl
+// @title: 时域重投影边界检查与最近邻历史槽位定位 | HLSL 机制片段
 struct TemporalSurface {
     float3 posWS;         // 当前帧重构的世界位置（米）
     float3 normalWS;      // 单位世界法线
@@ -221,28 +251,38 @@ struct TemporalSurface {
     uint   lightParamVer; // 产生该池时的光源参数化版本号
 };
 
-bool AcceptTemporalHistory(float2 curUv, float2 motionUv,
-                           TemporalSurface curSurf,
+bool LookupTemporalSlot(float2 curUv, float2 motionUv, Texture2D<uint> histValidTex,
+                        uint2 texSize, out uint histFlatIdx)
+{
+    histFlatIdx = 0u;
+    float2 prevUv = curUv + motionUv;
+    if (any(prevUv < 0.0f) || any(prevUv >= 1.0f)) return false;
+
+    uint2 prevPx = min(uint2(prevUv * float2(texSize)), texSize - 1u); // 最近邻读取
+    if (histValidTex[prevPx] == 0u) return false;
+    histFlatIdx = prevPx.y * texSize.x + prevPx.x;
+    return true;
+}
+```
+
+定位到有效历史槽位后，再从 `histSurfBuf` 读取前帧表面上下文，核对表面身份、世界位置距离阈值（米）、单位法线点积以及光源参数化版本是否全部一致：
+
+```hlsl
+// @title: 时域历史表面几何一致性与光源版本核验 | HLSL 机制片段
+bool AcceptTemporalHistory(float2 curUv, float2 motionUv, TemporalSurface curSurf,
                            Texture2D<uint> histValidTex,
                            StructuredBuffer<TemporalSurface> histSurfBuf,
                            uint2 texSize, float posThreshMeters, float normalDotMin,
                            out uint histFlatIdx)
 {
-    histFlatIdx = 0u;
-    float2 prevUv = curUv + motionUv;
-    if (any(prevUv < 0.0f) || any(prevUv >= 1.0f))
+    if (!LookupTemporalSlot(curUv, motionUv, histValidTex, texSize, histFlatIdx))
         return false;
-    uint2 prevPx = min(uint2(prevUv * float2(texSize)), texSize - 1u); // 最近邻读取，禁止线性插值
-    if (histValidTex[prevPx] == 0u)
-        return false;
-    uint idx = prevPx.y * texSize.x + prevPx.x;
-    TemporalSurface h = histSurfBuf[idx];
-    bool geomOk = (h.surfaceId == curSurf.surfaceId)
-               && (length(h.posWS - curSurf.posWS) <= posThreshMeters)
-               && (dot(h.normalWS, curSurf.normalWS) >= normalDotMin)
-               && (h.lightParamVer == curSurf.lightParamVer);
-    histFlatIdx = idx;
-    return geomOk;
+
+    TemporalSurface h = histSurfBuf[histFlatIdx];
+    return (h.surfaceId == curSurf.surfaceId)
+        && (length(h.posWS - curSurf.posWS) <= posThreshMeters)
+        && (dot(h.normalWS, curSurf.normalWS) >= normalDotMin)
+        && (h.lightParamVer == curSurf.lightParamVer);
 }
 ```
 
@@ -264,40 +304,58 @@ bool AcceptTemporalHistory(float2 curUv, float2 motionUv,
 
 最终在当前表面重建选中的光源点，计算完整BRDF、几何项、辐射和当前可见性，再乘C.W。只有代表样本发阴影射线时，未遮挡目标负责选择、当前可见性负责最终贡献，两者职责明确。若墙在这一帧移到光源前，继续使用历史可见值1就会输出亮光；重新追踪得到0才会形成当前阴影。历史可见性缓存是额外质量取舍，需要另设年龄和距离限制。
 
-下面的机制片段展示最终着色阶段读取冻结空间池 `C` 并按当前帧光源表与有界阴影射线计算直接光贡献的过程（输入坐标与偏移量单位为米，输出为线性 HDR 辐亮度）：
+最终着色阶段先把空间池 `C` 中的样本按当前光源表重建为世界坐标与有效几何因子（坐标单位为米，先拦截背面与零距离退化样本，避免发射无效阴影射线）：
 
 ```hlsl
+// @title: 重建最终选中光源样本并校验两端朝向几何项 | HLSL 机制片段
+struct FinalLightGeom {
+    float3 dirToLight, emission; // 单位光照方向与光源出射辐亮度 Le
+    float  distMeters, geomFactor; // 距离（米）与面积几何因子
+};
+
+bool BuildFinalLightGeometry(Reservoir spatialC, float3 surfPosWS, float3 surfNormalWS,
+                             StructuredBuffer<EmissiveTriangle> curLights, uint lightCount,
+                             out FinalLightGeom outGeom)
+{
+    outGeom = (FinalLightGeom)0;
+    if (spatialC.lightId >= lightCount || spatialC.W <= 0.0f || !isfinite(spatialC.W)) return false;
+    EmissiveTriangle tri = curLights[spatialC.lightId];
+    float3 lightPosWS, lightNormalWS; float areaM2;
+    if (!ReconstructTriangleSample(tri, spatialC.uv, lightPosWS, lightNormalWS, areaM2)) return false;
+    float3 toLight = lightPosWS - surfPosWS;
+    float distSq = dot(toLight, toLight);
+    if (distSq <= 1e-8f) return false;
+    outGeom.distMeters = sqrt(distSq);
+    outGeom.dirToLight = toLight / outGeom.distMeters;
+    float cosSurf = max(dot(surfNormalWS, outGeom.dirToLight), 0.0f);
+    float cosLight = max(dot(lightNormalWS, -outGeom.dirToLight), 0.0f);
+    if (cosSurf <= 0.0f || cosLight <= 0.0f) return false;
+    outGeom.geomFactor = areaM2 * (cosSurf * cosLight / distSq);
+    outGeom.emission = tri.emission;
+    return true;
+}
+```
+
+几何朝向校验通过后，再发射单条受 `rayOriginBiasMeters` 约束的有界阴影射线，并将线性 BRDF、出射辐亮度与参数域乘数 `spatialC.W` 相乘（输出为线性 HDR 辐亮度）：
+
+```hlsl
+// @title: 发射有界阴影射线并输出最终直接光贡献 | HLSL 机制片段
 float3 EvaluateFinalReservoirShading(Reservoir spatialC, float3 surfPosWS,
                                      float3 surfNormalWS, float3 viewDirWS,
                                      StructuredBuffer<EmissiveTriangle> curLights,
                                      uint lightCount, float rayOriginBiasMeters)
 {
-    if (spatialC.lightId >= lightCount || spatialC.W <= 0.0f || !isfinite(spatialC.W))
+    FinalLightGeom lg;
+    if (!BuildFinalLightGeometry(spatialC, surfPosWS, surfNormalWS, curLights, lightCount, lg))
         return 0.0f;
 
-    EmissiveTriangle tri = curLights[spatialC.lightId];
-    float3 lightPosWS, lightNormalWS;
-    float areaM2;
-    if (!ReconstructTriangleSample(tri, spatialC.uv, lightPosWS, lightNormalWS, areaM2))
-        return 0.0f;
+    float maxShadowDist = max(lg.distMeters - rayOriginBiasMeters, 0.0f);
+    float3 rayOrigin = surfPosWS + surfNormalWS * rayOriginBiasMeters;
+    float vis = TraceShadowVisibility(rayOrigin, lg.dirToLight, maxShadowDist);
+    float3 brdf = EvalSurfaceBrdf(surfNormalWS, viewDirWS, lg.dirToLight);
 
-    float3 toLight = lightPosWS - surfPosWS;
-    float distSq = dot(toLight, toLight);
-    if (distSq <= 1e-8f)
-        return 0.0f;
-
-    float dist = sqrt(distSq);
-    float3 L = toLight / dist;
-    float cosSurf = max(dot(surfNormalWS, L), 0.0f);
-    float cosLight = max(dot(lightNormalWS, -L), 0.0f);
-    if (cosSurf <= 0.0f || cosLight <= 0.0f)
-        return 0.0f;
-
-    float maxShadowDist = max(dist - rayOriginBiasMeters, 0.0f);
-    float vis = TraceShadowVisibility(surfPosWS + surfNormalWS * rayOriginBiasMeters, L, maxShadowDist);
-    float3 brdf = EvalSurfaceBrdf(surfNormalWS, viewDirWS, L);
     // 参数域完整贡献 f_param = A * f_area，再乘参数域无偏乘数 C.W
-    float3 fParam = areaM2 * tri.emission * brdf * (cosSurf * cosLight / distSq) * vis;
+    float3 fParam = lg.emission * brdf * lg.geomFactor * vis;
     return fParam * spatialC.W;
 }
 ```

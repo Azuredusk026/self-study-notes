@@ -1,8 +1,10 @@
 # Shader接口与数据流
 
-CPU上传了一组参数，Shader却读到错位的值，根源常在于两端的内存对齐与打包规则存在差异，即便字段类型名称相似。阶段接口、常量对齐、资源视图和采样方式构成一份契约。沿着数据从顶点或缓冲进入Shader，再输出到后续阶段，能把编译问题与运行数据问题分开。
+CPU 上传参数后 Shader 却读到错位值，根源常在于两端内存对齐与打包规则不一致。明确顶点布局、常量缓冲对齐与资源视图契约，能把编译期绑定错误与运行时数据错位分开定位。
 
 ## 接口与布局
+
+下面的数据流图展示了数据从 CPU 结构体与顶点缓冲进入 Vertex/Pixel Shader，再写入颜色与深度附件的接口契约，重点观察跨阶段连接点的对齐与绑定边界：
 
 ```mermaid
 flowchart LR
@@ -13,6 +15,7 @@ flowchart LR
     VS -->|"Semantic / Location\n透视插值或 flat"| PS
     PS -->|"RTV / DSV 与深度写约束"| Out["颜色与深度附件输出"]
 ```
+*Fig. 01 · 流程图：CPU 参数上传、顶点输入、着色器阶段语义传递与输出附件之间的契约链路。*
 
 ### HLSL、GLSL 和 ShaderLab
 
@@ -63,20 +66,24 @@ D3D11动态资源常用`Map/Unmap`：`WRITE_DISCARD` 取得一段可重新分配
 
 #### 对齐示例
 
-下面的 HLSL 布局把相关字段填满 16 字节边界。CPU 侧结构也使用相同字段顺序和总大小：
+以下 HLSL 常量缓冲声明按 Direct3D 16 字节向量边界对齐（单位：字节），输入视角矩阵 `ViewProjection`、世界空间相机位置 `CameraPositionWS`、曝光值 `Exposure` 与屏幕尺寸 `RenderSize`/`InvRenderSize`，打包为 96 字节：
 
 ```hlsl
+// @title: 16 字节对齐的 PerView 常量缓冲布局 | HLSL 机制片段
 cbuffer PerView : register(b1)
 {
-    row_major float4x4 ViewProjection;
-    float3 CameraPositionWS;
-    float Exposure;
-    float2 RenderSize;
-    float2 InvRenderSize;
+    row_major float4x4 ViewProjection; // 偏移 0, 占 64B
+    float3 CameraPositionWS;           // 偏移 64, 占 12B
+    float Exposure;                    // 偏移 76, 占 4B (填满 16B)
+    float2 RenderSize;                 // 偏移 80, 占 8B
+    float2 InvRenderSize;              // 偏移 88, 占 8B (总计 96B)
 };
 ```
 
+CPU 侧对应结构体采用相同字段顺序、32 位浮点精度和 `alignas(16)` 对齐规则声明，并用 `static_assert` 校验总字节数满足 16 字节倍数：
+
 ```cpp
+// @title: 与 HLSL cbuffer 等距对齐的 CPU 端 PerView 结构体 | C++ 机制片段
 struct alignas(16) PerViewConstants
 {
     Matrix4x4 viewProjection;
@@ -85,6 +92,7 @@ struct alignas(16) PerViewConstants
     Float2 renderSize;
     Float2 invRenderSize;
 };
+// 仅校验总大小满足 16B 倍数；逐字段偏移仍需配合 offsetof 与 Shader 反射核对
 static_assert(sizeof(PerViewConstants) % 16 == 0);
 ```
 
@@ -92,7 +100,7 @@ static_assert(sizeof(PerViewConstants) % 16 == 0);
 
 ### 字节错位的定位
 
-若CPU省掉Exposure字段，把RenderSize写在偏移76，而Shader仍按偏移80读取，CPU上传宽1920、高1080时，Shader的Exposure会把宽度当曝光，RenderSize.x会读到高度，RenderSize.y则来自后续字段。两端字段名称都正确，96字节总大小也可能因尾部填充保持正确，画面仍会异常。
+以 PerView 布局为例，若CPU省掉Exposure字段，把RenderSize写在偏移76，而Shader仍按偏移80读取，CPU上传宽1920、高1080时，Shader的Exposure会把宽度当曝光，RenderSize.x会读到高度，RenderSize.y则来自后续字段。两端字段名称都正确，96字节总大小也可能因尾部填充保持正确，画面仍会异常。
 
 先在CPU把每个字段填成易区分的值，再查看捕获中的原始字节与Shader反射偏移。对应PerView布局，CameraPosition从64开始占12字节、Exposure在76、RenderSize在80，逐字段核对可以直接定位第一处偏移。修正结构体后再检查绑定槽与上传时机；仅改Shader变量名不会改变字节含义。
 
@@ -150,6 +158,7 @@ Vertex Shader 输出会在三角形内部插值，再进入 Pixel Shader。常�
 以下是展示 HLSL 顶点到片元阶段语义、系统值与插值修饰符的机制片段：`materialId` 通过 `nointerpolation` 保持离散整数，`screenUV` 通过 `noperspective` 执行屏幕线性插值，世界法线在片元阶段依据 `SV_IsFrontFace` 校正朝向并重新归一化。
 
 ```hlsl
+// @title: 顶点到片元阶段语义、插值修饰符与系统值输出 | HLSL 机制片段
 struct VSInput
 {
     float3 positionOS : POSITION;
@@ -184,11 +193,10 @@ System Value 是图形管线固定阶段自动提供的内置数据（例如 Ver
 
 #### GLSL 接口块与片元内建输入
 
-接口块把跨阶段的多个字段组织在一起。下例OpenGL按名称链接时，块名`VertexData`必须匹配；`vsOut`和`fsIn`是实例名，可以不同。成员名、类型、顺序、数组及限定符也须满足对应链接规则。显式 `location` 能让接口契约更清楚：
-
-该GLSL代码块并列展示两个阶段的片段，分别放入各自源文件；Vertex Shader还需main函数、变换矩阵及属性赋值。
+接口块把跨阶段的多个字段组织在一起。以下 OpenGL GLSL 330 片段以顶点位置 `positionOS` 为输入、输出片元颜色 `color`（`location = 0`）并按名称 `VertexData` 链接两阶段（`vsOut` 与 `fsIn` 实例名可不同，成员类型、顺序、数组与限定符须一致；顶点端由宿主补全 `main` 与矩阵赋值）：
 
 ```glsl
+// @title: GLSL 330 同名接口块链接与片元内建输入 | GLSL 片段
 // Vertex Shader
 layout(location = 0) in vec3 positionOS;
 out VertexData { vec2 uv; vec3 normalWS; } vsOut;
@@ -199,6 +207,7 @@ layout(location = 0) out vec4 color;
 
 void main()
 {
+    // 依据绕序翻转背面法线，并用窗口像素坐标生成 8×8 诊断棋盘格
     vec3 normal = gl_FrontFacing ? fsIn.normalWS : -fsIn.normalWS;
     float checker = mod(floor(gl_FragCoord.x / 8.0)
                       + floor(gl_FragCoord.y / 8.0), 2.0);

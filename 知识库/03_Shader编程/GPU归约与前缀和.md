@@ -11,31 +11,25 @@
 以下 C++ 机制片段展示多轮归约的宿主端 Ping-Pong 调度循环：输入为初始只读缓冲 `initialInput`、两块交替中间缓冲 `pingBuf`/`pongBuf` 与元素总数 `elementCount`，每轮以 64 线程向上取整计算组数并在 Dispatch 之间插入状态转换与 UAV 屏障，直至剩余计数收敛为 1。
 
 ```cpp
+// @title: 多轮归约的宿主端 Ping-Pong 调度循环 | C++ 机制片段
 GpuBuffer* DispatchMultiPassReduction(
     CommandList& cmd, ComputePipeline& reducePso,
     GpuBuffer& initialInput, GpuBuffer& pingBuf, GpuBuffer& pongBuf,
-    uint32_t elementCount)
-{
+    uint32_t elementCount) {
     if (elementCount == 0u) return nullptr;
-
     GpuBuffer* src = &initialInput;
     GpuBuffer* dst = &pingBuf;
     uint32_t remaining = elementCount;
-
-    while (remaining > 1u)
-    {
+    while (remaining > 1u) {
         uint32_t groups = remaining / 64u + (remaining % 64u != 0u);
         cmd.TransitionBarrier(*src, ResourceState::Srv);
         cmd.TransitionBarrier(*dst, ResourceState::Uav);
-
         cmd.SetPipeline(reducePso);
         cmd.SetConstants(remaining);
         cmd.BindSrv(0, *src);
         cmd.BindUav(0, *dst);
         cmd.Dispatch(groups, 1u, 1u);
-        // 跨 Dispatch 同步由 API 资源屏障建立，使下轮可读本轮归约结果
-        cmd.UavBarrier(*dst);
-
+        cmd.UavBarrier(*dst); // 跨 Dispatch 同步，使下轮可读本轮归约结果
         remaining = groups;
         src = dst;
         dst = (dst == &pingBuf) ? &pongBuf : &pingBuf;
@@ -50,16 +44,17 @@ GpuBuffer* DispatchMultiPassReduction(
 
 | 并行原语 | 输出语义 | 越界线程身份元 | 跨组协作与同步方式 | 典型图形学场景 |
 | :--- | :--- | :--- | :--- | :--- |
-| 求和归约 (Sum Reduction) | 全局单一累加值 | 填充 `0` | 组内树形折半 + 多轮 Dispatch 聚合组结果 | 亮度直方图汇总、有效图元计数 |
+| 求和归约 (Sum Reduction) | 全局单一累加值 | 填充 0 | 组内树形折半 + 多轮 Dispatch 聚合组结果 | 亮度直方图汇总、有效图元计数 |
 | 极值归约 (Min/Max Reduction) | 全局最小值或最大值 | 最小填 `+inf`，最大填 `-inf` | 组内树形折半 + 多轮 Dispatch 聚合组结果 | Tile 深度边界、Hi-Z 层级极值 |
-| 分块排他前缀和 (Exclusive Scan) | 每项之前累计偏移（保持原序） | 填充 `0` | 组内上扫/下扫 → API 屏障 → 组和扫描 → 回加 | 稳定顺序 GPU 剔除压紧与间接绘制列表 |
+| 分块排他前缀和 (Exclusive Scan) | 每项之前累计偏移（保持原序） | 填充 0 | 组内上扫/下扫 → API 屏障 → 组和扫描 → 回加 | 稳定顺序 GPU 剔除压紧与间接绘制列表 |
 | 全局原子计数 (Atomic Counter) | 无序紧凑输出与全局总数 | 仅有效项执行原子加 | 单次 Dispatch 竞争全局原子计数器 | 允许乱序的轻量粒子发射或实例追加 |
 
 ## 归约的标准范式
 
-归约（多个输入求出一个值）与逐像素处理（一对一）是两类完全不同的问题。一种常用GPU方案是“组内树形折半 + 多次 Dispatch 收尾”：
+归约（多个输入求出一个值）与逐像素处理（一对一）是两类完全不同的问题。以下 HLSL 机制片段采用“组内 64 线程树形折半 + 多次 Dispatch 收尾”方案：以有效标记 `valid`、有限标量输入 `value`、组内索引 `idx`（`SV_GroupIndex`）与一维组号 `groupIndex`（`SV_GroupID.x`）为输入，将每组极值写入 `_TileResults[groupIndex]`（`float2` 存最小/最大值）：
 
 ```hlsl
+// @title: 组内 64 线程树形折半 Min/Max 归约 | HLSL 机制片段
 groupshared float s_Min[64];
 groupshared float s_Max[64];
 
@@ -98,6 +93,8 @@ if (idx == 0) _TileResults[groupIndex] = float2(s_Min[0], s_Max[0]);
 输入0或1的flag，输出第i项之前的总和。一般非负计数也能扫描，但每个输入需写出对应数量的元素，不能套用只写一项的压紧循环。这里给CPU参考伪代码，GPU分块实现先做组内scan，再扫描组和并回加块偏移。
 
 ```text
+// @title: 排他前缀和与稳定压紧的串行参考逻辑 | CPU 伪代码
+// 输入 0/1 标记数组 flag[0..count-1]，输出偏移 offset 与压紧数组 compacted
 running = 0
 for i in 0..count-1:
     offset[i] = running
@@ -115,35 +112,27 @@ for i in 0..count-1:
 下面HLSL提供64项一组的完整计算入口。输入和局部输出按uint存储，Count与缓冲容量由宿主设置；和必须能装入32位无符号整数。组尾越界线程装入0并参与全部屏障。
 
 ```hlsl
+// @title: 64 线程组内 Blelloch 上扫与下扫排他前缀和 | HLSL 机制片段
 StructuredBuffer<uint> ScanInput : register(t0);
 RWStructuredBuffer<uint> LocalOffsets : register(u0);
 RWStructuredBuffer<uint> GroupTotals : register(u1);
 cbuffer ScanParams : register(b0) { uint Count; uint3 ScanPadding; };
 groupshared uint scratch[64];
-
 [numthreads(64, 1, 1)]
-void ScanGroups(uint3 group : SV_GroupID, uint lane : SV_GroupIndex)
-{
+void ScanGroups(uint3 group : SV_GroupID, uint lane : SV_GroupIndex) {
     uint index = group.x * 64 + lane;
-    scratch[lane] = index < Count ? ScanInput[index] : 0;
+    scratch[lane] = index < Count ? ScanInput[index] : 0; // 越界线程补 0 并参与同步
     GroupMemoryBarrierWithGroupSync();
     for (uint step = 1; step < 64; step *= 2) {
         uint right = (lane + 1) * 2 * step - 1;
         if (right < 64) scratch[right] += scratch[right - step];
         GroupMemoryBarrierWithGroupSync();
     }
-    if (lane == 0) {
-        GroupTotals[group.x] = scratch[63];
-        scratch[63] = 0;
-    }
+    if (lane == 0) { GroupTotals[group.x] = scratch[63]; scratch[63] = 0; }
     GroupMemoryBarrierWithGroupSync();
     for (uint step = 32; step > 0; step /= 2) {
         uint right = (lane + 1) * 2 * step - 1;
-        if (right < 64) {
-            uint leftSum = scratch[right - step];
-            scratch[right - step] = scratch[right];
-            scratch[right] += leftSum;
-        }
+        if (right < 64) { uint leftSum = scratch[right - step]; scratch[right - step] = scratch[right]; scratch[right] += leftSum; }
         GroupMemoryBarrierWithGroupSync();
     }
     if (index < Count) LocalOffsets[index] = scratch[lane];
@@ -156,6 +145,8 @@ void ScanGroups(uint3 group : SV_GroupID, uint lane : SV_GroupIndex)
 
 ### 跨组偏移的合成
 
+下面的流程图展示了三阶段分块排他前缀和的数据流转，重点观察 Pass 1 与 Pass 2 之间如何通过 UAV Barrier 衔接，以及组基址与局部偏移相加后如何生成稳定压紧列表：
+
 ```mermaid
 flowchart LR
     In["输入标记数组 flag[0..N-1]\n越界线程补零参与同步"] --> P1["Pass 1: ScanGroups\n组内上扫求和 + 下扫得 LocalOffsets"]
@@ -166,6 +157,7 @@ flowchart LR
     Base --> P3
     P3 --> Out["紧凑输出数组 compacted\n保留原始输入相对顺序"]
 ```
+*Fig. 01 · 流程图：三阶段分块排他前缀和（组内扫描、组和扫描、基址回加压紧）的数据与屏障依赖链。*
 
 用每组4项代替代码中的64项，输入`[1,0,1,1, 0,1,1]`。第一组局部排他结果为`[0,1,1,2]`、组和3；第二组补零后为`[0,0,1,2]`、组和2。对组和`[3,2]`扫描得到基址`[0,3]`。回加后有效七项的全局偏移是`[0,1,1,2,3,3,4]`，保留项索引0、2、3、5、6分别写输出0、1、2、3、4。
 
@@ -174,6 +166,7 @@ flowchart LR
 以下是分块排他前缀和第三阶段（跨组基址回加与稳定压紧）的 HLSL 机制片段：输入保留标记 `Flags`、Pass 1 输出的 `LocalOffsets`、Pass 2 扫描得到的 `GroupBase` 与 `GroupTotals`，按原始相对顺序写入 `CompactedIndices` 并由末组首线程写出总计数 `TotalCountOut[0]`。
 
 ```hlsl
+// @title: 跨组基址回加与稳定压紧输出 | HLSL 机制片段
 StructuredBuffer<uint> Flags : register(t0);
 StructuredBuffer<uint> LocalOffsets : register(t1);
 StructuredBuffer<uint> GroupBase : register(t2);

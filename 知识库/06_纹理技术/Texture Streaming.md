@@ -18,9 +18,12 @@ L可以通过投影估计P，也可由几何UV密度估计q/L。各向异性、�
 
 令第k级的实际块载荷为B[k]，从r级开始驻留的载荷是 `S(r)=sum(B[r:])`。提升一层需要额外B[r-1]字节。块数按纹理尺寸向上取整，细长纹理和小mip都应逐级计算，见[[06_纹理技术/纹理压缩格式]]。
 
-一个可解释的优先级调度器先为所有纹理保留最粗回退层，再按优先级分配更细层：
+### 优先级调度模型
+
+一个可解释的优先级调度器先为所有纹理保留最粗回退层，再按优先级分配更细层（输入各纹理的回退层与优先级列表，输出目标驻留层级 `target`）：
 
 ```text
+// @title: 优先级预算分配调度器伪代码 | 算法伪代码
 target[i] = lastMip[i]
 used = sum(bytes[i][target[i]])
 若 used > budget：报告回退资源本身超出预算
@@ -37,7 +40,7 @@ used = sum(bytes[i][target[i]])
 以下 Python 最小参考实现对应上述纹素密度层级估算（输入 UV 跨度 `uv_span`、基级纹素宽 `tex_width` 与屏幕投影像素 `screen_px`）及字节预算优先级分配（`mip_bytes` 按从 mip 0 到最粗回退层排列）：
 
 ```python
-# 最小参考实现：纹素密度需求层级估算与优先级预算分配
+# @title: 纹素密度需求层级估算与优先级预算分配 | Python 最小参考实现
 import math
 
 def estimate_desired_mip(uv_span: float, tex_width: int, screen_px: float, max_mip: int) -> int:
@@ -66,7 +69,9 @@ def allocate_mip_targets(textures: list[dict], budget_bytes: int) -> dict[int, i
 
 ## 上传发布与回收
 
-`desired`、`target`、`resident` 三态驱动的纹理升级发布与降级回收流程如下：
+### 三态流转与峰值账本
+
+流送系统由 `desired`、`target`、`resident` 三态驱动升级发布与降级回收，下列流程图重点标出了上传完成同步点与录制引用退出门禁：
 
 ```mermaid
 flowchart LR
@@ -79,6 +84,7 @@ flowchart LR
     Diff -->|"target 更粗 (降级)"| Retire["未来绘制停止引用旧层\n等待录制保留退出与 GPU 完成"]
     Retire --> Free["释放旧物理存储\n更新实际占用与预算账本"]
 ```
+*Fig. 01 · 流程图：纹理流送三态驱动的升级发布与降级回收机制。*
 
 预算目标仅代表调度器期望的驻留层级，需要经过异步加载与上传才能变为可采样资源。请求应按“资源、mip、内容版本”去重，读取与解码完成后提交上传。GPU完成上传并满足采样访问状态后，才发布能访问新层的视图或页映射。发布前仍采样旧的有效层。
 
@@ -88,10 +94,12 @@ flowchart LR
 
 假设旧资源驻留21字节，新目标载荷也是21字节，重建期间还需要8字节上传暂存。上传与切换前的峰值至少为`21+21+8=50`字节，不能只按最终21字节判断预算充足。发布新视图后，旧资源仍可能被两帧前的命令引用；它只能在对应完成值达到以后从等待回收账本移除。降低target而resident暂未降低时，预算管理应反映这份实际差额。
 
-以下 C++ 机制片段记录流送资源的驻留、暂存与待回收显存账本（单位：字节），在发起升级前核对峰值预算，并在录制引用清零且 GPU Fence 完成后才回收旧物理存储：
+### 安全回收门禁
+
+以下 C++ 机制片段先定义按资源、Mip 与内容版本去重的上传请求键 `StreamUploadKey`，以及记录字节数、已提交 Fence 与录制引用计数的待回收分配 `RetiredAllocation`：
 
 ```cpp
-// 机制片段：纹理流送三态请求去重、峰值显存账本与安全回收检查
+// @title: 流送上传去重键与待回收资源记录 | C++ 机制片段
 struct StreamUploadKey {
     uint64_t resourceId;
     uint32_t targetMip;
@@ -100,11 +108,16 @@ struct StreamUploadKey {
 };
 
 struct RetiredAllocation {
-    uint64_t bytes;
-    uint64_t lastSubmittedFence;
-    uint32_t recordingRefCount; // 已录制但尚未提交的命令列表引用计数
+    uint64_t bytes;                 // 待释放物理存储字节数
+    uint64_t lastSubmittedFence;    // 最后一次读取该旧层的 GPU Fence
+    uint32_t recordingRefCount;     // 已录制但未提交的命令列表引用计数
 };
+```
 
+把请求身份与淘汰记录拆出后，预算账本只需维护四类字节池的即时守恒：升级前校验叠加在途暂存与待回收旧层的峰值是否超出 `budgetBytes`，回收时核对 `recordingRefCount` 归零且 `completedGpuFence` 追上 `lastSubmittedFence`：
+
+```cpp
+// @title: 流送峰值显存账本与安全回收检查 | C++ 机制片段
 struct StreamingBudgetLedger {
     uint64_t budgetBytes = 0;
     uint64_t residentBytes = 0;
@@ -112,6 +125,7 @@ struct StreamingBudgetLedger {
     uint64_t pendingRetireBytes = 0;
 
     bool CanStartUpgrade(uint64_t newTargetBytes, uint64_t stagingBytes) const {
+        // 峰值须同时计入旧驻留、待回收与在途暂存，避免切换期超预算
         uint64_t peak = residentBytes + pendingRetireBytes
                       + inFlightStagingBytes + newTargetBytes + stagingBytes;
         return peak <= budgetBytes;
@@ -128,6 +142,8 @@ struct StreamingBudgetLedger {
 
 ## 验证与诊断
 
+### 三态差值诊断
+
 下表按 `desired`、`target`、`resident` 三态差值汇总流送低清与抖动问题的定位路径：
 
 | 诊断状态差 | 直观画面表现 | 优先排查原因 | 关键观测指标与应对 |
@@ -142,7 +158,7 @@ struct StreamingBudgetLedger {
 以下 HLSL 最小参考实现将像素对应的 `desiredMip`、`targetMip` 与 `residentMip` 整数层级映射为屏幕诊断叠色，用于区分预算短缺、上传延迟与过度驻留：
 
 ```hlsl
-// 最小参考实现：desired / target / resident 三态差值诊断着色
+// @title: 三态层级差值屏幕诊断着色 | HLSL 最小参考实现
 float3 VisualizeStreamingState(int desiredMip, int targetMip, int residentMip)
 {
     int budgetGap = targetMip - desiredMip;   // >0 表示预算不足，目标层粗于需求层

@@ -1,6 +1,9 @@
 # Nanite几何选择与流送
 
-相机靠近一面高密度石墙，需要增加当前可见区域的几何细节，远处部分仍可保持粗层。Nanite 用预处理层级做这份选择，再把所需细节作为页面流送。理解它时要把构建、屏幕误差、驻留和缺页回退连起来：选出的细节既要覆盖表面，也必须已经可供 GPU 使用。
+相机靠近石墙，细节页面还在加载。此时隐藏粗层会在墙上留下空洞。Nanite 需要同时检查屏幕误差和页面驻留状态，才能确定本帧绘制哪些几何簇。
+
+假设一组细节需要 3 页数据，目前只有 2 页驻留。还差 1 页时，即使粗层误差已经超过阈值，本帧也要保留它来覆盖墙面。
+等第 3 页安装完成，整组细节才具备替换条件。若相机此时已经后退，粗层误差重新达标，渲染器仍可选择粗层。
 
 ## 版本与证据范围
 
@@ -14,13 +17,15 @@ Nanite 是 Unreal 的虚拟化几何系统。核心思想是把高密度三角�
 
 ## 簇组与简化层级
 
-朴素方案若独立简化每个簇，要么边界裂开，要么永久锁住边界导致高层 LOD 仍保留大量三角形。
+### 锁定组边界并简化内部几何
+
+若独立简化每个簇，要么边界裂开，要么永久锁住边界导致高层 LOD 仍保留大量三角形。
 
 Nanite 的公开设计以簇组为简化单元：
 
 1. 把一组簇合成簇组；
 2. 锁住簇组外边界；
-3. 对 簇组内部整体简化；
+3. 对簇组内部整体简化；
 4. 把简化结果重新聚类；
 5. 在更高层重复。
 
@@ -28,9 +33,12 @@ Nanite 的公开设计以簇组为简化单元：
 
 具体簇数量、三角形上限和内部布局会随引擎版本变化，理解时应关注职责，不把示例数字当接口保证。
 
+### 向父级传递误差和包围范围
+
 下面是一段 C++ 参考实现，输入子簇在物体空间（米）下的 LOD 包围球与简化几何误差，展示簇组节点布局以及构建期保证误差单调递减与包围球严格嵌套的父级传播逻辑：
 
 ```cpp
+// @title: 定义簇组节点并处理空子节点集合 | C++ 机制片段
 struct Vec3 { float x, y, z; };
 
 struct alignas(16) ClusterDagNode {
@@ -46,6 +54,12 @@ void FinalizeGroupParentBoundsAndError(
 {
     if (children.empty()) { parent.lodErrorOS = std::max(simplifyErrorOS, 0.0f); return; }
     Vec3 sum{0.0f, 0.0f, 0.0f};
+```
+
+存在子节点时，先用各球心的平均位置确定父球心。半径需要覆盖最远的子球边界，父级误差还要覆盖最大的子级误差。
+
+```cpp
+// @title: 计算父级包围球和几何误差上界 | C++ 机制片段
     float maxChildError = 0.0f;
     for (const auto& c : children) {
         sum.x += c.lodBoundCenterOS.x; sum.y += c.lodBoundCenterOS.y; sum.z += c.lodBoundCenterOS.z;
@@ -68,9 +82,13 @@ void FinalizeGroupParentBoundsAndError(
 
 ## 屏幕误差与层级切面
 
+### 估算投影误差
+
 每个节点记录简化误差和包围范围。对透视相机，一个便于理解的近似是`errorPixels ≈ errorWorld * H / (2*z*tan(fovY/2))`：`H`为像素高度，`z`为沿相机前向轴测得的正视空间深度，`fovY`为竖直视场角。这个公式假定误差相对距离很小；保守实现要用误差包围体、最近距离与近裁剪条件，不能仅用中心点距离作为保证。
 
 例如竖直视场角90度、高度1080像素，世界误差0.01米，距离10米时投影约为0.54像素；靠近到5米就变成1.08像素。阈值为1像素时，同一粗层在远处可用，近处需要细分。若包围体最近点距离只有2米，使用中心10米会明显低估误差，因此这个中心数值例只能说明尺度，不能替代保守选择。
+
+### 选择覆盖表面的节点
 
 选择出的节点集合形成层级切面（Cut）：覆盖需要绘制的表面，并避免父子重复绘制。设屏幕阈值为τ，公开演讲中的局部选择条件为`parentError > τ && clusterError <= τ`。父级误差大到不能使用，当前簇又足够精细时，选择就在两者之间切开。
 
@@ -80,7 +98,11 @@ void FinalizeGroupParentBoundsAndError(
 
 ## Nanite剔除与光栅化
 
+### 排除不可见的簇
+
 运行时先用层级包围体减少需要检查的簇，再做实例与簇的视锥、背面和遮挡剔除。
+
+### 按投影尺寸选择光栅化路径
 
 大三角形适合硬件 Rasterizer。极小三角形在固定 Rasterizer 中会受 Quad/Setup 效率影响，Compute Software Raster 可能更合适。实现可以按投影三角形尺寸选择路径，最终写入统一 Visibility/Depth 表示。
 
@@ -89,6 +111,7 @@ void FinalizeGroupParentBoundsAndError(
 下面是一段 HLSL 机制片段，输入屏幕像素空间三角形顶点 `v0/v1/v2`（`xy` 为像素坐标、`z` 为 Reverse-Z 深度 `[0, 1]`）与软件光栅跨度阈值 `swMaxSpanPx`，展示光栅路径分流判定以及通过 64 位原子最大值将深度与 `(clusterIdx, triIdx)` 打包写入统一可见性缓冲的过程：
 
 ```hlsl
+// @title: 按屏幕跨度选择光栅路径并排除退化三角形 | HLSL 机制片段
 RWTexture2D<uint64_t> gVisDepthBuffer; // 高32位 Reverse-Z 深度，低32位可见性载荷
 
 bool ShouldUseSoftwareRaster(float2 v0, float2 v1, float2 v2, float swMaxSpanPx)
@@ -104,7 +127,12 @@ void SoftwareRasterWriteTri(
 {
     float area2 = EdgeFn(v0.xy, v1.xy, v2.xy);
     if (area2 <= 1e-6f || viewportPx.x == 0u || viewportPx.y == 0u) return; // 背面与退化保护
+```
 
+进入软件光栅化后，先把包围矩形裁到视口内。对通过边函数测试的像素，把反向深度放在高位，簇号和三角形号放在低位。
+
+```hlsl
+// @title: 逐像素测试覆盖并原子写入深度与可见性 | HLSL 机制片段
     int2 pMin = max(int2(0, 0), (int2)floor(min(v0.xy, min(v1.xy, v2.xy))));
     int2 pMax = min(int2(viewportPx) - 1, (int2)ceil(max(v0.xy, max(v1.xy, v2.xy))));
     uint visPayload = (clusterIdx << 7u) | (triIdx & 0x7Fu); // 单簇编码最多 128 个三角形
@@ -123,6 +151,8 @@ void SoftwareRasterWriteTri(
 
 ## 页面流送与虚拟化
 
+### 调度页面请求
+
 精细簇数据按页面存储。粗层级常驻，细节按视图请求流送。请求从 GPU 可见性产生，经 CPU/IO 调度加载到 GPU 页面池。
 
 需要处理：
@@ -136,9 +166,13 @@ void SoftwareRasterWriteTri(
 
 页面池有固定驻留预算，新增请求会与已有内容竞争。粗层常驻让缺页时仍有可绘制结果，细层则按优先级进入预算。
 
-2021年公开实现用当前页或父页引用消除重复顶点，并对磁盘数据使用适合字节压缩的编码；GPU转码在安装时还原渲染表示。压缩率、随机访问粒度和解压吞吐需要一起设计：页面太大增加无效传输，页面太小会放大请求、元数据和 IO 开销。
+### 转码与安装顺序
+
+2021 年公开实现用当前页或父页引用消除重复顶点，并对磁盘数据使用适合字节压缩的编码；GPU转码在安装时还原渲染表示。压缩率、随机访问粒度和解压吞吐需要一起设计：页面太大增加无效传输，页面太小会放大请求、元数据和 IO 开销。
 
 页面完成读取以后还需要安装、转码并修补GPU侧索引。2021年公开实现把磁盘表示与渲染内存表示分开：前者针对压缩体积，后者针对随机访问和快速解码。父页面引用必须在子页面解码以前可用。具体存储API和解压路径属于目标平台实现，不能从“GPU转码”推定一定使用DirectStorage。
+
+观察几何选择中的两个判断。屏幕误差决定需要多细的几何，整组页面的驻留状态决定本帧能画到哪一层。
 
 ```mermaid
 flowchart TD
@@ -159,6 +193,8 @@ flowchart TD
     SW --> Vis
 ```
 
+*Fig. 01 · 流程图：细节缺页时保留可绘制的父级并提交页面请求，后续遍历根据更新后的驻留表重新选择几何。*
+
 ### 组完整性与缺页回退
 
 细簇与父簇可能交叠，替换单位因此是完整组。假设父级覆盖左、右两部分，左子簇已驻留、右子簇未驻留：只画左子簇并隐藏父级会漏掉右半；同时画左子簇和完整父级又会重复覆盖左半。合法选择是暂时画父级，并请求右子簇所在页面，等整组可用后一起替换。
@@ -168,6 +204,7 @@ flowchart TD
 下面是一段 C++ 参考实现，输入 GPU 反馈的页面请求 `(pageId, priority)`（无量纲屏幕误差权重）与簇组依赖表，展示请求去重与热页优先级刷新、父页前置驻留检查，以及整组页面齐备后的状态切换逻辑：
 
 ```cpp
+// @title: 合并同页请求并保留最高优先级 | C++ 机制片段
 struct PageState {
     uint32_t parentPageId;     // 根页无父页依赖时记为 UINT32_MAX
     uint64_t lastTouchedFrame;
@@ -189,7 +226,12 @@ void SubmitOrRefreshPageRequest(
         queued = std::max(queued, priority);
     }
 }
+```
 
+页面到达后先核对父页是否驻留。完成当前页安装后，还要逐页检查所属簇组的依赖。
+
+```cpp
+// @title: 检查父页并更新整组就绪状态 | C++ 机制片段
 bool TryInstallPageAndUpdateGroup(
     std::vector<PageState>& pages, ClusterGroupResidency& group, uint32_t pageId)
 {
@@ -208,6 +250,7 @@ bool TryInstallPageAndUpdateGroup(
 以下通用层级切面选择伪代码用于说明覆盖和细节选择逻辑，与 Nanite 源码逐行实现相互独立。输入节点保存屏幕误差、子节点和驻留信息，输出是互不重复的绘制集合。
 
 ```text
+// @title: 按屏幕误差和驻留状态选择绘制节点 | 伪代码
 Select(node, view):
     if ConservativelyInvisible(node.bounds, view): return
     error = ProjectError(node.error, node.bounds, view)
@@ -227,6 +270,7 @@ Select(node, view):
 下面是一段 C++ 最小参考实现，输入世界误差与包围球半径（单位：米）、沿相机前向轴为正的包围球中心深度 `boundCenterZ`、近裁剪面深度 `nearPlaneZ` 与视口像素高度，先用包围球最近深度保守估算屏幕像素误差，再依据单调切面与整组驻留状态返回选择决策：
 
 ```cpp
+// @title: 用包围球最近深度估计像素误差 | C++ 机制片段
 struct ClusterCutInput {
     float clusterErrorWS, parentErrorWS;
     float boundCenterZ, boundRadiusWS;
@@ -243,7 +287,12 @@ float ProjectErrorPixelsConservative(
     float nearestZ = (centerZ - radiusWS > nearZ) ? (centerZ - radiusWS) : nearZ;
     return errorWS * viewportHeightPx / (2.0f * nearestZ * tanHalfFovY);
 }
+```
 
+父级和当前簇都要换算到像素单位。若当前簇仍然过粗，只有子级全部驻留时才继续遍历，否则保留粗层并请求缺页。
+
+```cpp
+// @title: 比较两级误差并决定绘制或继续细分 | C++ 机制片段
 CutDecision EvaluateClusterCut(
     const ClusterCutInput& n, float nearZ,
     float viewportHeightPx, float tanHalfFovY, float thresholdPx)
@@ -285,6 +334,7 @@ UE5.4文档的Materials节支持Opaque与Masked，并规定不支持的混合类
 下面是一段 HLSL 机制片段，以帧级无符号计数缓冲 `gDiagStats`（单位：簇/请求个数）与请求队列容量 `reqCap` 为输入，用于采集硬件与软件光栅分流数、缺页回退次数及队列溢出诊断指标：
 
 ```hlsl
+// @title: 定义光栅化计数器和缺页请求队列 | HLSL 机制片段
 struct NaniteDiagStats {
     uint traversedNodes;    // 层级遍历访问节点总数
     uint culledClusters;    // 视锥、背面锥与 Hi-Z 拒绝簇数
@@ -297,7 +347,12 @@ struct NaniteDiagStats {
 
 RWStructuredBuffer<NaniteDiagStats> gDiagStats;
 RWStructuredBuffer<uint>            gPageRequestQueue;
+```
 
+每个簇按所走的光栅路径累加计数。发生缺页回退时再申请请求槽位，超出容量的请求另行计数。
+
+```hlsl
+// @title: 统计光栅分流、缺页回退与请求溢出 | HLSL 机制片段
 void RecordClusterOutcome(bool useSwRaster, bool isFallback, uint missingPageId, uint reqCap)
 {
     if (useSwRaster) InterlockedAdd(gDiagStats[0].swRasterClusters, 1u);

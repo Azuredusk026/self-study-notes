@@ -78,13 +78,13 @@ GPU 粒子通常预分配固定容量的结构化缓冲，以静态槽位池替�
 
 这相当于 GPU 上的对象池和流压缩。Append/Consume 缓冲或原子计数器可以管理数量，但原子竞争和无序写仍需控制。
 
-以下 HLSL 最小参考实现给出固定槽位粒子池的结构体布局与无下溢 CAS 发射 Pass：输入发射数量 `_EmitCount`、发射器原点 `_EmitterOriginWS`（单位：米）与随机种子 `_EmitterSeed`，通过原子比较交换从空闲列表安全领取槽位并分配全局唯一稳定 ID。
+以下 HLSL 最小参考实现先定义固定槽位粒子池的结构体布局与缓冲绑定契约：世界空间位置 `positionWS` 单位为米，速度 `velocityWS` 单位为米每秒，年龄与寿命单位为秒，`_Counters` 分别记录空闲数、存活数与递增稳定 ID。
 
 ```hlsl
-// 最小参考实现：固定槽位粒子池布局与无下溢 CAS 发射 Pass（世界空间，米 / 秒）
+// @title: 定义固定槽位粒子结构体与池化缓冲绑定 | HLSL 最小参考实现
 struct ParticleSlot {
-    float3 positionWS; float age;
-    float3 velocityWS; float lifetime;
+    float3 positionWS; float age;       // 世界位置(m)与已存活时间(s)
+    float3 velocityWS; float lifetime;  // 世界速度(m/s)与总寿命(s)
     uint   stableId;   uint  flags;
 };
 
@@ -92,7 +92,12 @@ RWStructuredBuffer<ParticleSlot> _ParticlePool;
 RWStructuredBuffer<uint>         _FreeList;
 RWStructuredBuffer<uint>         _AliveList;
 RWByteAddressBuffer              _Counters; // 0: FreeCount, 4: AliveCount, 8: NextId
+```
 
+分离数据布局后，发射 Pass 只需专注从空闲列表安全领取槽位。以下 Compute Shader 输入发射数量 `_EmitCount`、发射器原点 `_EmitterOriginWS`（米）与种子 `_EmitterSeed`，通过无下溢 CAS 原子操作取出槽位并分配全局唯一 `stableId`。
+
+```hlsl
+// @title: 无下溢 CAS 原子领取空闲槽位并初始化粒子 | HLSL 最小参考实现
 [numthreads(64, 1, 1)]
 void EmitParticlesCS(uint tid : SV_DispatchThreadID)
 {
@@ -104,7 +109,7 @@ void EmitParticlesCS(uint tid : SV_DispatchThreadID)
         if (prevFree == curFree) break;
         curFree = prevFree;
     }
-    if (curFree == 0) return;
+    if (curFree == 0) return; // 空闲列表已耗尽，拒绝超额发射
 
     uint slot = _FreeList[curFree - 1];
     uint stableId, aliveIdx;
@@ -128,7 +133,7 @@ void EmitParticlesCS(uint tid : SV_DispatchThreadID)
 7. 写 Indirect Argument；
 8. 间接绘制。
 
-Pass 间缓冲从 UAV Write 变为 SRV/Indirect Read 时需要正确屏障。漏同步可能表现为随机丢粒子或读取上一帧数据。
+Pass 间缓冲从 UAV Write 变为 SRV/Indirect Read 时需要正确屏障。漏同步可能表现为随机丢粒子或读取上一帧数据。下图展示单帧 GPU 模拟的缓冲流转与同步顺序，注意空闲槽位回流与存活列表交换的依赖关系。
 
 ```mermaid
 flowchart LR
@@ -142,12 +147,14 @@ flowchart LR
     Sort --> Args["5. 写 Indirect Args\n(UAV 到 Indirect 屏障)"]
     Args --> Draw["6. 间接绘制\n(Billboard / Mesh / Ribbon)"]
 ```
+*Fig. 01 · 流程图：GPU 粒子单帧模拟从计数器清零、槽位领取、更新压紧到间接绘制参数的资源流转。*
 
 ### GPU 粒子更新
 
-下列片段采用紧凑双缓冲状态数组：输入保存上一帧记录，输出和存活计数器属于当前帧，稳定ID随Particle字段一起复制。每个线程处理一条记录，通过原子计数压紧存活结果。前述固定槽池则保持Pool[slot]地址不变，压紧的是AliveIndices中的槽号，死亡槽号再归还空闲列表；接入时按选定布局维护身份与回收，不能把压紧后的数组行号当作固定槽号。
+下列片段采用紧凑双缓冲状态数组：输入 `InputParticles` 保存上一帧记录（位置单位：米，速度单位：米每秒，`deltaTime` 单位：秒），输出 `OutputParticles` 和存活计数器 `AliveCount` 属于当前帧，稳定 ID 随 `Particle` 字段一起复制。每个线程处理一条记录，通过原子计数压紧存活结果。前述固定槽池则保持 `Pool[slot]` 地址不变，压紧的是 `AliveIndices` 中的槽号，死亡槽号再归还空闲列表；接入时按选定布局维护身份与回收，不能把压紧后的数组行号当作固定槽号。
 
 ```hlsl
+// @title: 双缓冲粒子状态积分与存活列表压紧 | HLSL 机制片段
 [numthreads(64, 1, 1)]
 void Simulate(uint id : SV_DispatchThreadID)
 {
@@ -156,7 +163,7 @@ void Simulate(uint id : SV_DispatchThreadID)
     p.velocity += gravityWS * deltaTime;
     p.position += p.velocity * deltaTime;
     p.age += deltaTime;
-    if (p.age < p.lifetime) {
+    if (p.age < p.lifetime) { // 仅保留未超寿命粒子并原子压紧到输出数组
         uint dst;
         InterlockedAdd(AliveCount[0], 1, dst);
         OutputParticles[dst] = p;
@@ -216,10 +223,10 @@ GPU 可生成视图深度排序键，再用基数排序、双调排序或并行�
 - 小而快速的火星可以关闭排序；
 - 关键透明层再使用精确排序。
 
-以下 HLSL 机制片段演示半透明粒子的视图深度降序排序键生成与间接绘制参数回填：输入世界空间粒子槽位 `_ParticlePool`、存活列表 `_AliveList`、观察矩阵 `_ViewMatrix` 与池上限 `_MaxCapacity`（视图深度单位：米），将正线性深度转换为无符号升序基数排序对应的从后向前键值，同时由 0 号线程把存活实例数限幅写入间接绘制参数缓冲。
+以下 HLSL 机制片段拆分为排序键编码与间接参数生成两步：先定义排序键缓冲 `_SortKeys`、间接参数缓冲 `_IndirectArgs` 及将非负视图深度（米）编码为无符号降序基数排序键的辅助函数。
 
 ```hlsl
-// 机制片段：视图深度降序排序键生成与间接绘制参数回填（世界空间 -> 观察空间，单位：米）
+// @title: 构造半透明粒子降序视图深度排序键 | HLSL 机制片段
 struct ParticleSortKey { uint depthKeyDesc; uint slotIndex; };
 RWStructuredBuffer<ParticleSortKey> _SortKeys;
 RWByteAddressBuffer                 _IndirectArgs; // 0:VertCnt, 4:InstCnt, 8:StartVert, 12:StartInst
@@ -230,7 +237,12 @@ uint FloatToDescendingSortKey(float positiveDepth)
     float safeDepth = (isfinite(positiveDepth) && positiveDepth > 0.0) ? positiveDepth : 0.0;
     return ~asuint(safeDepth);
 }
+```
 
+将键值编码抽离后，Compute Kernel 在派发内由 0 号线程统一把存活实例数限幅写入间接绘制参数，同时各线程读取世界空间粒子槽位 `_ParticlePool`、存活列表 `_AliveList` 与观察矩阵 `_ViewMatrix`，输出降序排列所需的 `(depthKeyDesc, slotIndex)` 对。
+
+```hlsl
+// @title: 生成排序键值并限幅回填间接绘制参数 | HLSL 机制片段
 [numthreads(64, 1, 1)]
 void BuildSortKeysAndArgsCS(uint tid : SV_DispatchThreadID)
 {
@@ -264,35 +276,42 @@ CPU Physics 对数十万粒子过贵。GPU 粒子常用：
 
 深度碰撞要把粒子投影到屏幕 UV，比较粒子视图深度与场景深度，并用重建法线反射或衰减速度。相机外和被前景遮挡的碰撞都不可靠。
 
-以下 HLSL 机制片段演示屏幕空间深度碰撞响应：输入世界空间粒子位置 `posWS`（米）与速度 `velWS`（米每秒），经视图投影变换到屏幕 UV 后比较线性视图深度与厚度窗口 `_CollisionThickness`，并用重建世界法线计算反弹与切向摩擦衰减。
+以下 HLSL 机制片段将屏幕空间碰撞拆分为穿透检测与物理响应两层：先输入世界空间粒子位置 `posWS`（米），经视图投影变换到屏幕 UV 后比较线性视图深度与厚度窗口 `_CollisionThickness`（米），输出屏幕坐标 `screenUV` 与穿透深度 `penetration`；把几何查询独立出来便于后续无缝替换为 SDF 或解析体。
 
 ```hlsl
-// 机制片段：屏幕空间深度碰撞与法线反弹（世界空间 -> 屏幕 UV，单位：米）
-void ResolveScreenDepthCollision(inout float3 posWS, inout float3 velWS, float restitution, float friction)
+// @title: 将粒子投影至屏幕 UV 并计算深度穿透量 | HLSL 机制片段
+bool TryComputeDepthPenetration(float3 posWS, out float2 screenUV, out float penetration)
 {
+    screenUV = 0.0;
+    penetration = 0.0;
     float4 clipPos = mul(_ViewProjMatrix, float4(posWS, 1.0));
-    if (clipPos.w <= 1e-4) return;
-
+    if (clipPos.w <= 1e-4) return false;
     float2 ndc = clipPos.xy / clipPos.w;
-    float2 screenUV = float2(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
-    if (any(screenUV < 0.0) || any(screenUV > 1.0)) return;
+    screenUV = float2(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
+    if (any(screenUV < 0.0) || any(screenUV > 1.0)) return false;
 
     float rawDepth = _SceneDepthTex.SampleLevel(s_pointClamp, screenUV, 0).r;
-    float sceneLinearZ = LinearEyeDepth(rawDepth, _ZBufferParams);
-    float particleLinearZ = abs(mul(_ViewMatrix, float4(posWS, 1.0)).z);
+    penetration = abs(mul(_ViewMatrix, float4(posWS, 1.0)).z) - LinearEyeDepth(rawDepth, _ZBufferParams);
+    return penetration > 0.0 && penetration < _CollisionThickness; // 仅响应薄层穿透，避免穿帮吸附
+}
+```
 
-    float penetration = particleLinearZ - sceneLinearZ;
-    if (penetration > 0.0 && penetration < _CollisionThickness)
+检测到有效表面穿透后，响应函数输入世界坐标 `posWS`（米）、速度 `velWS`（米每秒）、弹性系数 `restitution` 与切向摩擦 `friction`，利用重建世界法线计算反弹并推出表面。
+
+```hlsl
+// @title: 按重建世界法线执行粒子碰撞反弹与摩擦衰减 | HLSL 机制片段
+void ResolveScreenDepthCollision(inout float3 posWS, inout float3 velWS, float restitution, float friction)
+{
+    float2 screenUV;
+    float penetration;
+    if (!TryComputeDepthPenetration(posWS, screenUV, penetration)) return;
+
+    float3 nWS = normalize(ReconstructNormalWS(screenUV, _SceneDepthTex));
+    float vn = dot(velWS, nWS);
+    if (vn < 0.0) // 仅对朝向表面内部运动的速度分量施加反弹
     {
-        float3 nWS = normalize(ReconstructNormalWS(screenUV, _SceneDepthTex));
-        float vn = dot(velWS, nWS);
-        if (vn < 0.0)
-        {
-            float3 vNormal = nWS * vn;
-            float3 vTangent = velWS - vNormal;
-            velWS = vTangent * (1.0 - friction) - vNormal * restitution;
-            posWS += nWS * (penetration + 0.01);
-        }
+        velWS = (velWS - nWS * vn) * (1.0 - friction) - nWS * (vn * restitution);
+        posWS += nWS * (penetration + 0.01);
     }
 }
 ```

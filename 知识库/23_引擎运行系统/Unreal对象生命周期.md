@@ -1,6 +1,9 @@
 # Unreal对象生命周期
 
-普通C++指针指向UObject时处于GC引用图之外。Unreal通过可追踪引用维护可达性，原生对象智能指针则是另一套独立机制。字段标记、显式引用收集和销毁状态需要沿目标版本核对。
+缓存里还存着 UObject 的地址，一次垃圾回收后再访问却可能崩溃。要判断对象能否存活，先沿 GC 能追踪的强引用查找可达路径。
+
+例如缓存里有 2 个普通裸指针指向同一资产，两者均未登记到 GC，能从这两项找到的强引用路径就是 0 条。
+若存活的宿主通过 1 个受 GC 追踪的强引用字段持有资产，回收器就能沿这条路径找到它。玩法退出后是否还能接受回调，则要另查请求所属的会话。
 
 ## 版本与GC模型
 
@@ -22,13 +25,14 @@ Unreal 在 C++ 之上为 `UObject` 建立了一套独立的自动内存管理，
 - 对象实现 `AddReferencedObjects` 接口，手动登记引用；
 - 未由反射系统追踪的非UObject宿主，可以通过FGCObject等机制显式收集引用。反射结构体中的UPROPERTY引用是否可达，还取决于其宿主是否被追踪。
 
-裸 `UObject*` 成员脱离 GC 追踪——对象可能在持有者毫不知情时被回收，留下悬垂指针。这是 UE 新手最常见的崩溃原因，且现象具有延迟性：崩溃往往在滞后的某次 GC 触发之后才暴露，脱离了引入裸指针的原始代码位置。
+未经反射标记或显式登记的裸 `UObject*` 成员无法维持对象的可达性。对象被回收后，持有者可能仍保留悬垂指针。崩溃发生在后续访问时，排查时还要回查保存指针的位置和中间发生的 GC。
 
 可达性可由Root、被追踪的强引用、`FGCObject`引用收集或`TStrongObjectPtr`保持。容器中的强引用仍依赖其宿主被追踪；单独在普通C++结构里写一个`TObjectPtr`字段，不会自动把结构纳入对象图。
 
 以下 UE C++ 参考实现演示非 `UObject` 宿主通过 `FGCObject::AddReferencedObjects` 将内部 `TObjectPtr` 数组显式登记到 GC 引用图，并在释放时主动断开保活边：
 
 ```cpp
+// @title: 向垃圾回收器登记普通 C++ 缓存持有的资产 | C++ 机制片段
 class FNonUObjectAssetCache final : public FGCObject
 {
 public:
@@ -64,9 +68,9 @@ Unreal 有两套并行的生命周期管理，用错会同时失去两者的保�
 | 非 UObject 的 C++ 类 | 原生所有权智能指针；Shared/Weak属于共享引用计数体系，Unique表示独占所有权 |
 | Slate 控件 | 引用计数智能指针 |
 
-**不要用共享指针持有 UObject**——它不参与 GC 引用链，两套机制会各自按自己的规则判断存亡。
+UObject 的存活由 GC 引用图管理。原生共享指针独立计算引用数，适用于由 C++ 管理的普通对象。
 
-引用计数侧的经典问题同样存在：两个对象互相持有强引用会形成循环，引用计数永不归零，需要其中一方改为弱引用。对象要在自己的成员函数中获得指向自身的共享指针时，必须通过专门的自引用机制，且该对象必须已经被共享指针持有——在构造函数中调用会失败，因为此时引用计数尚未建立。
+引用计数侧的经典问题同样存在：两个对象互相持有强引用会形成循环，引用计数永不归零，需要其中一方改为弱引用。对象要在自己的成员函数中获得指向自身的共享指针时，必须通过专门的自引用机制，且该对象必须已经被共享指针持有。在构造函数中调用会失败，因为此时引用计数尚未建立。
 
 ## 强引用、弱引用与软引用
 
@@ -75,6 +79,7 @@ Unreal 有两套并行的生命周期管理，用错会同时失去两者的保�
 以下为UE5.6的UCLASS成员片段，宿主由存活世界持有。模块头、`GENERATED_BODY`和类型注册由工程提供，调用发生在游戏线程。
 
 ```cpp
+// @title: 建立强弱引用并解除对象的强引用 | C++ 机制片段
 UPROPERTY()
 TObjectPtr<UObject> OwnedObject;
 TWeakObjectPtr<UObject> ObservedObject;
@@ -114,6 +119,8 @@ GC把可达性扫描分散到多帧以后，游戏逻辑可能在两段扫描之
 
 ## 加载完成与销毁状态
 
+### 核对加载请求与会话
+
 软引用只保存资产定位信息。教学流程先保留TSoftObjectPtr路径，发起异步加载并保存请求句柄；回调在游戏线程检查宿主弱引用和本次请求代数。若玩家已切换选择，请求代数落后，即使资产加载成功也不安装。接受结果时写入存活宿主的UPROPERTY TObjectPtr强字段，随后按加载系统契约释放请求句柄。否则只拿到临时裸指针，后续GC仍可能回收资产。
 
 每次请求保存`(requestGeneration,worldGeneration,playGeneration,path,handle,status)`，状态由Pending转为Installed、Failed或Cancelled。回调先确认宿主、世界、玩法和请求代数均匹配，再取加载结果；空结果进入Failed，成功则先装入强字段再释放本次句柄。新的选择先递增代数，再取消并释放旧句柄；即使旧回调已排入游戏线程，也会因为代数不匹配而退出。旧回调只能清理自己保存的句柄，保持宿主当前的新请求句柄完整。取消操作用于在回调侧拒绝采用过期结果，底层I/O任务则按自身调度异步收尾。
@@ -123,6 +130,7 @@ GC把可达性扫描分散到多帧以后，游戏逻辑可能在两段扫描之
 以下游戏线程 C++ 机制片段校验宿主弱引用及 `(requestGen, worldGen, playGen)` 三重代数，验证通过后再写入 `UPROPERTY` 强字段并释放本次请求句柄：
 
 ```cpp
+// @title: 校验宿主和请求代数后安装加载结果 | C++ 机制片段
 struct FLoadRequestToken {
     uint64 RequestGen = 0, WorldGen = 0, PlayGen = 0;
     TSharedPtr<FStreamableHandle> Handle;
@@ -149,6 +157,8 @@ void UAssetHost::OnSoftAssetLoaded(TWeakObjectPtr<UAssetHost> WeakSelf, FLoadReq
 }
 ```
 
+观察异步加载完成和玩法退出两条路径。前者要核对请求、世界和玩法代数，后者先使旧回调失效，再按资源的使用进度清理。
+
 ```mermaid
 flowchart TD
     U1["创建入口分流\n磁盘加载 PostLoad\n运行时生成 SpawnActor / PostActorCreated"] --> U2["组件初始化与玩法就绪\nPostInitializeComponents 进入 BeginPlay\n建立当前玩法代数 playGeneration"]
@@ -163,7 +173,11 @@ flowchart TD
     U7 -->|"全部完成"| U8["FinishDestroy 并回收底层内存"]
 ```
 
-对象处于GC可达状态与允许继续执行玩法逻辑属于两套独立判定。Actor收到Destroy后先进入玩法退出流程，EndPlay先使玩法代数失效，再解绑事件、停止计时器并取消或释放旧代数的请求句柄，底层内存由后续生命周期处理。异步回调除弱引用有效性外，还要检查本任务仍允许在当前世界和玩法状态执行。直接delete UObject绕过引擎生命周期；在GC阶段做跨世界玩法操作也容易访问已经退出的对象。
+*Fig. 01 · 流程图：Actor 在玩法期间按请求身份安装资产，退出后分阶段撤销订阅、释放引用并等待渲染资源清理。*
+
+### 退出玩法与释放原生资源
+
+GC 检查对象可达性，玩法系统检查当前会话是否仍在运行。Actor收到Destroy后先进入玩法退出流程，EndPlay先使玩法代数失效，再解绑事件、停止计时器并取消或释放旧代数的请求句柄，底层内存由后续生命周期处理。异步回调除弱引用有效性外，还要检查本任务仍允许在当前世界和玩法状态执行。直接delete UObject绕过引擎生命周期；在GC阶段做跨世界玩法操作也容易访问已经退出的对象。
 
 EndPlay处理玩法退出；BeginDestroy开始底层资源释放，例如向渲染线程提交代理清理。若其他线程仍使用资源，IsReadyForFinishDestroy返回未就绪，等完成信号后才允许FinishDestroy及最终内存释放。
 
@@ -172,6 +186,7 @@ EndPlay处理玩法退出；BeginDestroy开始底层资源释放，例如向渲�
 以下 UE C++ 机制片段展示 `BeginDestroy` 提交渲染线程代理清理、`IsReadyForFinishDestroy` 轮询栅栏并在 `FinishDestroy` 回收原生状态的跨线程销毁顺序：
 
 ```cpp
+// @title: 等待渲染线程清理完成后释放原生状态 | C++ 机制片段
 void UCustomRenderAsset::BeginDestroy()
 {
     Super::BeginDestroy();

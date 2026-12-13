@@ -24,28 +24,21 @@ $$
 
 超出范围时需要限制范围或允许伸长。弯曲提示方向决定膝盖/肘部朝向；接近完全伸直时平面不稳定，应使用上一帧方向或动画提示方向防止翻转。
 
-下面是一段 C++ 最小参考实现，输入模型空间根节点 `root`、末端目标 `target`、极向量提示 `poleHint`、上一有效弯曲方向 `prevBend` 与正骨长 `l1`、`l2`（单位：米），按余弦定理求中间关节与夹紧后的末端位置，并返回不可达剩余距离：
+下面先用 C++ 最小参考实现处理两段链的目标距离夹紧与弯曲平面投影：输入模型空间根节点 `root`、末端目标 `target`、极向量提示 `poleHint`、上一有效弯曲方向 `prevBend` 与正骨长 `l1`、`l2`（单位：米），输出归一化目标轴 `axis`、夹紧距离 `d`（米）与正交弯曲方向 `bend`。
 
 ```cpp
-struct TwoBoneResult { Vec3 elbow; Vec3 end; float residualError; };
+// @title: 夹紧双骨骼可达距离并投影正交弯曲平面方向 | C++ 最小参考实现
+struct TwoBonePlane { Vec3 axis; Vec3 bend; float clampedDist; float residualError; };
 
-TwoBoneResult SolveTwoBoneAnalytic(
-    Vec3 root, Vec3 target, Vec3 poleHint, Vec3 prevBend,
-    float l1, float l2, float eps = 1e-4f)
+TwoBonePlane PrepareTwoBonePlane(
+    Vec3 root, Vec3 target, Vec3 poleHint, Vec3 prevBend, float l1, float l2, float eps = 1e-4f)
 {
     Vec3 delta = Sub(target, root);
     float rawDist = Length(delta);
     Vec3 axis = (rawDist > eps) ? Scale(delta, 1.0f / rawDist) : Vec3{1.0f, 0.0f, 0.0f};
-    float minD = std::fabs(l1 - l2) + eps;
-    float maxD = (l1 + l2) - eps;
-    float d = std::clamp(rawDist, minD, maxD);
-
-    float cosRoot = std::clamp((l1 * l1 + d * d - l2 * l2) / (2.0f * l1 * d), -1.0f, 1.0f);
-    float sinRoot = std::sqrt(std::max(0.0f, 1.0f - cosRoot * cosRoot));
-
+    float d = std::clamp(rawDist, std::fabs(l1 - l2) + eps, (l1 + l2) - eps);
     auto projectPerp = [&](Vec3 v) -> Vec3 {
-        float proj = v.x * axis.x + v.y * axis.y + v.z * axis.z;
-        return Sub(v, Scale(axis, proj));
+        return Sub(v, Scale(axis, v.x * axis.x + v.y * axis.y + v.z * axis.z));
     };
     Vec3 bend = projectPerp(Length(poleHint) > eps ? poleHint : prevBend);
     if (Length(bend) < 1e-3f) bend = projectPerp(prevBend);
@@ -53,11 +46,26 @@ TwoBoneResult SolveTwoBoneAnalytic(
         Vec3 alt = (std::fabs(axis.x) < 0.9f) ? Vec3{1.0f, 0.0f, 0.0f} : Vec3{0.0f, 1.0f, 0.0f};
         bend = projectPerp(alt);
     }
-    bend = SafeNormalize(bend, Vec3{0.0f, 1.0f, 0.0f});
+    return { axis, SafeNormalize(bend, Vec3{0.0f, 1.0f, 0.0f}), d, std::max(0.0f, rawDist - (l1 + l2) + eps) };
+}
+```
 
-    Vec3 elbow = Add(root, Scale(Add(Scale(axis, cosRoot), Scale(bend, sinRoot)), l1));
-    Vec3 end = Add(root, Scale(axis, d));
-    return { elbow, end, std::max(0.0f, rawDist - maxD) };
+将距离夹紧与弯曲平面投影从角度求解拆出后，近伸直与目标重合时的奇异退化都在平面准备阶段统一消化；接着再以 `PrepareTwoBonePlane` 的输出与正骨长 `l1`、`l2`（单位：米）为输入，按余弦定理直接算出中间关节 `elbow` 与末端 `end` 的模型空间位置：
+
+```cpp
+// @title: 按余弦定理求解双骨骼中间关节与末端位置 | C++ 最小参考实现
+struct TwoBoneResult { Vec3 elbow; Vec3 end; float residualError; };
+
+TwoBoneResult SolveTwoBoneAnalytic(const TwoBonePlane& plane, Vec3 root, float l1, float l2)
+{
+    float d = plane.clampedDist;
+    float cosRoot = std::clamp((l1 * l1 + d * d - l2 * l2) / (2.0f * l1 * d), -1.0f, 1.0f);
+    float sinRoot = std::sqrt(std::max(0.0f, 1.0f - cosRoot * cosRoot));
+
+    Vec3 elbowOffset = Add(Scale(plane.axis, cosRoot), Scale(plane.bend, sinRoot));
+    Vec3 elbow = Add(root, Scale(elbowOffset, l1));
+    Vec3 end = Add(root, Scale(plane.axis, d));
+    return { elbow, end, plane.residualError };
 }
 ```
 
@@ -75,9 +83,10 @@ FABRIK则先固定末端到目标，沿链反向把每个前驱放到“离已�
 
 位置求解完成还需恢复骨旋转：把参考骨轴旋到新线段方向，再保留或限制绕长轴的扭转。位置链满足骨长约束后，还原出的关节旋转仍可能超出物理活动极限；限制旋转后末端可能再次偏离目标，必须继续迭代或报告剩余误差。
 
-下面是一段 C++ 最小参考实现，在统一模型或世界空间（单位：米）内执行 FABRIK 位置迭代，先反向固定末端到目标，再正向锚定根节点恢复骨长，并在零距离退化时沿用上一有效方向 `prevDirs`：
+下面先给出统一模型或世界空间（单位：米）内的 FABRIK 单轮双向遍历参考实现：输入关节位置数组 `joints`、骨长数组 `boneLengths`（米）、上一有效方向缓存 `prevDirs` 与目标位置 `target`，`RunFabrikSweep` 先反向固定末端至目标，再正向锚定根节点恢复骨长。
 
 ```cpp
+// @title: 执行单轮 FABRIK 末端反向拉回与根向正向恢复 | C++ 最小参考实现
 struct Vec3 { float x, y, z; };
 Vec3 SafeNormalize(Vec3 v, Vec3 fallback);
 float Length(Vec3 v);
@@ -85,29 +94,39 @@ Vec3 Add(Vec3 a, Vec3 b);
 Vec3 Sub(Vec3 a, Vec3 b);
 Vec3 Scale(Vec3 v, float s);
 
+void RunFabrikSweep(
+    Vec3* joints, const float* boneLengths, Vec3* prevDirs,
+    int jointCount, Vec3 target, Vec3 rootPos)
+{
+    joints[jointCount - 1] = target; // 反向遍历：固定末端至目标
+    for (int i = jointCount - 2; i >= 0; --i) {
+        Vec3 dir = SafeNormalize(Sub(joints[i], joints[i + 1]), prevDirs[i]);
+        prevDirs[i] = dir;
+        joints[i] = Add(joints[i + 1], Scale(dir, boneLengths[i]));
+    }
+    joints[0] = rootPos; // 正向遍历：重锚定根节点恢复骨长
+    for (int i = 0; i < jointCount - 1; ++i) {
+        Vec3 dir = SafeNormalize(Sub(joints[i + 1], joints[i]), prevDirs[i]);
+        prevDirs[i] = dir;
+        joints[i + 1] = Add(joints[i], Scale(dir, boneLengths[i]));
+    }
+}
+```
+
+将单轮双向约束遍历与外层收敛循环解耦后，迭代框架可以独立挂载最大迭代预算 `maxIterations`、距离容差 `tolerance`（米）以及单轮后处理（如关节角度限制）：
+
+```cpp
+// @title: 带误差容差与最大迭代预算的 FABRIK 求解循环 | C++ 最小参考实现
 void SolveFabrik(
     Vec3* joints, const float* boneLengths, Vec3* prevDirs,
     int jointCount, Vec3 target, int maxIterations, float tolerance)
 {
+    if (jointCount < 2) return;
     const Vec3 rootPos = joints[0];
     for (int iter = 0; iter < maxIterations; ++iter) {
-        if (Length(Sub(joints[jointCount - 1], target)) <= tolerance) break;
-
-        // 1. 反向遍历：固定末端至目标，逐段恢复骨长
-        joints[jointCount - 1] = target;
-        for (int i = jointCount - 2; i >= 0; --i) {
-            Vec3 dir = SafeNormalize(Sub(joints[i], joints[i + 1]), prevDirs[i]);
-            prevDirs[i] = dir;
-            joints[i] = Add(joints[i + 1], Scale(dir, boneLengths[i]));
-        }
-
-        // 2. 正向遍历：重新锚定根节点，沿链恢复骨长
-        joints[0] = rootPos;
-        for (int i = 0; i < jointCount - 1; ++i) {
-            Vec3 dir = SafeNormalize(Sub(joints[i + 1], joints[i]), prevDirs[i]);
-            prevDirs[i] = dir;
-            joints[i + 1] = Add(joints[i], Scale(dir, boneLengths[i]));
-        }
+        if (Length(Sub(joints[jointCount - 1], target)) <= tolerance)
+            break;
+        RunFabrikSweep(joints, boneLengths, prevDirs, jointCount, target, rootPos);
     }
 }
 ```
@@ -119,6 +138,8 @@ void SolveFabrik(
 | FABRIK | 位置空间交替执行末端向根与根向末端遍历 | 收敛通常较快，直接满足逐段骨长约束 | 求解后须还原为关节旋转；施加角度限制后常需继续迭代 |
 
 ### 足部 IK
+
+下方流程图按单帧求值顺序拆解足部 IK 的六个核心步骤，请重点观察支撑落地相与抬脚摆动相在接触锁定和权重衰减上的分叉。
 
 ```mermaid
 flowchart TD
@@ -134,6 +155,7 @@ flowchart TD
     Release --> Out["写回最终骨骼变换"]
     Smooth --> Out
 ```
+*Fig. 01 · 流程图：足部 IK 按地面探测、接触相位判定、骨盆下移调节与关节链求解依次修正姿态。*
 
 一套可用的足部 IK 流程覆盖以下六个步骤：
 
@@ -149,6 +171,7 @@ flowchart TD
 下面是一段 C++ 机制片段，输入左右脚地面探测的竖直高度偏移 `leftOffsetY`、`rightOffsetY`（米）、支撑相位标志、时间步长 `dt`（秒）与最大骨盆下移限制 `maxPelvisDrop`（米），根据较低支撑脚同步下调骨盆高度并对 IK 权重做指数阻尼平滑：
 
 ```cpp
+// @title: 根据支撑脚探测偏移调节骨盆高度并平滑 IK 权重 | C++ 机制片段
 struct FootIkRuntimeState
 {
     float pelvisOffsetY = 0.0f;
@@ -178,9 +201,12 @@ void UpdateFootIkPelvisAndWeights(
 
 ## 两段链的角度
 
-算法伪代码输入正骨长 `l1`、`l2`，并要求长度容差`0 < epsilon < min(l1,l2)`；方向容差`directionTolerance`无量纲且位于(0,1)。`referenceAxis` 是归一化的参考长轴，`previousBend`是上一有效单位弯曲方向。先处理重合目标，再把距离限制到可达域内部，避免伸直与完全折叠处的退化。
+### 极向量投影与伪代码推导
+
+算法伪代码输入正骨长 `l1`、`l2`，并要求长度容差 `0 < epsilon < min(l1,l2)`；方向容差 `directionTolerance` 无量纲且位于 (0,1)。`referenceAxis` 是归一化的参考长轴，`previousBend` 是上一有效单位弯曲方向。先处理重合目标，再把距离限制到可达域内部，避免伸直与完全折叠处的退化。
 
 ```text
+// @title: 双骨骼解析 IK 距离夹紧与弯曲平面投影流程 | API 中立伪代码
 delta = target - root
 rawDistance = length(delta)
 axis = delta / rawDistance if rawDistance > epsilon else referenceAxis
@@ -202,9 +228,12 @@ end = root + d * axis
 
 这里的 `poleHint` 是根节点指向提示点的向量。投影减法先去掉沿目标轴的分量，剩下的方向决定肘部朝哪一侧弯曲；代码直接给出中间关节位置。根与目标重合时目标轴本身没有定义，先保留上一有效轴或参考姿态轴，再进入计算。上一帧弯曲方向也要重新投影到当前垂直平面，接近零时按参考姿态选取备用轴。最后由每根骨的参考长轴到新骨方向求旋转，长轴上的扭转继承动画或单独限制。
 
-下面是一段 C++ 参考实现，输入同一模型空间下骨骼参考单位长轴 `refAxis`、求解后的目标单位骨方向 `newDir`、备用弯曲单位轴 `bendFallback` 与绕长轴扭转角 `twistRad` 及限幅 `maxTwistRad`（单位：弧度），在处理同向与 180° 反向退化后还原关节四元数并限制扭转范围：
+### 骨轴旋转还原与扭转限制
+
+位置求出之后需把骨骼从参考长轴旋到新骨方向。先用 C++ 最小参考实现处理 Swing 摆动旋转：输入模型空间归一化参考长轴 `a`、目标骨方向 `b` 与备用弯曲轴 `bendFallback`，在同向重合与 180° 反向共线退化分支下稳定求取最短摆动四元数：
 
 ```cpp
+// @title: 求取参考长轴到新骨方向的 Swing 四元数并处理反向共线退化 | C++ 最小参考实现
 struct Quat { float x, y, z, w; };
 Quat QuatFromAxisAngle(Vec3 axis, float rad);
 Quat QuatMul(Quat a, Quat b);
@@ -212,25 +241,33 @@ Quat QuatNormalize(Quat q);
 Vec3 Cross(Vec3 a, Vec3 b);
 float Dot(Vec3 a, Vec3 b);
 
-Quat RecoverBoneRotationWithTwistClamp(
-    Vec3 refAxis, Vec3 newDir, Vec3 bendFallback,
-    float twistRad, float maxTwistRad)
+Quat ComputeSwingRotation(Vec3 a, Vec3 b, Vec3 bendFallback)
 {
-    Vec3 a = SafeNormalize(refAxis, Vec3{1.0f, 0.0f, 0.0f});
-    Vec3 b = SafeNormalize(newDir, a);
     float cosTheta = std::clamp(Dot(a, b), -1.0f, 1.0f);
-
-    Quat swing{0.0f, 0.0f, 0.0f, 1.0f};
+    if (cosTheta >= 0.9999f)
+        return Quat{0.0f, 0.0f, 0.0f, 1.0f};
     if (cosTheta < -0.9999f) {
         // 反向共线时最小旋转轴退化，投影弯曲提示作为 180° 旋转轴
         Vec3 perp = Sub(bendFallback, Scale(a, Dot(bendFallback, a)));
         Vec3 fallback = (std::fabs(a.x) < 0.9f) ? Vec3{1.0f, 0.0f, 0.0f} : Vec3{0.0f, 1.0f, 0.0f};
         Vec3 axis = SafeNormalize(perp, SafeNormalize(Cross(a, fallback), Vec3{0.0f, 1.0f, 0.0f}));
-        swing = QuatFromAxisAngle(axis, 3.14159265f);
-    } else if (cosTheta < 0.9999f) {
-        Vec3 axis = SafeNormalize(Cross(a, b), bendFallback);
-        swing = QuatFromAxisAngle(axis, std::acos(cosTheta));
+        return QuatFromAxisAngle(axis, 3.14159265f);
     }
+    Vec3 axis = SafeNormalize(Cross(a, b), bendFallback);
+    return QuatFromAxisAngle(axis, std::acos(cosTheta));
+}
+```
+
+把 Swing 对齐与长轴 Twist 分离后，方向奇异退化不会影响扭转限制逻辑；以下片段输入原始参考轴 `refAxis`、目标骨方向 `newDir`、备用弯曲轴 `bendFallback` 以及长轴扭转角 `twistRad` 与上限 `maxTwistRad`（单位：弧度），输出带扭转限幅的完整关节四元数：
+
+```cpp
+// @title: 组合 Swing 旋转与限幅后的长轴 Twist 还原骨骼四元数 | C++ 最小参考实现
+Quat RecoverBoneRotationWithTwistClamp(
+    Vec3 refAxis, Vec3 newDir, Vec3 bendFallback, float twistRad, float maxTwistRad)
+{
+    Vec3 a = SafeNormalize(refAxis, Vec3{1.0f, 0.0f, 0.0f});
+    Vec3 b = SafeNormalize(newDir, a);
+    Quat swing = ComputeSwingRotation(a, b, bendFallback);
 
     float clampedTwist = std::clamp(twistRad, -std::fabs(maxTwistRad), std::fabs(maxTwistRad));
     Quat twist = QuatFromAxisAngle(a, clampedTwist);

@@ -23,7 +23,7 @@ $$
 - Dispatch Thread ID：整个 Dispatch 中的全局位置；
 - Group Index：把 Group 内三维索引压成一维。
 
-例如组大小为 $(8,8,1)$，组坐标为 $(2,1,0)$，组内坐标为 $(3,4,0)$，全局坐标就是 $(19,12,0)$。对应的组内一维索引为 $3+8\times4=35$，与全局纹理行跨度无关。把Group Index当作全局地址，会让不同组写入同一批像素。
+例如组大小为 (8, 8, 1)、组坐标为 (2, 1, 0)、组内坐标为 (3, 4, 0) 时，全局坐标就是 (19, 12, 0)；对应的组内一维索引为 $3 + 8 \times 4 = 35$，与全局纹理行跨度无关。把 Group Index 当作全局地址，会让不同组写入同一批像素。
 
 计算纹理时通常要做边界判断，因为 Dispatch 尺寸经常向上取整到 Group 大小。
 
@@ -33,13 +33,14 @@ $$
 groupCount=\left\lceil\frac{elementCount}{threadCountPerGroup}\right\rceil
 $$
 
-`numthreads` 决定编译后 Kernel 的组内线程布局，运行时不能直接修改。不同 Kernel 可以使用不同 Group Size。选择 64、128、256 或二维 `8x8` 只是候选起点，需要结合目标 GPU 的 Wave 宽度、寄存器、共享内存和访问模式实测。
+`numthreads` 决定编译后 Kernel 的组内线程布局，运行时不能直接修改。不同 Kernel 可以使用不同 Group Size。选择 64、128、256 或二维 8×8 只是候选起点，需要结合目标 GPU 的 Wave 宽度、寄存器、共享内存和访问模式实测。
 
 #### 最小 Dispatch
 
-下面的 Kernel 一一对应输入和输出像素。CPU 对尺寸向上取整，因此 Shader 必须处理边缘线程：
+以下 HLSL 机制片段以只读纹理 `InputTexture`（`t0`）与常量尺寸 `OutputSize`（`b0`，单位：像素）为输入，向 `OutputTexture`（`u0`）写出逐像素复制结果；CPU 按组尺寸向上取整提交，边缘越界线程须提前返回：
 
 ```hlsl
+// @title: 带越界保护的二维纹理复制核 | HLSL 机制片段
 Texture2D<float4> InputTexture : register(t0);
 RWTexture2D<float4> OutputTexture : register(u0);
 
@@ -52,6 +53,7 @@ cbuffer DispatchParams : register(b0)
 [numthreads(8, 8, 1)]
 void CopyKernel(uint3 id : SV_DispatchThreadID)
 {
+    // CPU 向上取整提交组数，越界线程直接返回
     if (any(id.xy >= OutputSize))
         return;
 
@@ -59,7 +61,11 @@ void CopyKernel(uint3 id : SV_DispatchThreadID)
 }
 ```
 
+CPU 宿主侧以纹理宽高 `width`、`height`（单位：像素）为输入，按每组 8×8 线程计算向上取整的组数并提交二维 `Dispatch`：
+
 ```cpp
+// @title: 按 8×8 线程组向上取整提交二维 Dispatch | C++ 宿主片段
+// 采用商与余数做上取整，避免 width + 7 整数溢出
 uint groupsX = width / 8 + (width % 8 != 0);
 uint groupsY = height / 8 + (height % 8 != 0);
 commandList.Dispatch(groupsX, groupsY, 1);
@@ -140,6 +146,7 @@ UAV/Storage Resource 支持无序读写。多个线程写同一地址会产生 R
 以下是“组内共享原子聚合 + 组首线程单次全局原子分配”的 HLSL 机制片段：输入线程全局编号 `dtid.x`，各线程在 `groupshared` 内完成局部槽位分配，再由 `lane == 0` 统一向间接绘制参数缓冲 `DrawArgs`（偏移 4 字节对应 `InstanceCount`）申请基址，降低全局 UAV 竞争次数。
 
 ```hlsl
+// @title: 组内共享原子聚合与组首全局偏移分配 | HLSL 机制片段
 RWStructuredBuffer<uint> VisibleInstances : register(u0);
 RWByteAddressBuffer DrawArgs : register(u1); // [0]=IndexCount, [4]=InstanceCount
 groupshared uint s_GroupCount;
@@ -205,6 +212,8 @@ Append/Consume Buffer 的计数器属于资源状态，不会因新一帧自动�
 6. 结果留在 GPU 继续消费，或按需要异步回读；
 7. Fence 确认 GPU 执行完毕且解除占用后，才能复用或释放资源。
 
+下面的流程图串联了从资源创建、组内同步、跨阶段屏障到异步回读与 Fence 回收的完整生命周期，观察其中 Shader 组内屏障与 API 跨阶段屏障的职责边界：
+
 ```mermaid
 flowchart LR
     Create["CPU 创建 Buffer / Texture\n(容量、格式、访问标志)"] --> Bind["绑定 Kernel、常量\n与 SRV / UAV"]
@@ -216,6 +225,7 @@ flowchart LR
     NextPass --> Fence["Fence 确认 GPU 释放占用\n安全复用或销毁资源"]
     Readback --> Fence
 ```
+*Fig. 01 · 流程图：Compute Shader 从 CPU 资源创建、线程组执行、跨阶段 API Barrier 到异步回读与 Fence 回收的生命周期。*
 
 同一资源先被 UAV 写入、再作为 SRV、Indirect Argument 或 Copy Source 使用时，需要匹配 API 的状态转换和内存可见性。Shader 内的 Group Barrier 作用域仅覆盖单个 Thread Group，Dispatch 之间的跨组依赖须由 API Barrier 协调。
 
@@ -230,10 +240,10 @@ flowchart LR
 以下 HLSL 机制片段演示带 1 项右侧 Halo 的一维分块共享内存加载与同步流程：输入为一维只读标量数组 `InputData`（元素总数 `ElementCount`），每组 64 个线程在一致控制流中先装入本组数据及右邻 Halo 并执行组屏障，再统一读取 `s_Tile[lane]` 与 `s_Tile[lane + 1]` 写出相邻均值。
 
 ```hlsl
+// @title: 带右侧 Halo 的一维共享内存均值滤波 | HLSL 机制片段
 StructuredBuffer<float>   InputData  : register(t0);
 RWStructuredBuffer<float> OutputData : register(u0);
 cbuffer FilterParams : register(b0) { uint ElementCount; uint3 _FilterPad; };
-
 groupshared float s_Tile[65]; // 64 个本组元素 + 1 个右邻 Halo 槽位
 
 [numthreads(64, 1, 1)]
@@ -245,18 +255,13 @@ void AverageWithHalo(uint3 gid : SV_GroupID, uint lane : SV_GroupIndex)
 
     // 组内末线程额外加载跨组右邻 Halo，数组尾部夹取至末元素
     if (lane == 63u)
-    {
-        uint haloIdx = min(globalIdx + 1u, lastIdx);
-        s_Tile[64] = (ElementCount > 0u) ? InputData[haloIdx] : 0.0;
-    }
+        s_Tile[64] = (ElementCount > 0u) ? InputData[min(globalIdx + 1u, lastIdx)] : 0.0;
 
     // 组内全部线程（含越界线程）统一到达屏障，保证执行与共享内存同步
     GroupMemoryBarrierWithGroupSync();
 
     if (globalIdx < ElementCount)
-    {
         OutputData[globalIdx] = 0.5 * (s_Tile[lane] + s_Tile[lane + 1u]);
-    }
 }
 ```
 

@@ -13,7 +13,7 @@
 
 GPU Vertex Buffer 通常没有 Houdini 这种分层。导出器要把所需属性摊平成顶点记录。在传统单索引顶点输入中，同一位置对应的法线、切线、UV或颜色不同，就需要不同顶点记录。Vertex Pulling可分别索引属性，属于另一种数据布局。当材质边界仅划分独立 Draw 且边界两侧顶点属性相同时，这些顶点仍可共享同一份顶点记录。
 
-因此引擎导入后的 Vertex Count 通常高于 DCC 显示的点数。检查资源预算时应直接以导入后的 Vertex Count 为准，避免仅参考建模软件里的面数。
+因此引擎导入后的 Vertex Count 通常高于 DCC 显示的点数。检查资源预算时应直接以导入后的 Vertex Count 为准，避免仅参考建模软件里的面数。下面的流程图追踪了 DCC 分层几何从面角展开到 GPU 内存托管的处理过程，请重点关注顶点布局分流与环形缓冲同步两个工程决策点。
 
 ```mermaid
 flowchart LR
@@ -26,12 +26,14 @@ flowchart LR
     Order --> Upload["GPU Buffer 托管\n静态只读或飞行帧环形区 + Fence"]
     Upload --> Contract["场景契约校验\nBounds、Submesh、Socket 与碰撞体"]
 ```
+*Fig. 01 · 流程图：DCC 几何展开为交错或分离顶点布局、索引重排及 GPU Buffer 托管与契约校验过程。*
 
 ### 面角属性展开
 
-导出器按图元的每个面角读取最终属性，构造完整键 `(position, normal, tangent, uv, color, skin...)`。哈希表中已有相同键时复用索引，否则追加顶点记录。只以位置作为键会把UV缝和硬边错误焊接；对浮点使用容差合并则可能改变遮罩、蒙皮或边界，应先定义允许误差再量化。
+导出器按图元的每个面角读取最终属性，构造完整键 `(position, normal, tangent, uv, color, skin...)`。哈希表中已有相同键时复用索引，否则追加顶点记录。只以位置作为键会把UV缝和硬边错误焊接；对浮点使用容差合并则可能改变遮罩、蒙皮或边界，应先定义允许误差再量化。下面伪代码输入已完成空间转换与编码的三角形面角属性序列 `triangleCorners`，输出去重后的顶点列表 `vertices` 与索引列表 `indices`：
 
 ```text
+# @title: 按完整编码属性键展开并去重面角顶点 | 机制伪代码
 vertices = []; indices = []; lookup = {}
 for corner in triangleCorners:
     key = 完整的已转换、已编码顶点属性
@@ -69,6 +71,7 @@ Vertex Buffer 以固定步长保存 Position、Normal、Tangent、UV、Color、B
 下面的交错结构把位置、压缩法线和半精度 UV 放在一个 20 字节记录中。Input Layout 的偏移应分别为 0、12、16：
 
 ```cpp
+// @title: 定义 20 字节交错顶点结构与编译期偏移断言 | C++ 机制片段
 struct VertexGPU
 {
     float position[3];
@@ -96,6 +99,7 @@ static_assert(sizeof(VertexGPU) == 20);
 下面的环形写入只说明范围与同步契约。`writeOffset` 指向当前帧拥有的区间，写入字节数不能跨过分配边界：
 
 ```cpp
+// @title: 使用显式异步标志向环形缓冲写入动态顶点 | C++ OpenGL 机制片段
 void* dst = glMapBufferRange(
     GL_ARRAY_BUFFER, writeOffset, byteCount,
     GL_MAP_WRITE_BIT |
@@ -133,37 +137,38 @@ GPU 处理一个索引后，会短暂缓存 Vertex Shader 输出。如果后续�
 
 应按实际瓶颈选择，不存在对所有 Pass 都最优的唯一顺序。
 
-下面是一段 C++ 最小参考实现，输入 32 位三角形索引列表 `indices` 与固定缓存容量 `cacheSize`（槽位数），使用固定容量 LRU 模型统计缓存未命中次数与 ACMR，用于横向比较不同索引重排策略的局部性：
+下面是一段 C++ 最小参考实现，输入固定缓存容量 `cacheSize`（槽位数）与当前顶点索引 `idx`，维护 LRU 槽位队列并返回是否发生缓存未命中：
 
 ```cpp
+// @title: 更新固定容量 LRU 顶点缓存并返回是否未命中 | C++ 最小参考实现
 struct VertexCacheStats
 {
     uint32_t misses = 0;
     float    acmr = 0.0f;
 };
 
+bool AccessLruSlot(std::vector<uint32_t>& lru, size_t cacheSize, uint32_t idx)
+{
+    auto it = std::find(lru.begin(), lru.end(), idx);
+    if (it != lru.end()) { lru.erase(it); if (cacheSize > 0) lru.insert(lru.begin(), idx); return false; }
+    if (lru.size() == cacheSize && cacheSize > 0) lru.pop_back();
+    if (cacheSize > 0) lru.insert(lru.begin(), idx);
+    return true;
+}
+```
+
+确定单个顶点索引的缓存命中与淘汰规则后，遍历整份 32 位三角形索引列表 `indices` 累加未命中次数，并除以三角形总数得到 ACMR，用于横向比较不同索引重排策略的局部性：
+
+```cpp
+// @title: 统计索引序列的 Post-transform 缓存未命中与 ACMR | C++ 最小参考实现
 VertexCacheStats EvaluateLruPostTransformAcmr(
     const std::vector<uint32_t>& indices, size_t cacheSize)
 {
     std::vector<uint32_t> lru;
     lru.reserve(cacheSize);
     uint32_t misses = 0;
-
     for (uint32_t idx : indices)
-    {
-        auto it = std::find(lru.begin(), lru.end(), idx);
-        if (it != lru.end())
-        {
-            lru.erase(it);
-        }
-        else
-        {
-            ++misses;
-            if (lru.size() == cacheSize && cacheSize > 0) lru.pop_back();
-        }
-        if (cacheSize > 0) lru.insert(lru.begin(), idx);
-    }
-
+        if (AccessLruSlot(lru, cacheSize, idx)) ++misses;
     size_t triCount = indices.size() / 3;
     float acmr = (triCount > 0) ? (float)misses / (float)triCount : 0.0f;
     return { misses, acmr };
@@ -198,39 +203,46 @@ $$
 
 每次折叠更新邻接面和边候选，并拒绝面翻转、退化、非流形或被保护边界破坏。优先队列中的旧候选需要版本验证，不能在邻域变化后直接复用旧误差。
 
-下面是一段 C++ 机制片段，输入对称 4×4 二次误差矩阵的 10 个上三角系数 `q[10]`（按行存储 `q00..q03, q11..q13, q22..q23, q33`，长度单位平方）与边端点 `v0`、`v1`，先检测左上 3×3 矩阵行列式，在可逆时直接求解 `Ax = -b`，在奇异或病态时退化为比较端点与中点的最低误差位置：
+下面是一段 C++ 机制片段，输入对称 4×4 二次误差矩阵的 10 个上三角系数 `q[10]`（按行存储 `q00..q03, q11..q13, q22..q23, q33`，长度单位平方），先检测左上 3×3 矩阵行列式，在可逆时直接求解线性系统 `Ax = -b`：
 
 ```cpp
+// @title: 求值对称二次误差并在 3x3 可逆时解算最优折叠点 | C++ 机制片段
 struct Vec3 { float x, y, z; };
 
 float EvalQuadric(const float q[10], Vec3 p)
 {
     return q[0]*p.x*p.x + 2.0f*q[1]*p.x*p.y + 2.0f*q[2]*p.x*p.z + 2.0f*q[3]*p.x
-         + q[4]*p.y*p.y + 2.0f*q[5]*p.y*p.z + 2.0f*q[6]*p.y
-         + q[7]*p.z*p.z + 2.0f*q[8]*p.z + q[9];
+         + q[4]*p.y*p.y + 2.0f*q[5]*p.y*p.z + 2.0f*q[6]*p.y + q[7]*p.z*p.z + q[8]*p.z + q[9];
 }
 
+bool TrySolveLinearQem(const float q[10], Vec3& outOpt)
+{
+    float a00 = q[0], a01 = q[1], a02 = q[2], a11 = q[4], a12 = q[5], a22 = q[7];
+    float det = a00*(a11*a22 - a12*a12) - a01*(a01*a22 - a12*a02) + a02*(a01*a12 - a11*a02);
+    if (std::fabs(det) <= 1e-8f) return false;
+    float invDet = 1.0f / det, bx = -q[3], by = -q[6], bz = -q[8];
+    outOpt = {
+        ((a11*a22 - a12*a12)*bx + (a02*a12 - a01*a22)*by + (a01*a12 - a02*a11)*bz) * invDet,
+        ((a02*a12 - a01*a22)*bx + (a00*a22 - a02*a02)*by + (a01*a02 - a00*a12)*bz) * invDet,
+        ((a01*a12 - a02*a11)*bx + (a01*a02 - a00*a12)*by + (a00*a11 - a01*a01)*bz) * invDet
+    };
+    return true;
+}
+```
+
+当左上 3×3 矩阵行列式接近零（例如平坦面或单向折边缺少某一轴向约束）时，转而比较边端点 `v0`、`v1` 与中点的二次误差，返回最小误差位置与对应非负误差 `outError`：
+
+```cpp
+// @title: 带奇异矩阵回退的 QEM 边折叠最优位置选择器 | C++ 机制片段
 Vec3 SolveQemCollapsePosition(const float q[10], Vec3 v0, Vec3 v1, float& outError)
 {
-    float a00 = q[0], a01 = q[1], a02 = q[2];
-    float a11 = q[4], a12 = q[5], a22 = q[7];
-    float det = a00 * (a11 * a22 - a12 * a12)
-              - a01 * (a01 * a22 - a12 * a02)
-              + a02 * (a01 * a12 - a11 * a02);
-    if (std::fabs(det) > 1e-8f)
+    Vec3 opt{};
+    if (TrySolveLinearQem(q, opt))
     {
-        float invDet = 1.0f / det;
-        float bx = -q[3], by = -q[6], bz = -q[8];
-        Vec3 opt = {
-            ((a11*a22 - a12*a12)*bx + (a02*a12 - a01*a22)*by + (a01*a12 - a02*a11)*bz) * invDet,
-            ((a02*a12 - a01*a22)*bx + (a00*a22 - a02*a02)*by + (a01*a02 - a00*a12)*bz) * invDet,
-            ((a01*a12 - a02*a11)*bx + (a01*a02 - a00*a12)*by + (a00*a11 - a01*a01)*bz) * invDet
-        };
         outError = std::max(0.0f, EvalQuadric(q, opt));
         return opt;
     }
-    Vec3 mid = { 0.5f*(v0.x+v1.x), 0.5f*(v0.y+v1.y), 0.5f*(v0.z+v1.z) };
-    Vec3 candidates[3] = { v0, v1, mid };
+    Vec3 candidates[3] = { v0, v1, { 0.5f*(v0.x+v1.x), 0.5f*(v0.y+v1.y), 0.5f*(v0.z+v1.z) } };
     Vec3 best = v0;
     outError = std::max(0.0f, EvalQuadric(q, v0));
     for (int i = 1; i < 3; ++i)

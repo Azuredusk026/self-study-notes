@@ -1,8 +1,13 @@
 # PSO首次使用卡顿
 
-一个特效第一次出现时卡一下，再出现就正常，可能是资源加载，也可能是管线创建触发了驱动编译。PSO 调查把首次请求、编译完成与首次绘制分开记录，再判断缓存缺失、预热过晚还是组合覆盖不足。机制与缓存键见 [[13_渲染架构/Pipeline State Object]]。
+特效只在首次出现时卡顿。把资源加载、管线创建和首次绘制放在同一时间轴上，才能区分漏掉的管线组合和来不及完成的编译。
+
+例如场景需要 4 种管线配置，预热列表覆盖全部 4 种。第一次绘制时却只有 3 种创建完毕。
+覆盖率是 100%，就绪率只有 75%。还需确认缺少的那一种是否正是当前绘制要用的配置。缓存键的组成见 [[13_渲染架构/Pipeline State Object]]。
 
 ## 卡顿证据与缓存层次
+
+### 绘制配置与缓存层次
 
 同一着色器配上不同附件格式、样本数或顶点布局，会形成不同的完整管线状态。只预热材质名称无法证明这些组合都已准备。驱动还可能在创建或首次使用时完成设备相关工作，因此打包着色器字节码仅完成前端编译，无卡顿仍取决于完整状态组合与驱动侧准备是否就绪。
 
@@ -16,9 +21,12 @@
 
 冷启动需要建立哪些层，决定启动工作量；热缓存减少对应层的准备工作，取用阶段仍可能产生查询、反序列化或对象构造耗时。发布新着色器、修改状态或升级驱动，都可能再次触发准备。测试报告应写清清除了应用列表、驱动缓存还是内存对象，避免把不同条件都叫作“清缓存”。
 
+### 缓存键与设备兼容性
+
 下方 C++ 机制片段定义包含完整渲染状态与驱动兼容信息的 PSO 缓存键布局（着色器与顶点布局以 64 位稳定指纹表示，样本数与附件格式显式参与比较）：
 
 ```cpp
+// @title: 定义驱动兼容标记和管线状态键 | C++ 机制片段
 struct alignas(8) DriverCompatTag {
     uint32_t vendorId;
     uint32_t deviceId;
@@ -34,7 +42,12 @@ struct PsoStateKey {
     uint16_t colorAttachmentCount;
     uint16_t sampleCount;           // 例如 1 与 4 对应独立缓存项
     uint32_t rasterBlendDepthBits;  // 光栅化、深度模板与混合状态位掩码
+```
 
+把同一设备环境下的管线请求放在一起后，逐项核对参与管线创建的字段，避免仅凭着色器标识判断命中。
+
+```cpp
+// @title: 按静态状态字段比较管线配置 | C++ 机制片段
     bool operator==(const PsoStateKey& rhs) const {
         if (shaderBuildHash != rhs.shaderBuildHash || vertexLayoutHash != rhs.vertexLayoutHash ||
             depthStencilFormat != rhs.depthStencilFormat || colorAttachmentCount != rhs.colorAttachmentCount ||
@@ -56,6 +69,7 @@ struct PsoStateKey {
 下方 Python 参考实现演示构建期如何将运行采集的组合记录与当前构建的稳定着色器表合并、去重并剔除失效条目，同时输出覆盖审计统计：
 
 ```python
+# @title: 读取采集记录并准备构建期索引 | Python 机制片段
 from typing import Any
 
 def merge_pso_collections(captured_records: list[dict[str, Any]],
@@ -70,6 +84,12 @@ def merge_pso_collections(captured_records: list[dict[str, Any]],
             profile_filtered += 1
             continue
         shader_id = rec.get("shader_stable_id", "")
+```
+
+对照当前构建的有效着色器集合过滤记录。只有仍可解析的组合才参与去重和覆盖统计。
+
+```python
+# @title: 剔除失效组合并统计预热覆盖 | Python 机制片段
         if shader_id not in valid_shader_ids:
             unmapped_count += 1
             continue
@@ -97,10 +117,13 @@ Epic 的 PSO Precaching 文档区分组件与资源收集：资源自身仅掌�
 下面是应用层算法伪代码。两种准备系统的进度来自各自接口，工作总量在内容加载期间可能增长，因此界面不应把一个瞬时计数当作永久总量。
 
 ```text
+// @title: 在必需管线就绪后进入场景 | 伪代码
+// 加载中仍可能发现新组合。
 request required content and pipeline combinations
 while loading:
     update content loading progress
     collect newly requested pipeline work
+    // 进入场景前还要保证对象仍被持有。
     poll completion of required pipeline requests
     keep loading UI responsive
     if discoveryClosed and contentReady and allRequiredRequestsReadyAndRetained:
@@ -121,6 +144,8 @@ while loading:
 
 应用为每个完整PSO键维护一条请求记录，状态按`Missing→Queued→Creating→Ready`推进；创建错误进入`Failed`并保存错误码。再次请求同一键时，Queued或Creating返回同一请求，避免多个加载线程重复创建；Ready返回持有所有权的对象，使用者按GPU完成条件释放引用；Failed 按明确重试次数或回退策略处理，并与正常完成请求严格区分。缓存键的程序与状态字段见[[13_渲染架构/Pipeline State Object]]，记录里同时保存构建和目标设备兼容身份。
 
+沿排队和创建两个状态分别检查取消条件，再看已经就绪的管线在什么条件下会重新变成缺失。
+
 ```mermaid
 stateDiagram-v2
     [*] --> Missing
@@ -140,6 +165,8 @@ stateDiagram-v2
     Ready --> Missing : 无保留引用且被 LRU 回收
 ```
 
+*Fig. 01 · 机制示意图：管线创建成功后还要匹配设备和请求代次，最后一个保留引用释放后才允许淘汰。*
+
 首屏所需键集合在对应内容完成发现后封闭。进入场景的条件是这组键全部Ready，并且对应内容可用；只检查全局剩余数为零，可能把尚未发现的请求或已失败的请求误当作准备完成。需要在预算到期后继续时，渲染端对每次首用显式选择等待、占位或暂缓绘制，并记下键与发生时刻；后台创建完成后再在帧边界发布真实对象，避免记录命令期间替换仍在使用的对象。
 
 首屏集合还绑定内容发现代次、着色器构建身份和目标渲染配置。加载期间更换画质或热更新内容时，在加载入口递增发现代次，重新枚举必需键；进入场景的门控仅认当前代次集合的 Ready 状态。已经发出的旧任务按自己的键和设备引用结清，新集合只消费匹配自身版本的请求。集合封闭与进入场景的比较经过同一入口，避免检查全部就绪后才发现目标配置已经变化。
@@ -155,6 +182,7 @@ stateDiagram-v2
 下方 C++ 机制片段展示缓存锁内如何通过设备代次（`deviceGen`）、请求代次（`requestGen`）与保留引用计数（`retainCount`）协调就绪对象发布、强引用签发与 LRU 淘汰保护：
 
 ```cpp
+// @title: 校验编译回调的设备与请求代次 | C++ 机制片段
 enum class PsoState { Missing, Queued, Creating, Ready, Failed, Cancelled };
 
 struct PsoEntry {
@@ -175,6 +203,12 @@ bool PublishPso(PsoCache& cache, const PsoKey& key, uint64_t devGen,
     PsoEntry& e = it->second;
     if (e.state != PsoState::Creating || e.requestGen != reqGen) return false;
     if (e.waiters == 0) { e.state = PsoState::Cancelled; return false; }
+```
+
+回调仍属于当前请求且有等待者时，才把创建结果移入缓存。后续读取就绪对象时同步登记保留引用。
+
+```cpp
+// @title: 发布就绪对象并检查淘汰条件 | C++ 机制片段
     e.pipeline = std::move(compiled);
     e.deviceGen = devGen;
     e.state = PsoState::Ready;
@@ -210,15 +244,20 @@ Vulkan 提供管线缓存接口，缓存数据具有实现相关的兼容条件�
 
 底层 API 提供的缓存能力需要结合具体引擎后端的实现核实是否已启用。是否保存运行中新发现的数据、什么时候写盘、如何处理不兼容缓存，都属于具体实现。查目标版本的缓存写入与加载入口，再用实际文件变化和冷暖运行确认。
 
-## 复现与验收
+## 冷启动复现与验证
+
+### 固定设备和触发路线
 
 先冻结构建、设备、驱动、画质和路线。在可控测试环境清除指定缓存，记录冷启动准备时间、峰值内存和首次使用事件；同样条件重复运行，记录暖缓存差异。内容路线至少包含首次特效、画质切换、新阴影组合与场景切换。
+
+### 首次绘制前的事件归因
 
 每个尖峰对应一个假设：若请求在使用前从未出现，是覆盖问题；已请求但未完成，是时机或编译预算问题；已完成仍卡顿，则继续检查对象回收、驱动工作和资源加载。主线程或渲染线程出现等待只是现象，需要时间线指向具体工作。
 
 下方 C++ 机制片段按请求、编译完成、LRU 回收与首次绘制四类单调时间戳（单位：毫秒，负值表示未发生）对首用卡顿样本执行归因分类：
 
 ```cpp
+// @title: 记录首次绘制相关的时间戳与故障类型 | C++ 机制片段
 enum class HitchRootCause {
     CoverageMiss,           // 首次绘制前从未请求该完整键
     LatePrecompile,         // 已提前请求，但绘制发生时仍未完成
@@ -234,7 +273,12 @@ struct PsoEventTimelineMs {
     double firstDrawMs = -1.0;
     bool   compileFailed = false;
 };
+```
 
+将请求、完成与淘汰时刻都对齐到首次绘制。先单独处理编译失败，再根据事件顺序定位卡顿原因。
+
+```cpp
+// @title: 按事件先后区分预热缺失、迟到与淘汰 | C++ 机制片段
 HitchRootCause ClassifyFirstUseHitch(const PsoEventTimelineMs& ev) {
     if (ev.compileFailed)
         return HitchRootCause::CompileFailedFallback;

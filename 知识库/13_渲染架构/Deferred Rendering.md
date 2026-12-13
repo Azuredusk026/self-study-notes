@@ -1,6 +1,9 @@
 # Deferred Rendering
 
-几十盏灯照向同一个物体时，每盏灯都需要表面位置、法线和材质参数。Deferred Rendering把这份共同输入先保存到GBuffer，再让灯光读取它。几何与材质属性生成一次，影响表面的灯仍逐盏求值；能省下多少工作，要与写入和读取这些附件的成本一起计算。
+多盏灯照亮同一个像素时，延迟渲染先把可见表面的属性写到 GBuffer。后续光照可以共享这份输入，代价是要读写额外的附件。
+
+假设 4 个可见像素都受到 3 盏灯照射，每像素只存一份表面数据。几何阶段要留下 4 份记录。
+光照阶段仍有 4 × 3 = 12 对像素与光源需要求值。要减少这部分计算，还得排除照不到对应表面的灯。
 
 一帧里还有透明表面、几何边缘和不同的材质模型。它们暴露的是同一个问题：GBuffer究竟保存了哪些表面，后续通道怎样解释这些数据。我们沿几何写入、空间重建、光源消费和颜色合成追踪一条完整路径，再看多样本与移动端怎样改变资源组织。
 
@@ -24,11 +27,12 @@
 
 背景标记按整数值精确初始化。D3D11的`ClearRenderTargetView`接收浮点参数，指定整数位模式时采用覆盖目标的全屏绘制，像素着色器向Model输出`uint(0xFFFFFFFF)`。使用完整目标视口，关闭深度/模板测试、混合、裁剪矩形和Alpha-to-Coverage，开启Model通道写入，并用全开样本掩码覆盖全部样本。其他颜色附件和深度按表清理，再进行几何写入。相应API若提供保证该整数值的清理接口，可使用其整数路径。
 
-纹理的基础色采样若使用sRGB视图，采样器已把它解为线性值，再写入这里的UNORM附件；光照阶段按线性值读取。法线、粗糙度与金属度属于数值数据，采用线性视图。若把法线也做sRGB解码，`0.5`会变成另一个数，原本的零方向分量随之改变。格式和通道压缩的取舍见[[13_渲染架构/GBuffer布局]]。
+纹理的基础色采样若使用sRGB视图，采样器已把它解为线性值，再写入这里的UNORM附件；光照阶段按线性值读取。法线、粗糙度与金属度属于数值数据，采用线性视图。若把法线也做 sRGB 解码，0.5 会变成另一个数，原本的零方向分量随之改变。格式和通道压缩的取舍见[[13_渲染架构/GBuffer布局]]。
 
 以下HLSL机制片段接收已完成材质采样的值，输出与表中四个颜色附件对应。法线从对象空间进入观察空间之前，用对象到观察矩阵的逆转置变换，再归一化；法线贴图则先经正确的切线基底恢复。材质模型ID对一个图元保持离散，顶点接口使用`nointerpolation uint`。
 
 ```hlsl
+// @title: 将材质和几何属性分别写入 GBuffer 附件 | HLSL 机制片段
 struct GBufferOutput {
     float4 baseMetal : SV_Target0;
     float4 normalRoughness : SV_Target1;
@@ -55,11 +59,18 @@ GBufferOutput WriteGBuffer(float3 baseColor, float metallic,
 
 表面位置可以从深度还原，省去一个位置附件。本文固定Direct3D式约定：纹理UV原点在左上，NDC的X向右、Y向上，设备深度在`[0,1]`，矩阵按列向量计算。像素索引`(x,y)`对应UV为`((x+0.5)/W,(y+0.5)/H)`。逆投影矩阵必须是当前几何阶段投影矩阵的逆，包括本帧投影抖动。
 
+输入是像素中心的 UV 和设备深度，输出位置使用当前相机的视空间坐标。
+
 ```hlsl
+// @title: 在视空间重建表面位置 | HLSL 机制片段
+// 输入 UV 以左上角为原点。
 float3 ReconstructPositionVS(float2 uv, float deviceDepth)
+// 设备深度沿用投影矩阵的范围。
 {
+    // 纵轴翻转发生在逆投影之前。
     float4 positionH = mul(InvProjection,
         float4(uv.x*2.0-1.0, 1.0-uv.y*2.0, deviceDepth, 1.0));
+    // 齐次除法要求 w 非零。
     return positionH.xyz / positionH.w;
 }
 ```
@@ -70,7 +81,7 @@ float3 ReconstructPositionVS(float2 uv, float deviceDepth)
 
 可以只旋转相机检验这份契约。原本相同的法线与来光方向`(1,0,0)`，旋转后都成为`(0,1,0)`，点积仍为1。若只变换法线，拿它与世界空间来光`(1,0,0)`点积，结果变为0，固定物体就会随相机转动而变暗。空间错误由此直接落到两份输入上。
 
-## 光源消费与累加
+## 光源筛选与光照累加
 
 ### 材质解码与直接光照
 
@@ -91,8 +102,17 @@ $$a(d)=\frac{\left[\max(0,1-(d/r)^4)\right]^2}{\max(d^2,d_{min}^2)}.$$
 方向光可以用全屏三角形覆盖，每个有效表面计算一次该灯。有限范围点光若也全屏计算，大量片元最后只得到零，因此可以先画球形覆盖网格，缩小进入片元阶段的区域，再做精确范围判断：
 
 ```hlsl
-float3 toLight = lightPositionVS - surfacePositionVS;
-if (dot(toLight, toLight) >= lightRadius * lightRadius) discard;
+// @title: 丢弃点光范围外的片元 | HLSL 机制片段
+// 灯心与表面位置均在视空间。
+// 差向量从表面指向光源。
+float3 toLight = lightPositionVS -
+    surfacePositionVS;
+// 比较平方距离可以省去开方。
+// 半径和位置使用相同长度单位。
+if (dot(toLight, toLight) >=
+    lightRadius * lightRadius)
+    // 边界处按零贡献处理。
+    discard;
 ```
 
 覆盖网格只减少候选片元；场景点位于解析球内才接受。低面数球的三角面通常内接于球面，直接使用会漏掉边缘，所以网格须外接或保守放大。最容易核对的实现从全屏与解析判断开始，随后用相同求值替换为保守体积覆盖，逐像素比较两份贡献。
@@ -106,8 +126,16 @@ if (dot(toLight, toLight) >= lightRadius * lightRadius) discard;
 一份单位闭合锥体可以复用于不同灯。局部轴取`+Z`，锥尖位于原点，底面在`z=1`，N个底面顶点在单位圆上。本页距离截断半径为r，覆盖锥体取轴向长度`L=r`，外半角为`θ`，满足`0<θ<π/2`、`N≥3`。理想底面半径为`L*tan(θ)`；正N边形边中点离中心只有顶点半径的`cos(π/N)`倍，因此把顶点半径再除以这个余弦，才能外接理想圆。
 
 ```hlsl
-float outerRadius = axialLength * tan(outerHalfAngle) / cos(PI / sideCount);
+// @title: 计算外接多边形的底面半径 | HLSL 机制片段
+// 轴长使用对象空间单位。
+// 半角按弧度输入。
+float outerRadius = axialLength * tan(outerHalfAngle) /
+    cos(PI / sideCount);
+// 底面至少有三条边。
+// 余弦因子把内切半径换成外接半径。
 positionOS.xy *= outerRadius;
+// 基准锥体半径与高度均为 1。
+// XY 对应底面，Z 沿锥轴。
 positionOS.z *= axialLength;
 ```
 
@@ -115,7 +143,7 @@ positionOS.z *= axialLength;
 
 光体积片元的屏幕坐标用`SV_Position.xy/renderSize`得到。顶点阶段先除`w`再用默认透视插值传屏幕UV，会多引入一次透视校正，读取位置与实际片元不一致；用片元屏幕坐标或正确的齐次插值契约可以避免这类错位。
 
-### Tiled Deferred列表消费
+### Tiled Deferred 的光源列表读取
 
 小光体积很多时，逐灯Draw的提交与覆盖仍有成本。Tiled Deferred把屏幕分成16×16 Tile，提前给每块生成灯列表。光照Compute每像素读一次表面，再遍历对应列表；列表构建与光照之间有存储写入到Shader读取的可见性依赖，GBuffer颜色/深度写入到光照读取也有各自依赖。
 
@@ -158,6 +186,8 @@ MSAA让一个像素包含多个覆盖和深度样本。几何边缘的四个样�
 
 采用Vulkan传统Render Pass的一条明确路线是：子通道0把GBuffer作为颜色附件写入，子通道1把同一附件作为input attachment读取，HDR作为颜色附件输出；深度同样作为input attachment读取，光照片元的固定深度测试关闭，按深度重建表面。子通道依赖覆盖`COLOR_ATTACHMENT_OUTPUT/颜色写`和深度写入所在的`EARLY_FRAGMENT_TESTS|LATE_FRAGMENT_TESTS/深度模板写`，到`FRAGMENT_SHADER/INPUT_ATTACHMENT_READ`，并使用`BY_REGION`表达帧缓冲局部依赖。附件布局随引用从颜色/深度写入布局转成对应只读布局。执行先后和内存可见性都满足以后，光照才可以消费几何结果。
 
+沿几何通道的两个出口看光照阶段如何取得同一像素的表面数据。下方的片上读取路径取决于设备和渲染通道的组织方式。
+
 ```mermaid
 flowchart LR
     Geo["不透明几何 Pass\n(写 4 张 GBuffer + Depth)"]
@@ -172,6 +202,8 @@ flowchart LR
     Geo -->|"移动端片上子通道路径"| SubDep --> SubL --> Trans
     Trans --> Res
 ```
+
+*Fig. 01 · 架构图：示例中的独立计算通道和子通道分别读取 GBuffer，透明层在不透明光照完成后合成。*
 
 input attachment 仅读取当前片元坐标对应的片上输入值，区别于支持任意UV偏移的邻域纹理采样。GBuffer若仅在当前Render Pass内部使用，可配置瞬态用途、合适的延迟分配内存及结束时丢弃；HDR则存储供后处理使用。需要下一阶段采样深度、法线或其他GBuffer时，应为相关附件保留存储操作以维持资源有效。
 
@@ -189,7 +221,7 @@ Khronos的[subpasses样例](https://docs.vulkan.org/samples/latest/samples/perfo
 
 新模型接入依次核对写入Pass、附件格式、解码、分类与求值分支，最后在不同灯数、MSAA边缘与透明材质上检查一致性。引擎接口可能通过扩展API或源码提供这些位置，版本相关入口见[[22_渲染引擎实现/引擎渲染扩展导读]]。特殊材质选择独立Forward绘制时，还要从GBuffer光照中排除其重复贡献，并处理正确的深度和绘制顺序。
 
-## 成本与实现检查
+## 成本与结果验证
 
 ### 带宽与工作量
 
@@ -216,12 +248,13 @@ Forward也可以一次绘制后循环多灯，因此对比前向与延迟路径�
 
 从仓库根目录运行：
 
-```powershell
-python -B 知识库/examples/mechanism_chain/deferred/test_reference.py
-dxc -T ps_6_0 -E GBufferPS 知识库/examples/mechanism_chain/deferred/Deferred.hlsl -Fo "$env:TEMP/kb-chain-deferred-gbuffer.dxil"
-dxc -T cs_6_0 -E LightingCS 知识库/examples/mechanism_chain/deferred/Deferred.hlsl -Fo "$env:TEMP/kb-chain-deferred-lighting.dxil"
-dxc -T ps_6_0 -E LightingMSPS 知识库/examples/mechanism_chain/deferred/Deferred.hlsl -Fo "$env:TEMP/kb-chain-deferred-msaa.dxil"
-```
+`python -B 知识库/examples/mechanism_chain/deferred/test_reference.py`
+
+`dxc -T ps_6_0 -E GBufferPS 知识库/examples/mechanism_chain/deferred/Deferred.hlsl -Fo "$env:TEMP/kb-chain-deferred-gbuffer.dxil"`
+
+`dxc -T cs_6_0 -E LightingCS 知识库/examples/mechanism_chain/deferred/Deferred.hlsl -Fo "$env:TEMP/kb-chain-deferred-lighting.dxil"`
+
+`dxc -T ps_6_0 -E LightingMSPS 知识库/examples/mechanism_chain/deferred/Deferred.hlsl -Fo "$env:TEMP/kb-chain-deferred-msaa.dxil"`
 
 CPU参考的8项检查以手算输入覆盖Y轴、齐次除法、位置与方向变换、模型分派、透明顺序、无效平均法线和背景样本；它们支持这些数值关系。三个HLSL入口已实际通过DXC编译，完整引擎接入、绘制状态、逐样本画面与设备带宽仍需按上述场景观测。编译证明代码类型与入口合法，逐样本覆盖、附件绑定与混合关系仍由接入场景检查。
 

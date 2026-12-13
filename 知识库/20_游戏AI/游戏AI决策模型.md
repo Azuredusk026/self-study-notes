@@ -1,6 +1,10 @@
 # 游戏AI决策模型
 
-游戏AI决策连接事实、目标选择、计划和动作执行。守卫从巡逻进入交战，受伤后撤退；读者可以沿下面的路线理解这次决定怎样取得资源、停止旧动作并恢复未完成请求。
+守卫受伤后已经决定撤退，却还在向敌人移动。排查时要分别核对决策选中的目标、行为树正在执行的步骤和移动器的实际所有者。
+
+假设守卫同一轮收到 2 条消息，分别为接近完成和受伤。若先处理受伤，调度器会发起取消，此时迟到的完成回执只能结清旧动作。
+
+因此还原一次决策，除了记录这 2 条消息，还要保存消费顺序、当时的目标以及动作实例编号。
 
 | 专题 | 主要职责 |
 |---|---|
@@ -11,7 +15,9 @@
 | [[20_游戏AI/计划终态与重规划]] | 计划结束或站位失效后怎样续行并限制重复失败。 |
 | [[20_游戏AI/决策日志与恢复]] | 决策与世界效果如何登记、去重并在退出后恢复。 |
 
-先读动作身份与交接，再读状态机和行为树；需要目标选择时进入评分与规划，组合多个模型时继续阅读计划提交与终态处理；持久化需求进入日志与恢复。下列章节提供各机制的直接入口。
+针对仍在追击的守卫，动作账本能定位持有移动器的实例，状态机能说明它是否已开始退出，日志则用来还原两条消息的先后顺序。
+
+顺着实线追踪撤退目标如何变成移动请求，再看执行失败时返回规划器和返回模式选择的两条路径。
 
 ```mermaid
 flowchart TD
@@ -27,9 +33,12 @@ flowchart TD
     Ledger -.->|"全局序号日志 L 与纪元恢复"| Log["有序提交日志与崩溃恢复\n(决策日志与恢复)"]
 ```
 
+*Fig. 01 · 架构图：守卫从黑板快照选定目标，经计划提交和行为树执行，依据回执决定续行或重规划。*
+
 以下最小机制片段概括单一调度器单轮决策的统一推进契约（每轮基于同一只读快照完成回执消费、目标裁决、模式切换与单次提交）：
 
 ```cpp
+// @title: 在同一快照上处理回执、选择目标并提交决策 | C++ 机制片段
 struct RoundCommit {
     uint64_t roundId;
     uint64_t eventCursor;
@@ -77,6 +86,7 @@ RoundCommit runDecisionRound(NpcDecisionState& npc, const FrozenEventBatch& batc
 以下机制片段描述动作执行身份与独占资源所有权账本的数据布局及冲突接纳判定（输入为命令身份 `cmdId`、模式实例与资源位掩码 `ResourceMask`）：
 
 ```cpp
+// @title: 用资源位掩码描述动作的独占需求 | C++ 机制片段
 enum ResourceBit : uint32_t {
     ResLocomotion = 1u << 0, // 移动与路径跟随控制权
     ResWeapon     = 1u << 1, // 武器开火与换弹动作权
@@ -90,7 +100,12 @@ struct ActionIdentity {
     uint64_t instId;       // 宿主接纳后分配的唯一运行实例 ID
     uint32_t resourceMask; // 本实例独占的资源位集合
 };
+```
 
+将掩码中请求的每个资源位与当前所有者逐项比对。任一独占资源存在冲突，整条请求就要等待。
+
+```cpp
+// @title: 逐项核对动作所需资源的占用状态 | C++ 机制片段
 struct ResourceLedger {
     uint64_t ownerBySlot[3] = {0, 0, 0}; // 0 表示该资源槽当前空闲
 
@@ -177,6 +192,7 @@ struct ResourceLedger {
 以下参考实现展示候选计划采用入口的身份对齐、读集版本核验与原子安装逻辑（输入为当前模式规划上下文、异步返回的候选计划与最新黑板只读快照）：
 
 ```cpp
+// @title: 记录计划候选的来源与有序步骤 | C++ 机制片段
 enum class AdoptStatus { Adopted, StaleIdentity, ReadSetMismatch, WaitingCapacity };
 
 struct ReadSetEntry { uint32_t factKey; uint64_t observedVersion; };
@@ -187,7 +203,12 @@ struct PlanCandidate {
     std::vector<ReadSetEntry> readSet;
     std::vector<uint32_t> atomicSteps;
 };
+```
 
+调度器用当前模式和最新快照复查候选身份及输入版本。条件仍成立且有可用资源时，再一次性安装计划。
+
+```cpp
+// @title: 校验候选计划并提交执行状态 | C++ 机制片段
 AdoptStatus tryAdoptPlan(ModePlanContext& ctx, const PlanCandidate& cand,
                          const WorldSnapshot& snap, bool resourcesFree) {
     if (cand.modeInstId != ctx.modeInstId || cand.planGen != ctx.planGen) {
@@ -251,5 +272,5 @@ AdoptStatus tryAdoptPlan(ModePlanContext& ctx, const PlanCandidate& cand,
 
 ## 参考资料
 
-- [Epic Behavior Tree Node Reference：Decorators](https://dev.epicgames.com/documentation/en-us/unreal-engine/unreal-engine-behavior-tree-node-reference-decorators)：Observer Aborts的Self与Lower Priority语义；具体实现随引擎版本核对。
+- [Epic Behavior Tree Node Reference：Decorators](https://dev.epicgames.com/documentation/en-us/unreal-engine/unreal-engine-behavior-tree-node-reference-decorators)：Observer Aborts的Self与Lower Priority语义。具体实现随引擎版本核对。
 - [Orkin：Three States and a Plan](https://www.gamedevs.org/uploads/three-states-plan-ai-of-fear.pdf)：GOAP动作前提与效果原始实践。

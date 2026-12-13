@@ -1,6 +1,9 @@
 # Tiled与Clustered光源剔除
 
-让每个像素遍历场景所有灯，很多计算只是排除根本照不到它的光源。Tiled和Clustered先把灯分配给屏幕区域或三维簇，材质只读取本区域的列表。列表必须保守且有容量规则，否则一次溢出或深度范围遗漏就会让灯光消失。
+镜头移到灯光密集的街口，墙面突然少了一块亮斑。先检查光源列表有没有溢出，再核对深度切片是否覆盖了该片元。
+
+假设同一个屏幕块里有 2 盏近灯和 3 盏远灯，近灯只照近墙，远灯只照远墙。二维列表要保留全部 5 盏。
+再按深度分成 2 个簇，近墙的片元就只需要检查 2 盏。若某盏灯跨过分界，两边的列表都要保留它。
 
 ## Clustered Rendering
 
@@ -16,7 +19,7 @@ $$
 \text{lights} = \text{mask}_{XY} \;\&\; \text{mask}_{Z}
 $$
 
-若每个单元都使用相同长度的固定位掩码，这种分离将掩码个数从 $N_x \times N_y \times N_z$ 降到 $N_x \times N_y + N_z$。每份掩码占 $4\lceil L/32\rceil$ 字节，其中 L 是灯光总数；可变长度列表的内存占用取决于实际落入各单元的候选光源总数，需结合场景光源分布单独核算。代价是求交结果偏保守——某盏灯可能同时命中某个 Tile 和某个 Bin，实际却不在两者的交叉区域内。
+若每个单元都使用相同长度的固定位掩码，这种分离将掩码个数从 $N_x \times N_y \times N_z$ 降到 $N_x \times N_y + N_z$。每份掩码占 $4\lceil L/32\rceil$ 字节，其中 L 是灯光总数；可变长度列表的内存占用取决于实际落入各单元的候选光源总数，需结合场景光源分布单独核算。代价是求交结果偏保守。某盏灯可能同时命中某个 Tile 和某个 Bin，实际却不在两者的交叉区域内。
 
 分离能减少掩码的存储与构建工作，同时增加着色阶段的假阳性灯光。收益取决于灯数、覆盖范围、深度分布和每盏灯的着色成本，需要分别计时构建与最终着色。
 
@@ -46,6 +49,7 @@ $$
 下方 HLSL 机制片段演示着色阶段如何对多字 XY Tile 掩码与 Z Bin 掩码求交并逐位遍历候选光源（输入像素坐标 `pixel`、视空间正深度 `viewZ` 与相机近远平面距离，单位均为米）：
 
 ```hlsl
+// @title: 从像素位置与观察深度定位两组光源掩码 | HLSL 机制片段
 StructuredBuffer<uint> _XYTileMasks; // [tileLinearIdx * wordCount + word]
 StructuredBuffer<uint> _ZBinMasks;   // [binIdx * wordCount + word]
 
@@ -64,6 +68,12 @@ float3 ShadeWithSplitBitmasks(uint2 pixel, float viewZ, uint2 tileSize,
     uint tileIdx = tile.y * tileCount.x + tile.x;
     uint binIdx = ComputeZBin(viewZ, nearZ, farZ, binCount);
     float3 radiance = 0.0f;
+```
+
+两组掩码必须使用相同的灯光编号。按字求交后，逐位取出同时命中平面分块与深度分箱的灯。
+
+```hlsl
+// @title: 遍历掩码交集并累加局部光照 | HLSL 机制片段
     for (uint w = 0u; w < wordCount; ++w)
     {
         uint mask = _XYTileMasks[tileIdx * wordCount + w] & _ZBinMasks[binIdx * wordCount + w];
@@ -85,6 +95,7 @@ float3 ShadeWithSplitBitmasks(uint2 pixel, float viewZ, uint2 tileSize,
 这在光照剔除中很典型：把屏幕切成 Tile、视锥深度切成 Bin，分别预计算各自影响的灯光集合，着色时两个掩码求交即可：
 
 ```hlsl
+// @title: 将屏幕分块的候选灯写入位掩码 | HLSL 机制片段
 RWTexture2D<uint> _XYLightMaskMap; // 资源格式为 R32_UINT
 
 // 下列主体位于每个 Tile 对应的计算着色器调用中。
@@ -103,9 +114,12 @@ _XYLightMaskMap[globalId.xy] = tileLightMask;
 
 ## 簇索引与列表构建
 
+### 屏幕坐标与深度切片
+
 透视相机可以用对数深度切片，输入是沿相机前向轴测得的正视空间深度和相机 near/far。均匀屏幕分块决定 XY，深度切片决定 Z，三者组成列表索引。
 
 ```hlsl
+// @title: 按对数深度切片计算三维簇索引 | HLSL 机制片段
 uint DepthSlice(float viewDistance)
 {
     float safeDistance = clamp(viewDistance, nearPlane, farPlane);
@@ -123,9 +137,13 @@ uint ClusterIndex(uint2 pixel, float viewDistance)
 
 前提是 `nearPlane > 0`、`farPlane > nearPlane`、tileSize、分块和切片数量非零，输入深度及平面参数有限，比例与对数运算处于有效浮点范围。sliceCount不超过2的24次方，簇总数及线性索引可用32位无符号整数表示，索引缓冲容量覆盖实际总数。构建端与读取端使用相同的索引规则。灯光与簇相交测试要保守，列表溢出要有显式回退。只有不透明深度范围的分块列表可能漏掉透明表面的灯，需要单独处理其范围。
 
+### 列表分配与溢出处理
+
 例如三个簇的候选数为[2,0,3]，独占前缀和得到起点[0,2,2]，总索引数为5。第三簇写区间[2,5)，第二簇为空，不占位置。若第三簇计数后场景又新增灯，填充端写4项就越过预分配范围；计数和填充必须使用同一冻结光源快照，或重新分配。
 
 两阶段列表构建可以先计数，再做前缀和分配区间，最后写灯索引。固定上限方案更简单，但灯光集中时容易溢出。算法选择应记录最大列表长度、构建时间和内存峰值。
+
+先比较计数和填充使用的光源快照，再看容量不足时着色器如何取得完整候选集。
 
 ```mermaid
 flowchart LR
@@ -141,6 +159,10 @@ flowchart LR
     Snap -.->|"同快照防止计数与填充失配"| Fill
     Fill -->|"容量超限"| Fall --> Shade
 ```
+
+*Fig. 01 · 流程图：逐簇计数后由前缀和分配索引区间，超出容量的簇改查完整光源表。*
+
+### 光源与簇的相交判定
 
 球形点光源的保守测试可以逐平面执行。平面法线指向簇内部且已归一化，球心 c 的有符号距离为 `dot(n,c)+d`；任一平面的距离小于 `-radius` 就可拒绝，全部通过则保留候选。通过只表示未被平面排除，允许边角假阳性。聚光灯可以先用保守包围球，再做可选锥体测试。
 

@@ -1,10 +1,15 @@
 # Unreal RDG Pass实现
 
-计算通道里确实写了纹理，结果却没显示出来，先看输出有没有被RDG的后续通道消费。RDG从参数结构读取资源关系，回调只负责执行具体工作。把输入、UAV、输出所有者和回调寿命说清以后，图才知道什么时候执行与回收。
+计算着色器写出了纹理，画面却没有变化。先查 RDG 参数里声明了哪些读写，再确认输出能否沿依赖传到最终颜色。
+
+假设有 2 个通道，计算通道把颜色从 A 写到 B，合成通道仍读取 A。此时 B 有 1 个写入者、0 个读取者。
+若 B 只在图内使用，写入也没有其他副作用，计算通道就可能被剔除。让合成通道读取 B，图中才出现这条依赖。
 
 ## 适用范围
 
 采用 UE5.4 RDG 官方文档的参数和 AddPass 模型，核对日期为 2026-10-22。示例为 Renderer 内部通道片段，Shader 类型注册、模块依赖和实际组数由项目提供。完整编译需对应版本源码环境。
+
+先从输出端反查哪些步骤使用了计算结果，再对照参数结构和执行回调，确认每次资源访问都已声明。
 
 ```mermaid
 flowchart LR
@@ -15,11 +20,14 @@ flowchart LR
     E --> O["输出出口\n(后续 Pass 消费 / QueueTextureExtraction)"]
 ```
 
+*Fig. 01 · 流程图：RDG 通过参数识别输入输出，编译后运行回调，结果由后续通道读取或提取到图外。*
+
 ## 计算通道示例
 
 输入与输出是 RDG 纹理，计算 Shader 的参数结构已声明对应 SRV/UAV。输出需要被后续通道读取或按引擎接口导出。
 
 ```cpp
+// @title: 绑定 RDG 纹理视图并调度计算通道 | C++ 机制片段
 FExampleCS::FParameters* parameters =
     graphBuilder.AllocParameters<FExampleCS::FParameters>();
 parameters->InputTexture = inputTexture;
@@ -38,9 +46,13 @@ FComputeShaderUtils::AddPass(
 
 ## 参数布局与线程覆盖
 
-以下是UE5.4风格的参数结构片段，放在`FGlobalShader`派生类型中。输入为单采样二维纹理，输出为支持UAV的浮点RGBA纹理；`Extent`使用像素单位，二者尺寸一致。模块、生成Shader类型与虚拟Shader路径注册仍由宿主提供。
+### 着色器参数声明
+
+以下是 UE5.4 风格的参数结构片段，放在`FGlobalShader`派生类型中。输入为单采样二维纹理，输出为支持UAV的浮点RGBA纹理；`Extent`使用像素单位，二者尺寸一致。模块、生成Shader类型与虚拟Shader路径注册仍由宿主提供。
 
 ```cpp
+// @title: 声明纹理参数并计算线程组数 | C++ 机制片段
+// 输出宽高以纹素为单位。
 BEGIN_SHADER_PARAMETER_STRUCT(FParameters, )
     SHADER_PARAMETER(FIntPoint, Extent)
     SHADER_PARAMETER_RDG_TEXTURE(Texture2D, InputTexture)
@@ -52,9 +64,12 @@ FIntVector groupCount = FComputeShaderUtils::GetGroupCount(
     parameters->Extent, FIntPoint(8, 8));
 ```
 
-与之对应的HLSL机制片段直接展开一次读写。它假设输入含有效颜色，输出每个像素只有一个写者，坐标不涉及滤波和UV缩放：
+### 线程组与有效像素
+
+与之对应的 HLSL 机制片段直接展开一次读写。它假设输入含有效颜色，输出每个像素只有一个写者，坐标不涉及滤波和UV缩放：
 
 ```hlsl
+// @title: 排除越界线程并写入缩放后的颜色 | HLSL 机制片段
 Texture2D<float4> InputTexture;
 RWTexture2D<float4> OutputTexture;
 int2 Extent;
@@ -73,9 +88,13 @@ void MainCS(uint3 tid : SV_DispatchThreadID)
 
 ## 参数、引用与执行回调
 
-设记录函数在CPU时刻0建立局部参数`strength=0.5`，时刻1返回，图在时刻2才执行回调。按引用捕获strength就指向已结束寿命的栈存储；按值把0.5放进图分配的参数，才使回调读取这次记录的值。长期共享对象同样存在并发写覆盖风险：若另一视图在时刻 1.5 将其改写为 0.8，本视图在时刻 2 执行时会读到串味参数。
+### 回调捕获与对象寿命
+
+设记录函数在 CPU 时刻0建立局部参数`strength=0.5`，时刻1返回，图在时刻2才执行回调。按引用捕获strength就指向已结束寿命的栈存储；按值把0.5放进图分配的参数，才使回调读取这次记录的值。长期共享对象同样存在并发写覆盖风险：若另一视图在时刻 1.5 将其改写为 0.8，本视图在时刻 2 执行时会读到串味参数。
 
 记录通道的函数返回以后，回调可能还没执行。若它按引用捕获了局部栈对象，执行时引用就可能失效。参数使用graph allocator，让内存覆盖图执行；其他数据按值捕获或交给明确的长期所有者。RHI资源也在RDG允许的执行范围解析。
+
+### 执行类型与队列
 
 `ERDGPassFlags::Compute`、Raster、Copy 与 AsyncCompute 表示执行类型。异步标记能否带来性能收益取决于实际资源依赖图是否允许重叠以及目标平台硬件支持。GPU 资源与 CPU 对象寿命仍要分别管理。
 
@@ -100,7 +119,7 @@ Raster 通道参数声明颜色与深度附件及 load/store，回调设置 view
 | 常见故障现象 | 典型根因 | RDG 诊断开关与验证手段 | 修复边界与契约要求 |
 |---|---|---|---|
 | 通道在 GPU 捕获中完全消失 | 输出无后续通道消费，且未注册外部出口或提取 | 检查图依赖图谱，临时关闭 RDG 剔除对照 | 接入真实消费者或 `QueueTextureExtraction`，保持外部指针存活至执行完毕 |
-| 纹理右侧或底边漏写 / 越界 | 线程组数量向下取整，或 HLSL 缺少边界裁剪 | 用 `17×9` 等非 8 整除尺寸及逐像素编号图测试 | 使用 `GetGroupCount` 向上取整并在核函数入口执行 `any(tid.xy >= Extent)` 返回 |
+| 纹理右侧或底边漏写 / 越界 | 线程组数量向下取整，或 HLSL 缺少边界裁剪 | 用 17×9 等非 8 整除尺寸及逐像素编号图测试 | 使用 `GetGroupCount` 向上取整并在核函数入口执行 `any(tid.xy >= Extent)` 返回 |
 | 回调读到悬空值或跨视图串味 | Lambda 按引用捕获局部栈变量或读取共享可变对象 | 审查 Lambda 捕获列表与 `AllocParameters` 分配 | 参数统一由图分配器持有，标量与状态快照按值捕获 |
 | 画面闪烁、脏数据或竞态撕裂 | 隐式访问未声明入参数结构，或跨帧历史未注册 | 分别关闭资源别名与 `AsyncCompute` 定位差异 | 所有 SRV/UAV/附件显式声明，跨帧历史用 `RegisterExternalTexture` 导入 |
 | 关键路径串行或显存峰值过高 | 参数声明过宽或残余无用资源延长寿命与屏障 | 观察 RDG Viewer 资源寿命条与自动 Barrier 分布 | 清理未使用的绑定字段，按实际读写阶段收窄访问声明 |

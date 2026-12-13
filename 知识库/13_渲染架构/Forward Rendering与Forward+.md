@@ -1,12 +1,17 @@
 # Forward Rendering与Forward+
 
-材质着色时逐盏灯计算很直接，灯一多，每个片元遍历的无关光源也变多。Forward+把筛灯提前，材质仍在前向阶段计算。先检查列表保守性和资源可见性，再看提交、像素和列表构建的总成本，才能判断这一步是否改善整帧。
+一面墙只被几盏灯照亮，着色器却逐盏检查整座房间的灯。Forward+ 先按空间划分候选光源，再让片元从所在区域取灯。
+
+假设同一个屏幕块内有 10 个片元，场景共有 8 盏灯。遍历全部光源需要检查 80 对片元与灯。
+若能保守地筛出 2 盏候选灯，着色阶段就只需检查 20 对。比较帧时间时还要计入列表构建和同步。
 
 ## Forward Rendering
 
 Forward 在绘制物体时直接计算光照并输出最终颜色。
 
-简化流程：
+### 材质与光照求值
+
+从光栅化后的片元开始看，材质和光照在同一阶段求值。Forward+ 改变的是这个阶段从哪里取得候选灯。
 
 ```mermaid
 flowchart LR
@@ -16,6 +21,8 @@ flowchart LR
     D --> E["Color"]
 ```
 
+*Fig. 01 · 流程图：前向路径在光栅化后直接计算表面颜色，供光照使用的灯列表可以预先构建。*
+
 优点：
 
 - 流程直接；
@@ -23,11 +30,15 @@ flowchart LR
 - MSAA 相对自然；
 - 中间缓冲少，适合带宽敏感平台。
 
-问题是要先决定每个物体受哪些灯影响。传统 Multi-pass Forward 可能对额外灯重复绘制物体；Single-pass Forward 会把灯列表传给着色器，但列表长度和分支受限。
+### 多光源的遍历方式
+
+绘制前需要决定每个物体受哪些灯影响。传统 Multi-pass Forward 可能对额外灯重复绘制物体；Single-pass Forward 会把灯列表传给着色器，但列表长度和分支受限。
 
 Forward 渲染的实际复杂度由可见对象数、单对象重叠灯数、屏幕覆盖面积、Pass 数量和剔除策略共同决定，无法单一归结为 $N^2$。
 
 ## Forward+
+
+### 区域光源列表
 
 Forward+ 保留 Forward 材质阶段，但先用 Tiled/Clustered Culling 建立灯列表。像素着色器只遍历当前区域的灯。
 
@@ -49,9 +60,12 @@ Forward+ 保留 Forward 材质阶段，但先用 Tiled/Clustered Culling 建立�
 | Tiled Forward+ | Depth Prepass 后按屏幕 2D Tile 深度区间建表 | 压缩不透明片元遍历的候选灯数，保留前向材质灵活性 | 深度跨度大时 Tile 深度盒变松；透明层需独立深度覆盖策略 |
 | Clustered Forward+ | 按 3D 视锥 `(TileX, TileY, SliceZ)` 建表 | 无需依赖不透明深度，直接覆盖前景与多层透明 | 3D 簇表与索引缓冲占用更高，需控制每簇容量上限 |
 
+### 像素位置与区域索引
+
 下面的机制片段演示前向像素着色器如何由屏幕像素坐标与视图线性深度计算 Tiled 2D 区域索引或 Clustered 3D 簇索引，供后文 `ShadeLocalLights` 消费（输入 `pixelPos` 为像素中心坐标，`linearViewZ`、`zNear`、`zFar` 单位为米且满足 $z_{\text{near}} > 0$，含索引边界夹紧与对数深度保护）：
 
 ```hlsl
+// @title: 从像素坐标与线性深度计算区域索引 | HLSL 机制片段
 cbuffer GridConfig : register(b0) {
     uint2 TileCountXY;  // 屏幕 Tile 网格尺寸
     uint  ClusterSlicesZ;
@@ -82,6 +96,7 @@ uint ComputeClusteredRegionIndex(float2 pixelPos, float linearViewZ)
 以下为 HLSL 函数轮廓。输入片元位置、法线和对应区域索引，区域表记录灯索引缓冲的起点和数量。真实 BRDF、阴影和距离衰减由 `EvaluateLight` 提供。
 
 ```hlsl
+// @title: 按区域起点和数量累加候选灯光 | HLSL 机制片段
 float3 ShadeLocalLights(float3 positionWS, float3 normalWS, uint region)
 {
     uint2 range = LightRanges[region];
@@ -96,6 +111,8 @@ float3 ShadeLocalLights(float3 positionWS, float3 normalWS, uint region)
 ```
 
 例如区域表为(5,2)，该区域只读取索引缓冲第5、6项，假设其值为3、9，就分别评价灯3和灯9。此处的 5 表示索引缓冲的起始偏移地址，对应条目里存放的 3 和 9 才是实际灯 ID。把range.x误当lightIndex会评价灯5并漏掉灯3；逐项显示索引链可以区分建表与消费错误。
+
+### 列表读取与同步验证
 
 读取前要保证构建列表的计算写入对图形着色可见。区域索引、数组容量与灯数据寿命必须匹配。用遍历全部光源的参考着色验证局部列表，结果差异提示漏灯、范围或阴影数据错误。
 

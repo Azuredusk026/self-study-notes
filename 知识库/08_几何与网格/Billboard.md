@@ -1,6 +1,6 @@
 # Billboard
 
-面片已经面向相机，角色却像绕中心悬在地面上，说明朝向算对了，锚点还没有对齐。Billboard用相机方向构造面片位置，接地点、阴影和深度仍属于场景。先固定脚底，再转动上面的面片，就能把显示朝向与世界位置联系起来。
+面片已经面向相机，角色却像绕中心悬在地面上，说明朝向算对了，脚底锚点还没有对齐。先固定接地点，再按相机方向构造面片坐标架，才能让阴影、深度与遮挡落在正确位置。
 
 ## 朝向与坐标架
 
@@ -11,6 +11,10 @@
 $$\mathbf p=\mathbf c+x\mathbf r+y\mathbf u$$
 
 若要求每张面片的法线指向相机位置，需要分别用相机到锚点的方向重建坐标架；透视画面边缘处，它与共用相机Right/Up的屏幕对齐方案不同。轴约束Billboard保持世界Up，只绕这个轴转向相机，适合树木和站立角色。相机方向投影到水平面后归一化，再用叉积得到Right。相机几乎在正上方时投影趋近零，需要稳定的备用方向，避免坐标架突然翻转。
+
+以高 2 m、宽 1 m 的轴约束立牌为例，脚底锚点设在原点 (0, 0, 0)，相机位于 (3, 4, 4) 时，水平投影向量为 (3, 0, 4)，归一化前向为 (0.6, 0, 0.8)；与世界 Up (0, 1, 0) 叉积得到右向量 (0.8, 0, -0.6)，局部顶点 (-0.5, 2.0) 展开到世界坐标 (-0.4, 2.0, 0.3)，脚底始终落在地面原点。
+
+下面的流程图拆解了三种朝向构造路径与深度分支，请重点追踪轴约束路径在正上方退化处如何切入备用方向，以及单面片与多视角 Impostor 在末端输出上的分流。
 
 ```mermaid
 flowchart TD
@@ -29,10 +33,12 @@ flowchart TD
     Depth -->|"单面片"| Planar["平面深度 + 统一脚底排序与阴影"]
     Depth -->|"多视角 Impostor"| Impostor["按相对方位插值邻近视角与视差深度"]
 ```
+*Fig. 01 · 机制示意图：屏幕对齐、球面朝向与轴约束 Billboard 的坐标架构建、正上方退化保护及深度路径分流。*
 
 下面是HLSL机制片段，`anchorWS`为脚底，`localX`为左右距离，`localY`为向上距离；输入相机位置和单位Up都在世界空间。`fallbackRightWS`来自稳定对象朝向，要求其在Up垂直平面的投影非零。代码将它投影并归一化，以免备用方向带有竖直分量而拉斜面片。所有位置和localX/localY使用同一世界长度单位。
 
 ```hlsl
+// @title: 轴约束 Billboard 坐标架与顶点展开 | HLSL 机制片段
 float3 towardCamera = cameraPositionWS - anchorWS;
 float3 forward = towardCamera - upWS * dot(towardCamera, upWS);
 float3 right = normalize(fallbackRightWS - upWS * dot(fallbackRightWS, upWS));
@@ -49,9 +55,10 @@ float3 positionWS = anchorWS + localX * right + localY * upWS;
 
 少量面片可由CPU构造，大量实例可在顶点Shader中用共享四边形与实例数据生成。几何Shader也能把点扩张为面片，但平台支持与输出成本需按设备判断。实例化的关键是共享几何和材质，同时传入每个锚点、尺度和相位。
 
-下面是一段 HLSL 机制片段，输入世界空间实例缓冲 `gInstances`（包含脚底锚点 `anchorWS`、世界尺寸 `sizeWS` 与水平备用右向量 `fallbackRightWS`）及共享四边形顶点索引 `vertexId`（`0..3`），在顶点阶段展开单张轴约束面片：
+下面是一段 HLSL 机制片段，输入世界空间实例缓冲 `gInstances`（包含脚底锚点 `anchorWS`、世界尺寸 `sizeWS` 与水平备用右向量 `fallbackRightXZ`），先从水平投影与正交备用向量求解轴约束右向量：
 
 ```hlsl
+// @title: 定义 Billboard 实例数据与水平右向量求解 | HLSL 机制片段
 struct BillboardInstance
 {
     float3 anchorWS;
@@ -62,6 +69,20 @@ struct BillboardInstance
 
 StructuredBuffer<BillboardInstance> gInstances : register(t0);
 
+float3 ComputeAxisBillboardRight(float3 anchorWS, float3 cameraPosWS, float3 worldUpWS, float2 fallbackXZ)
+{
+    float3 toCam = cameraPosWS - anchorWS;
+    float3 fwd = toCam - worldUpWS * dot(toCam, worldUpWS);
+    float3 fallback = float3(fallbackXZ.x, 0.0, fallbackXZ.y);
+    float3 right = normalize(fallback - worldUpWS * dot(fallback, worldUpWS));
+    return (dot(fwd, fwd) > 1e-8) ? normalize(cross(worldUpWS, normalize(fwd))) : right;
+}
+```
+
+得到正交右向量 `right` 后，顶点着色器按共享四边形角点索引 `vertexId`（0..3）读取实例宽高 `sizeWS`，以脚底 `anchorWS` 为基准向上展开世界位置 `outPosWS` 并输出纹理坐标 `outUV`（单位：米，底边对应 `UV.y = 1.0`）：
+
+```hlsl
+// @title: 顶点阶段按脚底锚点展开轴约束四边形 | HLSL 机制片段
 void ExpandInstancedBillboardVS(
     uint vertexId, uint instanceId,
     float3 cameraPosWS, float3 worldUpWS,
@@ -73,12 +94,7 @@ void ExpandInstancedBillboardVS(
     };
     BillboardInstance inst = gInstances[instanceId];
     float2 c = kCorners[vertexId & 3u];
-    float3 toCam = cameraPosWS - inst.anchorWS;
-    float3 fwd = toCam - worldUpWS * dot(toCam, worldUpWS);
-    float3 fallback = float3(inst.fallbackRightXZ.x, 0.0, inst.fallbackRightXZ.y);
-    float3 right = normalize(fallback - worldUpWS * dot(fallback, worldUpWS));
-    if (dot(fwd, fwd) > 1e-8)
-        right = normalize(cross(worldUpWS, normalize(fwd)));
+    float3 right = ComputeAxisBillboardRight(inst.anchorWS, cameraPosWS, worldUpWS, inst.fallbackRightXZ);
 
     outPosWS = inst.anchorWS + (c.x * inst.sizeWS.x) * right + (c.y * inst.sizeWS.y) * worldUpWS;
     outUV = float2(c.x + 0.5, 1.0 - c.y);
@@ -105,9 +121,10 @@ Mesh切换到Impostor时，检查Bounds、树高、锚点、曝光、法线、Al
 
 颜色直接混合会在轮廓不同处出现双影，因为不同视角下两张图的同一UV可能对应物体上不同的表面点。深度视差方案需要按各烘焙相机的逆投影恢复表面位置，转换到当前视角，再确定有效覆盖与深度。仅对两张深度数值求平均无法建立这种跨视角对应关系；在缺少深度重建路径时，应将其作为颜色交叉淡化处理并接受轮廓误差。
 
-下面是一段 HLSL 最小参考实现，输入相机相对锚点的对象局部方向 `viewDirOS`（已扣除对象旋转）与水平环烘焙视角数 `viewCount`，输出相邻两个视角索引及对应混合权重，并在俯视极点附近回退到默认索引 `0`：
+下面是一段 HLSL 最小参考实现，输入相机相对锚点的对象局部方向 `viewDirOS`（已扣除对象旋转）与水平环烘焙视角数 `viewCount`。先将水平投影方向转换为 `[0, 1)` 归一化方位角并判定极点退化：
 
 ```hlsl
+// @title: 计算扣除对象旋转后的水平归一化方位角 | HLSL 机制片段
 struct ImpostorBlendViews
 {
     uint  viewIdx0;
@@ -116,21 +133,26 @@ struct ImpostorBlendViews
     float weight1;
 };
 
+bool TryComputeAzimuth01(float3 viewDirOS, out float normAngle01)
+{
+    float2 horiz = viewDirOS.xz;
+    if (dot(horiz, horiz) <= 1e-8) { normAngle01 = 0.0; return false; }
+    float angle = atan2(horiz.x, horiz.y);
+    normAngle01 = frac(angle / 6.28318530718 + 1.0);
+    return true;
+}
+```
+
+当水平分量退化或 `viewCount` 为 0 时直接回退到默认索引 0；否则将 `normAngle01` 映射到连续视角索引，输出环绕取模后的相邻两个视角索引及线性混合权重：
+
+```hlsl
+// @title: 选择水平环相邻烘焙视角及线性混合权重 | HLSL 最小参考实现
 ImpostorBlendViews SelectHorizontalImpostorViews(float3 viewDirOS, uint viewCount)
 {
-    const float kTwoPi = 6.28318530718;
-    float2 horiz = viewDirOS.xz;
-    ImpostorBlendViews res;
-    if (dot(horiz, horiz) <= 1e-8 || viewCount == 0u)
-    {
-        res.viewIdx0 = 0u;
-        res.viewIdx1 = 0u;
-        res.weight0 = 1.0;
-        res.weight1 = 0.0;
+    ImpostorBlendViews res = { 0u, 0u, 1.0, 0.0 };
+    float normAngle = 0.0;
+    if (viewCount == 0u || !TryComputeAzimuth01(viewDirOS, normAngle))
         return res;
-    }
-    float angle = atan2(horiz.x, horiz.y);
-    float normAngle = frac(angle / kTwoPi + 1.0);
     float continuousIdx = normAngle * (float)viewCount;
     uint idx0 = (uint)floor(continuousIdx) % viewCount;
     float fracPart = frac(continuousIdx);

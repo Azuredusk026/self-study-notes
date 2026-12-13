@@ -1,6 +1,10 @@
 # 游戏AI导航
 
-导航系统把可行走空间转换为身体实际能够执行的运动。本文提供流程与专题入口；各项计算在对应主归属展开。
+寻路找到了穿过窄门的路线，守卫仍可能停在门前。要区分通道是否还连通、角色能否避开邻居，以及控制器实际走了多远。
+
+例如门洞宽 1.2 m，守卫半径 0.4 m。单人通过时，扣除直径还剩 0.4 m。若两名同样大小的守卫并排通过，至少需要 1.6 m。
+
+两人各自都有路径，但要错开过门时间。若等待时门已关闭，还要重新检查路线版本。
 
 | 阅读阶段 | 专题入口 | 输入与结果 |
 |---|---|---|
@@ -13,7 +17,9 @@
 
 搜索算法实现见[[16_编程与数据结构/图搜索#A* 主循环]]，身体扫掠见[[18_游戏物理与模拟/Character Controller]]，动作发起与取消见[[20_游戏AI/游戏AI决策模型]]。各专题沿导航数据与运动交接连接这三个层次。
 
-守卫从房间追到走廊，经过窄门时遇到迎面角色，门随后关闭。导航先根据身体半径生成可行走空间，为守卫搜索走廊，再把走廊转换成受制动和避障约束的移动请求。门关闭改变连通关系，旧路线停止派发，控制器完成制动后才接纳新路线。各专题沿这条过程解释几何、速度和异步交接。守卫半径为0.4米，门D在查询Q7时处于开启版本8；查询得到候选走廊以后，还要经过采用、路线跟随和控制器接纳，才会产生实际移动。
+守卫从房间追到走廊，经过窄门时遇到迎面角色，门随后关闭。导航先根据身体半径生成可行走空间，为守卫搜索走廊，再把走廊转换成受制动和避障约束的移动请求。门关闭改变连通关系，旧路线停止派发，控制器完成制动后才接纳新路线。各专题沿这条过程解释几何、速度和异步交接。守卫半径为0.4米，门D在查询Q7时处于开启版本8。查询得到候选走廊以后，还要经过采用、路线跟随和控制器接纳，才会产生实际移动。
+
+从寻路结果往下看，门状态改变和执行中持续受阻都可能引起重新查询。两处检查分别依赖导航版本和控制器反馈。
 
 ```mermaid
 flowchart TD
@@ -28,6 +34,8 @@ flowchart TD
     Ctrl -->|"中途失效或持续阻塞"| ReQ
     Ctrl -->|"到达目标站位"| Hold["提交到达并按需交接站位保持\n(导航动作交接)"]
 ```
+
+*Fig. 01 · 流程图：从导航网格、目标投影和路径搜索，到速度规划、碰撞扫掠与站位保持。*
 
 ## 可行走空间
 
@@ -61,11 +69,12 @@ flowchart TD
 
 ### 搜索实现与导航约束
 
-完整堆更新与重开节点实现见 [[16_编程与数据结构/图搜索#A* 主循环]]。导航把可行走连接与区域代价输入搜索，结果再进入走廊与漏斗；扩展节点数和路线成本分别记录。
+完整堆更新与重开节点实现见 [[16_编程与数据结构/图搜索#A* 主循环]]。导航把可行走连接与区域代价输入搜索，结果再进入走廊与漏斗。扩展节点数和路线成本分别记录。
 
 以下最小机制片段演示导航层向图搜索提供的多边形邻接过滤、区域边代价与可采纳启发下界契约（坐标单位为世界米，支持动态门过滤与网格外连接开销）：
 
 ```cpp
+// @title: 定义导航边的通行条件和查询过滤参数 | C++ 机制片段
 struct NavEdge {
     uint32_t toPoly;
     uint32_t areaType;
@@ -80,7 +89,12 @@ struct NavQueryFilter {
     bool allowOffMeshLinks;
     bool hasTeleportShortcut;
 };
+```
 
+门状态决定某条边能否进入搜索。区域代价和跨区捷径还会改变启发函数可采用的成本下界。
+
+```cpp
+// @title: 计算导航边代价与启发函数下界 | C++ 机制片段
 float evaluateNavEdgeCost(const NavEdge& edge, const NavQueryFilter& filter) {
     if (!edge.passableNow) return std::numeric_limits<float>::infinity();
     if (edge.isOffMeshLink && !filter.allowOffMeshLinks) {
@@ -110,6 +124,7 @@ float admissibleHeuristic(Vec3 polyPos, Vec3 goalPos, const NavQueryFilter& filt
 以下机制片段描述异步走廊查询快照的数据结构与采用入口版本核验（输入为查询阶段捕获的瓦片、门状态及目标版本读集，世界长度单位为米）：
 
 ```cpp
+// @title: 用查询版本记录核对异步走廊 | C++ 机制片段
 struct VersionStamp { uint32_t id; uint64_t version; };
 
 struct CorridorCandidate {
@@ -231,17 +246,18 @@ CorridorAdoptResult adoptCorridor(const CorridorCandidate& cand, const NavWorldS
 
 ## 验证方法
 
-- A* 最优性：固定图、边代价和起终点，对比 Dijkstra 与可采纳启发函数的 A*。路径成本必须相等；不同的最优路径可以有相同成本。
+- A* 最优性：固定图、边代价和起终点，对比 Dijkstra 与可采纳启发函数的 A*。路径成本必须相等。不同的最优路径可以有相同成本。
 - 启发函数分档对比：$h=0$、精确 $h$、加权 $h$ 各跑一次，记录扩展节点数与路径成本，确认加权换来的速度提升幅度与最优性损失。
-- NavMesh 体检：在预期可行走测试区域采样，再比较地面命中与 NavMesh 覆盖；障碍与不可达区域按标记预期排除；沿多边形边随机采样做胶囊扫掠，确认没有穿墙缺口。
+- NavMesh 体检：在预期可行走测试区域采样，再比较地面命中与 NavMesh 覆盖。障碍与不可达区域按标记预期排除。沿多边形边随机采样做胶囊扫掠，确认没有穿墙缺口。
 - 烘焙参数回归集：固定一组测试关卡（窄门、台阶、斜坡、断桥），每次改参数跑一遍并对比连通区域截图。
-- 漏斗正确性：输出路径的每一段必须完全位于走廊多边形并集内，将线段与门户及多边形边界求交，检查整段覆盖；端点或有限采样点在内部只是辅助检查。
+- 漏斗正确性：输出路径的每一段必须完全位于走廊多边形并集内，将线段与门户及多边形边界求交，检查整段覆盖。端点或有限采样点在内部只是辅助检查。
 - 避障压测三场景：对称迎面、窄门对冲、环形围堵，固定种子运行并统计死锁次数与平均绕行时间，作为避障参数的回归基线。
 - 分帧调度下统计单帧寻路耗时峰值，超预算时确认是扩展节点上限生效还是请求被直接截断。
 
 以下参考实现用于导航回归校验中的启发函数分档对比与分帧扩展预算诊断（输入为同一测试图上的基准 Dijkstra 成本、各权重运行结果及单帧节点预算 `node_budget`）：
 
 ```python
+# @title: 对照最短路基准检查路径成本和每帧扩展预算 | Python 机制片段
 from dataclasses import dataclass
 
 @dataclass
@@ -281,10 +297,10 @@ def audit_heuristic_tiers(dijkstra_cost, runs, node_budget, eps=1e-5):
 
 ## 参考资料
 
-- [RVO2 Agent.cc](https://github.com/snape/RVO2/blob/main/src/Agent.cc)：2026-10-23核读动态邻居速度障碍、责任半平面及多约束求解；[[20_游戏AI/局部避障]]的候选枚举器是独立推导的低规模参考方案。
+- [RVO2 Agent.cc](https://github.com/snape/RVO2/blob/main/src/Agent.cc)：2026-10-23核读动态邻居速度障碍、责任半平面及多约束求解。[[20_游戏AI/局部避障]]的候选枚举器是独立推导的低规模参考方案。
 
-- [Recast rcConfig](https://recastnav.com/structrcConfig.html)：cs、ch使用世界单位，walkableClimb、walkableRadius使用体素单位，水平面为XZ；2026-10-24复核。世界单位取米、缩放几何重建与源版本失效规则是[[20_游戏AI/NavMesh]]的接入契约。
+- [Recast rcConfig](https://recastnav.com/structrcConfig.html)：cs、ch使用世界单位，walkableClimb、walkableRadius使用体素单位，水平面为XZ。2026-10-24复核。世界单位取米、缩放几何重建与源版本失效规则是[[20_游戏AI/NavMesh]]的接入契约。
 
-- [Recast Navigation](https://recastnav.com/group__recast.html)：体素化、侵蚀、区域与多边形生成；2026-10-22核读。
+- [Recast Navigation](https://recastnav.com/group__recast.html)：体素化、侵蚀、区域与多边形生成。2026-10-22核读。
 - [Mononen：Simple Stupid Funnel Algorithm](https://digestingduck.blogspot.com/2010/03/simple-stupid-funnel-algorithm.html)：原作者门户漏斗算法。
 - [ORCA](https://gamma-web.iacs.umd.edu/ORCA/)：Reciprocal n-body Collision Avoidance原项目页。
