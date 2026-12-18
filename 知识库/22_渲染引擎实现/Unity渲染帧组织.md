@@ -1,13 +1,12 @@
 # Unity渲染帧组织
 
-同一个 Renderer Feature 在一帧内执行两次，先查触发它的相机。SRP 组织相机渲染，具体输入和绘制时机由所用渲染管线决定。
+*[[00_知识库说明/知识地图#在引擎中加入效果|在引擎中加入效果专题]]　·　入门读 [[22_渲染引擎实现/引擎渲染扩展导读|引擎渲染扩展导读]]*
 
-假设一个相机堆栈含 1 台 Base 相机和 1 台 Overlay 相机。两者都属于游戏相机，且都使用启用了这个效果的渲染器。
-若只按游戏相机类型筛选，两台相机都能入队，共执行 2 次。改为只允许 Base 相机入队，就只剩 1 次。
+Unity 里的一帧可以由多台相机共同画成。主相机先画场景，另一台相机叠上武器或界面，编辑器还可能单独绘制场景视图。给管线加一个全屏效果，就要先确定它属于其中哪一步。
 
-## 版本与证据
+在 URP 的相机堆栈里，Base 和 Overlay 都可能是游戏相机。只按相机类型筛选，同一个 Renderer Feature 就可能为两台相机各加入一次通道。若效果只该作用于场景，就要进一步按相机角色筛选。
 
-本篇采用 Unity 6.0（6000.0）文档与 URP 17 接口范围。Graphics 仓库的开发分支只用于查找类型；复现时将包版本与项目 manifest 锁定，再查看相同版本源码。核对日期为 2026-10-22，Render Graph资源声明已按官方文档核对，本文示例为调用流程轮廓。
+下面用 Unity 6.0（6000.0）和 URP 17 说明相机如何取得渲染器。查看源码时，用项目锁定的包版本定位相应实现。
 
 ## 资产与相机渲染
 
@@ -24,11 +23,11 @@ flowchart TD
     S7 --> S8["底层提交与 GPU 执行"]
 ```
 
-*Fig. 01 · 流程图：管线实例按相机组织剔除和绘制，渲染上下文提交命令后由底层执行。*
+*图 1　管线实例按相机组织剔除和绘制，渲染上下文提交命令后由底层执行。*
 
 ### 管线实例与相机配置
 
-管线资产保存配置，运行时实例保存执行逻辑。URP 的 renderer data 选择具体 renderer 与 features。相机数据包括尺寸、render scale、HDR、MSAA、目标切片和堆栈角色；这些字段会改变实际通道和资源创建。
+管线资产保存配置，运行时实例保存执行逻辑。URP 的 renderer data 选择具体 renderer 与 features。相机数据包括尺寸、render scale、HDR、MSAA、目标切片和堆栈角色。这些字段会改变实际通道和资源创建。
 
 ### 可见性与命令提交
 
@@ -40,12 +39,13 @@ flowchart TD
 
 对象通过 Cull 仅表示满足视锥与遮挡可见性，每个 Shader Pass 是否真正绘制仍由当前阶段的 Layer Mask、Render Queue 与 LightMode 共同筛选。例如不透明阶段只收录其过滤范围内的队列，透明材质即使可见也可能由后面的透明阶段处理。诊断对象缺失时先确认剔除结果包含它，再查当前通道过滤，最后检查材质Pass是否具有该通道接受的标签。
 
-渲染层进一步限制对象、灯光与Feature的作用范围；Volume则为相机当前位置求出后处理参数，不会自动把不匹配的Shader Pass插入绘制列表。把“对象入选”和“效果参数生效”分别显示，可以避免把两类故障归为材质没有执行。
+渲染层进一步限制对象、灯光与Feature的作用范围。Volume则为相机当前位置求出后处理参数，不会自动把不匹配的Shader Pass插入绘制列表。把“对象入选”和“效果参数生效”分别显示，可以避免把两类故障归为材质没有执行。
 
-下方 C# 机制片段展示 SRP 自定义相机绘制的核心筛选链：输入为当前 `ScriptableRenderContext`、目标 `Camera` 与不透明 `ShaderTagId`，演示视锥剔除（`Cull`）如何与 `RenderQueueRange`、`LayerMask` 和 `LightMode` 共同决定最终提交给 GPU 的绘制集合：
+下方 C# 代码片段展示 SRP 自定义相机绘制的核心筛选链，输入为当前 `ScriptableRenderContext`、目标 `Camera` 与不透明 `ShaderTagId`，演示视锥剔除（`Cull`）如何与 `RenderQueueRange`、`LayerMask` 和 `LightMode` 共同决定最终提交给 GPU 的绘制集合。
+
+*根据相机参数剔除不可见对象（C# 片段）*
 
 ```csharp
-// @title: 根据相机参数剔除不可见对象 | C# 机制片段
 using UnityEngine;
 using UnityEngine.Rendering;
 
@@ -64,8 +64,9 @@ static void RenderOpaqueSubset(ScriptableRenderContext context, Camera camera,
 
 剔除结果只给出候选对象。再指定着色器标签、队列范围与图层掩码，才能确定这次绘制包含哪些对象。
 
+*筛选着色器通道与可绘制对象（C# 片段）*
+
 ```csharp
-// @title: 筛选着色器通道与可绘制对象 | C# 机制片段
     var drawingSettings   = new DrawingSettings(new ShaderTagId("UniversalForward"), sortingSettings);
     var filteringSettings = new FilteringSettings(RenderQueueRange.opaque, layerMask, renderingLayerMask);
 
@@ -82,21 +83,23 @@ static void RenderOpaqueSubset(ScriptableRenderContext context, Camera camera,
 
 ### 不同管线的扩展入口
 
-Built-in 通过 Camera Event 与 CommandBuffer 等入口组织相机工作，`OnRenderImage`用于其对应图像效果路径；URP使用Renderer Feature，HDRP使用Custom Pass。选入口先确认项目实际管线，再确认输入产生与消费者所在阶段。Built-in 中的 GrabPass 会触发真实的屏幕颜色拷贝，评估成本时需同时计入单次拷贝开销与触发次数。
+Built-in 通过 Camera Event 与 CommandBuffer 等入口组织相机工作，`OnRenderImage`用于其对应图像效果路径。URP使用Renderer Feature，HDRP使用Custom Pass。选入口先确认项目实际管线，再确认输入产生与消费者所在阶段。Built-in 中的 GrabPass 会触发真实的屏幕颜色拷贝，评估成本时需同时计入单次拷贝开销与触发次数。
 
 ## URP 前向与延迟路径
 
-前向路径将材质与局部光照一起求值，Forward+ 提前建立灯光列表。延迟路径先写 GBuffer 再消费材质信息；透明通常仍需要专门的前向处理。具体 MRT 数量、渲染层、阴影遮罩和准确格式由包版本及配置决定。
+前向路径将材质与局部光照一起求值，Forward+ 提前建立灯光列表。延迟路径先写 GBuffer 再消费材质信息。透明通常仍需要专门的前向处理。具体 MRT 数量、渲染层、阴影遮罩和准确格式由包版本及配置决定。
 
-深度、颜色和法线输入请求可能引入预通道、拷贝或已有结果复用。`ConfigureInput` 表达需求，但实际生成时机由 renderer 决定。相机颜色的可采样性随注入点变化，读取前需确认当前颜色是否为 back buffer 以及是否已转换为可采样纹理。
+前向和延迟路径产生深度、颜色和法线的时间不同。`ConfigureInput` 声明通道需要什么，渲染器可能复用已有纹理，也可能增加预通道或拷贝。若活动目标是无法直接采样的后备缓冲，还需要合适的中间颜色纹理。
+
+确定了所需输入和相机之后，可按 [[22_渲染引擎实现/URP Render Graph自定义Pass|URP Render Graph自定义Pass]] 记录读写。先确认下一次绘制能读到新颜色，再增加材质逻辑。
 
 ## 颜色输入的生产与消费
 
 ### 注入时机与颜色空间
 
-假设通道放在不透明绘制之后、透明绘制之前，效果要读取已经画好的不透明颜色。渲染器必须先生产可采样输入，再执行该通道；若此时颜色仍是交换链后缓冲，需先在所用 URP 接口中声明颜色需求并触发拷贝或中间目标转换，再用 Frame Debugger 确认实际拷贝或中间目标。
+假设通道放在不透明绘制之后、透明绘制之前，效果要读取已经画好的不透明颜色。渲染器必须先生产可采样输入，再执行该通道。若此时颜色仍是交换链后缓冲，需先在所用 URP 接口中声明颜色需求并触发拷贝或中间目标转换，再用 Frame Debugger 确认实际拷贝或中间目标。
 
-相同请求放在后处理之后时，输入可能已经过色调映射，屏幕上的0.5与线性HDR场景中的0.5含义不同。因此先做恒等拷贝：输出应与关闭效果一致，再添加曝光或颜色运算。恒等拷贝即出现变暗时，应优先排查注入点位置、纹理色彩格式以及采样与写入的色彩空间转换。
+相同请求放在后处理之后时，输入可能已经过色调映射，屏幕上的0.5与线性HDR场景中的0.5含义不同。因此先做恒等拷贝，输出应与关闭效果一致，再添加曝光或颜色运算。恒等拷贝即出现变暗时，应优先排查注入点位置、纹理色彩格式以及采样与写入的色彩空间转换。
 
 | 观察对象 | 需要记录的值 | 可解释的错误 |
 |---|---|---|
@@ -105,14 +108,15 @@ Built-in 通过 Camera Event 与 CommandBuffer 等入口组织相机工作，`On
 | 输出 | 附件、消费者、清除与覆盖范围 | 通道剔除或未写区域闪烁 |
 | 提交 | 图事件与GPU完成事件 | 资源过早复用与等待 |
 
-这张表定义通用的通道数据契约，各管线分别按自身资源接口实现：HDRP使用其Custom Pass注入点，Built-in使用相机事件，URP使用Renderer与Render Graph入口。
+在 URP 中沿 Renderer 与 Render Graph 找到表中对应的颜色资源。换到 HDRP，要看 Custom Pass 注入点提供的缓冲。Built-in 则从相机事件确定可用输入。
 
 ### 颜色纹理的可用性检查
 
-下方 C# 机制片段面向 Unity 6.0 / URP 17，输入当前帧 `RenderGraph` 与 `ContextContainer`，演示在不透明后阶段声明颜色/深度输入、校验后缓冲边界并记录相机与纹理契约字段的参考实现。
+下方 C# 代码片段面向 Unity 6.0 / URP 17，输入当前帧 `RenderGraph` 与 `ContextContainer`，演示在不透明后阶段声明颜色/深度输入、校验后缓冲边界并记录相机与纹理信息。
+
+*声明不透明阶段所需的颜色和深度（C# 片段）*
 
 ```csharp
-// @title: 声明不透明阶段所需的颜色和深度 | C# 机制片段
 using UnityEngine;
 using UnityEngine.Rendering;
 using UnityEngine.Rendering.RenderGraphModule;
@@ -130,8 +134,9 @@ class OpaqueColorContractPass : ScriptableRenderPass
 
 记录图通道时检查当前活动目标和不透明纹理句柄，再结合相机身份核对纹理尺寸与切片数。
 
+*校验当前相机的颜色纹理（C# 片段）*
+
 ```csharp
-// @title: 校验当前相机的颜色纹理 | C# 机制片段
     public override void RecordRenderGraph(RenderGraph graph, ContextContainer frameData)
     {
         var camData = frameData.Get<UniversalCameraData>();
@@ -163,12 +168,17 @@ Base/Overlay、反射、预览和 Scene View 相机可能重复触发 feature。
 
 ### 有效视口与纹理尺寸
 
-RTHandle 的分配尺寸与当前视口可能不同。例如分配宽1920，当前有效宽1536，输入只写前1536列；直接以0到1采样整个分配会把未写的384列混入右侧。对这份简单左对齐视口，横向有效比例为1536/1920=0.8，采样坐标需要映射到有效区域。真实RTHandle可能还有视口原点、XR切片与缩放约定，Blitter接口负责按对应契约完成视口缩放，调用方应避免在其基础上二次乘以 0.8。采样需使用对应缩放和 Blitter 路径。动态分辨率改变逻辑输出，历史是否重建由算法与资源描述决定；TAA 和超分的分辨率边界要同时检查。
+动态分辨率降低后，画面右侧为什么会混入旧像素？假设 RTHandle 分配宽度为 1920，当前视口左对齐，只写入前 1536 列。横向 UV 从 0 扫到 1 会读到右侧未写入的 384 列。有效宽度占比为 `1536/1920=0.8`，源图采样坐标要映射到这段范围内。
 
-下方 HLSL 机制片段以 Blitter 传入的归一化纹理坐标 `uv`、纹理纹素尺寸 `_BlitTexture_TexelSize` 与有效视口比例 `_ValidViewportScale`（例如 `1536/1920 = 0.8`）为输入，演示在 XR 单通道数组纹理下对有效视口半像素内收钳位采样，防止未写入的填充列在双线性过滤时渗入画面。
+实际映射还要考虑视口原点、XR 切片和缩放约定。使用对应的 Blitter 路径时，先确认接口已应用哪些视口变换。若传入的 UV 已经缩放，再乘一次 0.8 就会裁掉部分有效画面。
+
+动态分辨率还会改变逻辑输出尺寸。分别检查 TAA 和超分通道的输入、输出分辨率，根据各自算法和资源描述决定是否重建历史。
+
+下方 HLSL 代码片段以 Blitter 传入的归一化纹理坐标 `uv`、纹理纹素尺寸 `_BlitTexture_TexelSize` 与有效视口比例 `_ValidViewportScale`（例如 `1536/1920 = 0.8`）为输入，演示在 XR 单通道数组纹理下对有效视口半像素内收钳位采样，防止未写入的填充列在双线性过滤时渗入画面。
+
+*将 XR 颜色采样限制在有效视口内（HLSL 片段）*
 
 ```hlsl
-// @title: 将 XR 颜色采样限制在有效视口内 | HLSL 机制片段
 #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Core.hlsl"
 #include "Packages/com.unity.render-pipelines.core/Runtime/Utilities/Blit.hlsl"
 
@@ -198,7 +208,7 @@ half4 FragSampleActiveViewport(Varyings input) : SV_Target
 | Render Graph / Compatibility | 记录 API 与资源管理 | 在两种路径分别回归 |
 | 关键字与 stripping | 可用变体和首次使用 | 构建日志、真机材质及 PSO 记录 |
 
-Shader 关键字、剥离与预热的通用机制见编译专题。设置索引保留版本与实际作用，项目级建议需来自目标场景的实验。
+若编辑器中能看到效果，构建后却消失，先核对当前质量档实际选用的管线资产和 Renderer Data。确认通道已入队后，再检查材质关键字对应的着色器变体是否在构建时被剥离。
 
 ## 验证方法
 
@@ -206,19 +216,18 @@ Shader 关键字、剥离与预热的通用机制见编译专题。设置索引�
 
 Development 构建用于定位，发布配置用于最终成本测量。记录包版本、图形 API、设备、画质和捕获日期。
 
-
 ## 相关主题
 
-- [[22_渲染引擎实现/引擎渲染扩展导读]]
-- [[22_渲染引擎实现/URP Render Graph自定义Pass]]
-- [[13_渲染架构/Forward Rendering与Forward+]]
-- [[13_渲染架构/Deferred Rendering]]
+**接着读**　[[22_渲染引擎实现/URP Render Graph自定义Pass|URP 渲染图的自定义通道]]　·　[[00_知识库说明/知识地图#在引擎中加入效果|回到专题自测]]
 
-示例与验证范围：代码按文中前提解释机制，完整类型、资源和项目状态需由接入工程补齐。完整目标引擎运行与GPU性能尚未验证；正文给出的机制与实际实验范围分别记录。
+- [[22_渲染引擎实现/引擎渲染扩展导读|引擎渲染扩展导读]]
+- [[22_渲染引擎实现/URP Render Graph自定义Pass|URP Render Graph自定义Pass]]
+- [[13_渲染架构/Forward Rendering与Forward+|Forward Rendering与Forward+]]
+- [[13_渲染架构/Deferred Rendering|Deferred Rendering]]
 
 ## 参考资料
 
 - [Unity 6 URP](https://docs.unity3d.com/6000.0/Documentation/Manual/urp/urp-introduction.html)，管线配置与资源。
 - [Unity ScriptableRenderContext](https://docs.unity3d.com/6000.0/Documentation/ScriptReference/Rendering.ScriptableRenderContext.html)。
-- [Unity 6000.0 Render Graph通道声明](https://docs.unity3d.com/6000.0/Documentation/Manual/urp/render-graph-write-render-pass.html)，`UseTexture`、`SetRenderAttachment`与执行回调；2026-10-22核读。
-- Unity Graphics 包源码：`UniversalRenderPipeline.cs`、`UniversalRenderer.cs`、`ScriptableRenderer.cs`。
+- [Unity 6000.0 Render Graph通道声明](https://docs.unity3d.com/6000.0/Documentation/Manual/urp/render-graph-write-render-pass.html)，`UseTexture`、`SetRenderAttachment`与执行回调。
+- Unity Graphics 包源码，`UniversalRenderPipeline.cs`、`UniversalRenderer.cs`、`ScriptableRenderer.cs`。

@@ -1,21 +1,16 @@
 # Draw Call与合批
 
-Frame Debugger 中的绘制次数减少，GPU 耗时却没变。合批能减少 CPU 提交工作，顶点处理和像素覆盖仍取决于画面里实际绘制的几何。
+*[[00_知识库说明/知识地图#绘制命令和状态切换|绘制命令和状态切换专题]]　·　入门读 [[13_渲染架构/渲染命令的组织方式|渲染命令的组织方式]]*
 
-例如 8 个物体共享一份含 100 个顶点的网格。每个物体独立提交一次需要 8 次绘制，实例化可以把它们放进 1 次绘制。
-在每个实例都可见、每个顶点处理一次的假设下，两条路径都要处理 800 个顶点。排查收益时应分开计量 CPU 提交和 GPU 着色。
+一排路灯共用同一个网格，只有位置和颜色不同。逐盏绘制时，CPU 反复设置状态、绑定数据并发出绘制命令。一次 Draw Call 指定这一批要画哪些顶点或索引，以及要画多少个实例。
+
+如果把每盏灯的变换和颜色写进实例缓冲，CPU 可以一次提交整排路灯。GPU 仍要处理每个可见实例。遇到绘制次数下降、帧时间不变的情况，先分清省下的是状态准备、命令提交，还是实际参与绘制的几何。
 
 ## 绘制状态
 
-CPU 需要确定：
+绘制之前，CPU 选择 [[13_渲染架构/Pipeline State Object|Pipeline State Object]]，绑定顶点与索引缓冲，再通过 [[13_渲染架构/GPU资源绑定|GPU资源绑定]] 指定材质贴图、常量和实例数据。最后的 Draw 参数选定缓冲里的有效范围。
 
-- 管线状态；
-- 顶点/索引缓冲；
-- Descriptor/Resource；
-- Constant 和实例数据；
-- Draw 参数。
-
-GPU 执行后，还要处理顶点、光栅化、像素着色器、深度和混合。减少 Draw 只解决其中一部分成本。
+如果两盏灯只差一个变换，可以把差异放进实例记录。若其中一盏要用透明混合，它们的绘制状态和先后顺序就可能不同。决定如何合批之前，先找出相邻绘制改了什么。
 
 ## 状态切换成本
 
@@ -23,20 +18,21 @@ GPU 执行后，还要处理顶点、光栅化、像素着色器、深度和混�
 
 连续 Draw 如果共享着色器、材质状态和资源布局，CPU 和 GPU 更容易复用状态。频繁切换管线、渲染目标、Descriptor 和纹理会增加验证、缓存失效或管线空泡。
 
-渲染排序经常同时考虑：
+要确定谁先画，通常要同时考虑遮挡、状态切换和混合顺序。
 
-- 不透明物体从前向后，提高 Early-Z；
-- 按管线/材质分组，减少状态切换；
+- 不透明物体从前向后，提高 Early-Z。
+- 按管线/材质分组，减少状态切换。
 - 透明物体从后向前，保证混合近似正确。
 
 这些目标可能冲突，需要按场景权衡。
 
 ### 排序键的字段分配
 
-下面的最小参考实现演示 64 位渲染排序键的位域打包（输入 `viewDepthNorm` 为归一化线性视图深度 $[0, 1]$，`psoId` 与 `materialId` 为 16 位索引；不透明物体优先按 PSO 与材质聚合后再由近到远排序，透明物体优先由远到近排序以保障混合顺序）：
+下面的代码演示 64 位渲染排序键的位域打包（输入 `viewDepthNorm` 为归一化线性视图深度 $[0, 1]$，`psoId` 与 `materialId` 为 16 位索引，不透明物体优先按 PSO 与材质聚合后再由近到远排序，透明物体优先由远到近排序以保障混合顺序）。
+
+*定义绘制排序字段并编码公共高位（C++ 片段）*
 
 ```cpp
-// @title: 定义绘制排序字段并编码公共高位 | C++ 机制片段
 struct DrawSortInput {
     uint8_t  passId;        // 渲染通道编号（高 4 位）
     bool     transparent;   // 透明通道标记
@@ -54,8 +50,9 @@ uint64_t BuildDrawSortKey(const DrawSortInput& in)
 
 余下的位数由混合顺序决定。不透明绘制优先聚合同类状态，透明绘制优先按深度从远到近排列。
 
+*按表面类型打包材质与深度排序键（C++ 片段）*
+
 ```cpp
-// @title: 按表面类型打包材质与深度排序键 | C++ 机制片段
     if (!in.transparent) {
         // 不透明：PSO -> 材质 -> 近到远深度（兼顾状态复用与 Early-Z）
         key |= (static_cast<uint64_t>(in.psoId) << 43)
@@ -76,17 +73,7 @@ uint64_t BuildDrawSortKey(const DrawSortInput& in)
 
 把静态网格变换到统一空间并合并缓冲，可以减少缓冲绑定操作。实际绘制次数还取决于材质、可见性与引擎的批次组织。
 
-优点：
-
-- 运行时省去逐对象的顶点世界变换计算；
-- 可以减少小网格 Draw。
-
-代价：
-
-- 合并后的顶点会复制，增加内存；
-- 大合并网格可能降低剔除粒度；
-- 不能单独移动；
-- Lightmap、材质和平台限制影响能否合并。
+静态合批可以提前把顶点变换到共同空间，减少运行时的小网格提交。代价是同一网格的多个摆放位置可能各存一份顶点。若整批只剩一个包围盒，拐过街角只看见一盏灯时，整排灯仍可能通过剔除。需要单独移动的对象应留在批次之外，材质和光照贴图也要满足合并条件。
 
 ## 动态合批
 
@@ -102,11 +89,11 @@ Unity SRP Batcher 的重点是减少相同着色器 Variant 间材质常量设�
 
 材质着色器的 Constant 缓冲布局、兼容 Pass 和 Keyword 会影响是否进入 SRP Batcher。
 
-它的前提是**相同着色器 Variant**（跨材质兼容）。同一着色器的不同材质可以进入同一批：材质数据被组织成稳定布局的常量缓冲，切换材质时只需更新绑定偏移，省去整套渲染状态的重复设置。
+在同一着色器变体下，不同材质可以复用管线状态。材质常量缓冲保留各自的参数，连续绘制切换到对应记录即可。切换关键字导致变体改变时，这段连续提交就会中断。
 
 ### 与 GPU Instancing 的取舍
 
-两者优化的是不同环节，因此存在选择问题：
+如果网格不同，实例化的条件可能很难满足。先比较两种方案各自能省掉哪部分准备工作。
 
 | | 减少的对象 | 前提 | 典型场景 |
 |---|---|---|---|
@@ -115,13 +102,7 @@ Unity SRP Batcher 的重点是减少相同着色器 Variant 间材质常量设�
 
 同屏有大量相同网格时，GPU Instancing 能减少 Draw Call 数量，可能比只减少状态准备更有价值，结果由网格、实例、材质与设备计时决定。
 
-关键在于两者**不能同时作用于同一对象**，且在特定Unity/SRP版本与Renderer路径中存在优先关系，示意为：
-
-在这里讨论的渲染路径下，先检查 SRP Batcher 的适用条件，再检查 GPU Instancing，最后检查动态合批。
-
-在上述自动选择路径中，即使有几千个相同网格，兼容的 Renderer 也可能优先进入 SRP Batcher。若要测试该路径下的实例化，可让目标着色器退出 SRP Batcher 的兼容范围，再复查实际绘制命令。
-
-测试时，在 Frame Debugger 中选中连续的重复物体，核对它们各自的绘制类型与实例数。
+在 Unity 6000.0 的自动 Renderer 路径中，兼容的对象可能优先使用 SRP Batcher。同一批路灯即使开启材质实例化，也可能仍然逐盏绘制。用 Frame Debugger 选中连续几盏灯，先看批次类型，再看每次绘制的实例数。
 
 沿着静态网格、着色器兼容性和逐实例数据三个条件走一遍，找出哪条路径合并了绘制，哪条路径复用了材质状态。
 
@@ -153,28 +134,27 @@ flowchart TD
     Dyn -->|"否"| Single
 ```
 
-*Fig. 01 · 流程图：按网格、材质和可见性数据选择合批与实例化方案，实际路径由对应引擎版本和渲染配置决定。*
+*图 1　按网格、材质和可见性数据选择合批与实例化方案，实际路径由对应引擎版本和渲染配置决定。*
 
-可先检查目标 URP 版本中所用着色器的 SRP Batcher 兼容状态，再比较 CPU 提交时间。大量同网格、同材质对象适合评估实例化，但最终选择取决于可见实例数、材质变体、剔除粒度和数据上传成本。
-
-本节自动 Renderer 路径的优先关系以 Unity 6000.0 的 GPU Instancing 文档为范围。显式 `Graphics.RenderMeshInstanced`、间接绘制及其他批渲染入口各自遵循独立的调度规则，需与自动 Renderer 路径的优先关系分别评估。验证时保留实际调用入口、渲染管线与着色器兼容原因，再解释 Draw 数量。
+若要单独测实例化，可以用 `Graphics.RenderMeshInstanced` 显式提交相同的可见对象集合。显式绘制和间接绘制各有调度规则。比较时要把剔除、实例数据上传和 CPU 提交时间一起计入。
 
 ## GPU Instancing
 
-多个对象共享网格和材质/着色器 Variant，只为每个实例提供不同数据：
+多个对象共享网格和材质/着色器 Variant，只为每个实例提供不同数据。
 
-- 变换；
-- 颜色；
-- 动画帧；
-- LOD/可见性；
+- 变换。
+- 颜色。
+- 动画帧。
+- LOD/可见性。
 - 自定义属性。
 
 CPU 可以用一次 Instanced Draw 提交多个实例，主要收益体现在减少 Draw Call 数量与 CPU-GPU 命令交互开销。GPU 侧仍会为每个实例独立执行顶点处理与片元着色，几何与像素计算量保持与实例数成正比。
 
-顶点着色器可以使用系统提供的实例ID 索引实例缓冲。下面的例子让一个网格共享顶点数据，只为每个实例读取一份变换和颜色：
+顶点着色器可以使用系统提供的实例ID 索引实例缓冲。下面的例子让一个网格共享顶点数据，只为每个实例读取一份变换和颜色。
+
+*按实例编号读取变换矩阵和颜色（HLSL 片段）*
 
 ```hlsl
-// @title: 按实例编号读取变换矩阵和颜色 | HLSL 机制片段
 StructuredBuffer<float4x4> ObjectToWorld : register(t0);
 StructuredBuffer<float4> InstanceColor : register(t1);
 
@@ -197,10 +177,11 @@ Draw 的 `startInstance`、缓冲中的基址和 `SV_InstanceID` 语义需要按
 
 实例属性应连续存储，避免每实例随机访问多个缓冲。
 
-下面的机制片段演示以 32 字节紧凑 TRS 结构替代 64 字节 4x4 矩阵的实例数据布局与着色器解码（输入 `posOS` 为模型空间坐标，单位为米；`posScale.xyz` 为世界空间平移、`posScale.w` 为统一正缩放，`rotQuat` 为 `(x, y, z, w)` 旋转四元数并带零长度归一化保护）：
+下面的代码演示以 32 字节紧凑 TRS 结构替代 64 字节 4x4 矩阵的实例数据布局与着色器解码（输入 `posOS` 为模型空间坐标，单位为米，`posScale.xyz` 为世界空间平移、`posScale.w` 为统一正缩放，`rotQuat` 为 `(x, y, z, w)` 旋转四元数并带零长度归一化保护）。
+
+*定义紧凑实例布局与四元数旋转（HLSL 片段）*
 
 ```hlsl
-// @title: 定义紧凑实例布局与四元数旋转 | HLSL 机制片段
 struct CompactInstanceTRS
 {
     float4 posScale; // xyz: 世界空间位置（米）, w: 统一正缩放系数
@@ -219,8 +200,9 @@ float4 SafeNormalizeQuat(float4 q)
 
 从实例记录读取统一缩放、旋转和平移。顶点位置需要平移，方向向量只取旋转部分。
 
+*将实例局部顶点变换到世界空间（HLSL 片段）*
+
 ```hlsl
-// @title: 将实例局部顶点变换到世界空间 | HLSL 机制片段
 float3 TransformPositionByTRS(float3 posOS, CompactInstanceTRS inst)
 {
     float4 q = SafeNormalizeQuat(inst.rotQuat);
@@ -243,10 +225,10 @@ float3 TransformNormalByTRS(float3 normalOS, CompactInstanceTRS inst)
 
 把每帧骨骼矩阵或变换烘焙到纹理/缓冲。每个实例保存动画 ID、时间和混合权重，顶点着色器采样骨骼数据完成蒙皮。
 
-动画混合可以：
+两段动画之间的过渡可以在蒙皮之前完成。
 
-1. 分别采样动画 A/B 的骨骼变换；
-2. 平移做 Lerp，旋转做 Nlerp/Slerp；
+1. 分别采样动画 A/B 的骨骼变换。
+2. 平移做 Lerp，旋转做 Nlerp/Slerp。
 3. 重新组合变换后蒙皮。
 
 直接线性混合矩阵可能破坏正交性并产生缩放。双采样也会增加纹理带宽和顶点成本。
@@ -261,20 +243,15 @@ Unity MPB 可以为 Renderer 提供每对象参数而不克隆材质。它是否
 
 GPU Culling 后把可见实例数量和参数直接写入 Indirect Argument 缓冲，再由 GPU 发起 Draw，省去了 CPU 侧的可见列表回读与同步。
 
-这能进一步减少大量实例的 CPU 工作，但需要：
+一片森林里有一千棵树，镜头只看见一百棵。直接发出一千实例的绘制，仍可能处理全部树木的顶点。可以先在 GPU 上做可见性和 LOD 判断，紧凑写出可见实例编号，用实际写入数量生成间接绘制参数。
 
-- GPU 可见性和 LOD；
-- Prefix Sum/Compaction；
-- Indirect Argument；
-- 资源屏障；
-- 避免读回同步。
+从计算写入到绘制读取之间，需要同时同步实例列表和命令参数。这样数量留在 GPU 上，CPU 无须等待读回。多批次如何分配区间见 [[26_GPU驱动与虚拟几何/GPU-Driven Rendering|GPU-Driven Rendering]]。
 
-以1000棵相同网格的树为例，每棵100个顶点，合为一次1000实例Draw后，理想情况下顶点工作仍约为10万次，减少的是命令与状态准备。若把整片森林作为一个无法细分剔除的批次，只有100棵可见时仍可能处理更多隐藏实例；实例化需配合可见性剔除列表使用，Draw 数量从 1000 降至 1 仅代表提交次数下降，GPU 顶点与片元工作量仍取决于实际提交的实例总数。
+下面的代码片段展示 GPU 视锥剔除并紧凑写入间接绘制参数的 Compute 阶段（输入包围球位于世界空间且半径单位为米，6 个视锥平面法线朝向视锥内部，调用前须在 CPU 或前置 Clear Pass 中将 `IndirectArgs[0].instanceCount` 归零，调用后须插入 `UAV -> IndirectArgument` 屏障）。
 
-下面的机制片段展示 GPU 视锥剔除并紧凑写入间接绘制参数的 Compute 阶段（输入包围球位于世界空间且半径单位为米，6 个视锥平面法线朝向视锥内部；调用前须在 CPU 或前置 Clear Pass 中将 `IndirectArgs[0].instanceCount` 归零，调用后须插入 `UAV -> IndirectArgument` 屏障）：
+*绑定实例包围球、可见列表与间接绘制参数（HLSL 片段）*
 
 ```hlsl
-// @title: 绑定实例包围球、可见列表与间接绘制参数 | HLSL 机制片段
 struct InstanceBounds { float3 centerWS; float radius; };
 struct DrawIndexedIndirectArgs {
     uint indexCountPerInstance;
@@ -292,8 +269,9 @@ RWStructuredBuffer<DrawIndexedIndirectArgs> IndirectArgs : register(u1);
 
 先将实例计数清零。每个通过六个视锥面测试的实例以原子加法取得唯一写入位置。
 
+*剔除视锥外实例并紧凑写入可见编号（HLSL 片段）*
+
 ```hlsl
-// @title: 剔除视锥外实例并紧凑写入可见编号 | HLSL 机制片段
 [numthreads(64, 1, 1)]
 void CSCullAndCompact(uint3 tid : SV_DispatchThreadID)
 {
@@ -312,15 +290,15 @@ void CSCullAndCompact(uint3 tid : SV_DispatchThreadID)
 
 ## 合批中断条件
 
-- 材质/着色器 Variant 不同；
-- 渲染状态或 Pass 不同；
-- 网格不同且方案要求相同网格；
-- Lightmap、Probe、阴影状态不同；
-- Per-object 数据没有放入兼容实例通道；
-- 排序或透明顺序不能合并；
+- 材质/着色器 Variant 不同。
+- 渲染状态或 Pass 不同。
+- 网格不同且方案要求相同网格。
+- Lightmap、Probe、阴影状态不同。
+- Per-object 数据没有放入兼容实例通道。
+- 排序或透明顺序不能合并。
 - 负缩放、特殊渲染层或 Renderer Feature 分开绘制。
 
-此外还需核查实际命中的合批路径：Frame Debugger 会标明每个批次采用的策略；当对象进入 SRP Batcher 却未走 Instancing 时，根因往往在于内置优先级高于 Instancing，应先排查优先级规则再检查兼容性。
+此外还需核查实际命中的合批路径，Frame Debugger 会标明每个批次采用的策略。当对象进入 SRP Batcher 却未走 Instancing 时，根因往往在于内置优先级高于 Instancing，应先排查优先级规则再检查兼容性。
 
 ## 验证方法
 
@@ -332,14 +310,15 @@ void CSCullAndCompact(uint3 tid : SV_DispatchThreadID)
 
 ## 相关主题
 
-- [[03_Shader编程/Shader Variant管理]]
-- [[09_动画系统/骨骼动画与蒙皮]]
-- [[26_GPU驱动与虚拟几何/GPU-Driven Rendering]]
-- [[25_UI与文本/UI绘制]]、[[25_UI与文本/文字渲染]]
-- [[14_性能分析与优化/帧瓶颈诊断]]
+**接着读**　[[13_渲染架构/Pipeline State Object|管线状态对象]]　·　[[00_知识库说明/知识地图#绘制命令和状态切换|回到专题自测]]
 
-示例与验证范围：代码按文中前提解释机制，完整类型、资源和项目状态需由接入工程补齐。完整目标引擎运行与GPU性能为UNVERIFIED；正文给出的机制与实际实验范围分别记录。
+- [[03_Shader编程/Shader Variant管理|Shader Variant管理]]
+- [[09_动画系统/骨骼动画与蒙皮|骨骼动画与蒙皮]]
+- [[26_GPU驱动与虚拟几何/GPU-Driven Rendering|GPU-Driven Rendering]]
+- [[25_UI与文本/UI绘制|UI绘制]]、[[25_UI与文本/文字渲染|文字渲染]]
+- [[14_性能分析与优化/帧瓶颈诊断|帧瓶颈诊断]]
+- [[14_性能分析与优化/待机热点与跨线程归因|待机热点与跨线程归因]] 说明逐渲染项变体查询为何会在合批后继续发生。
 
 ## 参考资料
 
-- [Unity 6000.0：GPU Instancing](https://docs.unity3d.com/6000.0/Documentation/Manual/GPUInstancing.html)：SRP Batcher 相容性与显式 Graphics.RenderMeshInstanced 路径。
+- [Unity 6000.0，GPU Instancing](https://docs.unity3d.com/6000.0/Documentation/Manual/GPUInstancing.html)　SRP Batcher 相容性与显式 Graphics.RenderMeshInstanced 路径。

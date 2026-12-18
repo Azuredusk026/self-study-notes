@@ -1,6 +1,10 @@
 # BRDF与微表面模型
 
-一个粗糙度参数改变了高光宽度，也可能改变总反射能量。要解释这个结果，先看入射光、表面分布、Fresnel与几何遮蔽怎样组成BRDF。模型各项单独可视化以后，才能判断异常来自参数映射、能量分配还是光源单位。
+*[[00_知识库说明/知识地图#材质与表面反射|材质与表面反射专题]]　·　入门读 [[04_光照模型与PBR/PBR材质|PBR 材质]]*
+
+把金属球磨粗，高光变宽、峰值降低。球面上最亮的一点暗了，整颗球反射的光也少了吗？
+
+先把观察范围缩到一个表面点。双向反射分布函数（BRDF）描述光从一个方向照来时，有多少会反射到指定方向。要知道总共反射多少，还得把各方向的贡献加起来。用这两个尺度看同一个 GGX 模型，就能区分高光展宽和单次散射丢失的能量。
 
 ## 反射积分
 
@@ -63,27 +67,28 @@ $$
 
 ## 物理约束
 
-### BRDF 的约束
+固定入射方向，把 BRDF 乘以出射方向的投影余弦，再对上半球积分。对于被动反射表面，结果应落在 $[0,1]$ 内。窄高光中心的 BRDF 可以大于 $1\,\mathrm{sr}^{-1}$，把它钳到 1 会削掉峰值，光滑金属尤其明显。
 
-一个物理上合理的 BRDF 通常关心：
-
-#### 非负
-
-反射不能凭空产生负能量。
-
-#### 能量守恒
-
-所有方向反射出去的能量不能超过收到的能量。
-
-#### Helmholtz Reciprocity
-
-交换入射和出射方向，BRDF 应保持一致：
+普通互易材料的 BRDF 还应处处非负，并满足 Helmholtz 互易性。交换入射方向和出射方向，有
 
 $$
 f_r(\omega_i,\omega_o)=f_r(\omega_o,\omega_i)
 $$
 
-这是很多常规反射模型的约束，但带有特殊传输、非互易介质或某些艺术模型时需要重新确认。
+直接光函数往往已经乘了入射余弦。交换光源和相机后，这个余弦会变，所以比较互易性时要取乘余弦之前的 BRDF。
+
+### 只看高光中心，会漏掉多少光
+
+在球面上选定一点，固定入射方向，想象用一圈探头从不同角度接收反射光。正对高光的探头读数降低时，旁边几个探头的读数可能都在升高。相机拍一张照片，每个表面点只给相机一个方向的读数。把照片里的像素加起来，仍然缺少这个点向其他方向反射的光。
+
+把出射半球粗分成高光中心和外围。先给每个方向乘上出射余弦，再按它代表的立体角累加。假设两区的余弦加权立体角分别为 0.1 和 $\pi-0.1$，两者之和就是整个半球的 $\pi$。下表用分区内恒定的 BRDF 练习积分，单位为 $\mathrm{sr}^{-1}$。
+
+| 表面 | 中心的 BRDF | 外围的 BRDF | 总反射比例 |
+|---|---|---|---|
+| 抛光 | 6 | 0.05 | $6×0.1+0.05×(\pi-0.1)≈0.752$ |
+| 磨粗 | 3 | 0.15 | $3×0.1+0.15×(\pi-0.1)≈0.756$ |
+
+中心读数减半，总量却几乎没变。若第二行的外围仍只有 0.05，总量就降到约 0.452。换成真实的 GGX，可以把两区细分，逐方向算出下文的微表面响应再做同样的累加。若使用已乘入射余弦的着色函数做白炉测试，就固定视线、遍历来光方向，每项只再乘立体角。多乘一次余弦会压低斜向来光的贡献。
 
 ## 微表面分解
 
@@ -96,7 +101,7 @@ f_s=\frac{D(\mathbf H)F(\mathbf V,\mathbf H)G(\mathbf L,\mathbf V)}
 {4(\mathbf N\cdot\mathbf L)(\mathbf N\cdot\mathbf V)}
 $$
 
-下面的流程图拆解了单向直接光 BRDF 的计算链路，请重点追踪粗糙度平方 $\alpha$ 与半向量 $\mathbf H$ 如何分别驱动分布项 $D$、遮蔽项 $G$、菲涅尔项 $F$ 以及漫反射与镜面反射之间的能量分配。
+要把光从 $L$ 反射到 $V$，微面的法线必须沿半向量 $H$。$D$ 描述这种朝向的微面有多少，$G$ 估计其中多少既能被照到又能被看见，$F$ 决定光在界面反射的比例。
 
 ```mermaid
 flowchart LR
@@ -111,7 +116,7 @@ flowchart LR
     Spec --> Out["直接光单向响应\n再乘光源贡献与可见性"]
     Diff --> Out
 ```
-*Fig. 01 · 流程图：微表面直接光求值中半向量与粗糙度映射驱动 D、G、F 及漫反射、镜面项合成的数据流向。*
+*粗糙度会改变高光的形状。沿图中的两条分支看，微表面朝向的分布和相互遮挡分别怎样变化。*
 
 #### D：Normal Distribution Function
 
@@ -123,9 +128,7 @@ $$
 D(\mu,\alpha)=\frac{\alpha^2}{\pi[\mu^2(\alpha^2-1)+1]^2},\qquad \mu=\mathbf N\cdot\mathbf H.
 $$
 
-实时 PBR 常用 GGX/Trowbridge-Reitz，因为它的长尾高光比较符合真实粗糙表面。
-
-Roughness 改变分布宽度。Roughness 越低，分布越集中，高光更尖。
+GGX 的尾部衰减较慢，高光中心以外仍有可见反射。令 $H=N$，上式化成 $D=1/(\pi\alpha^2)$。把 $\alpha$ 减半，峰值便升到四倍，投影面积积分仍为 1。
 
 #### F：Fresnel
 
@@ -159,10 +162,11 @@ $$
 
 #### 代码中的组合顺序
 
-以下 HLSL 机制片段首先独立计算 GGX 法线分布、可分离 Smith 遮蔽与 Schlick 菲涅尔三项，输入夹角余弦（无量纲 $[0,1]$）、微表面粗糙度 `alpha` 与正入射反射率 `F0`（线性空间），输出对应分量权重。
+三个函数都使用单位向量之间的夹角余弦。`alpha` 控制微面分布宽度，`F0` 是线性空间的正入射反射率。
+
+*计算 GGX 分布、可分离 Smith 遮蔽与 Schlick 菲涅尔项（HLSL 片段）*
 
 ```hlsl
-// @title: 计算 GGX 分布、可分离 Smith 遮蔽与 Schlick 菲涅尔项 | HLSL 机制片段
 static const float PI = 3.14159265359;
 
 float DistributionGGX(float NoH, float alpha)
@@ -186,10 +190,11 @@ float3 FresnelSchlick(float VoH, float3 F0)
 }
 ```
 
-将上述三个微表面基础项拆出独立函数，可以在材质调试阶段单独可视化 D、G、F 通道，同时保证直接光与离线 IBL 预积分共用同一数学定义。下面的直接光组合函数接收同一坐标空间的单位向量 `N`、`V`、`L`（后两者从表面指向观察者和光源）与线性材质参数（`baseColor`、`metallic`、`roughness`、`F0` 均在 $[0,1]$），输出含入射余弦 `NoL` 的单向响应，调用端只需再乘光源贡献、可见性与距离衰减，不能重复乘 `NoL`。
+`N`、`V`、`L` 是同一空间中的单位向量，`V` 和 `L` 从表面分别指向相机和光源。将镜面项乘上 `NoL` 后，分母里的同一因子正好约掉。调用端只需再乘光源贡献、可见性和距离衰减。
+
+*组合微表面镜面项与 Lambert 漫反射直接光响应（HLSL 片段）*
 
 ```hlsl
-// @title: 组合微表面镜面项与 Lambert 漫反射直接光响应 | HLSL 机制片段
 float3 EvaluateDirectResponse(
     float3 N, float3 V, float3 L,
     float3 baseColor, float metallic, float roughness, float3 F0)
@@ -213,7 +218,7 @@ float3 EvaluateDirectResponse(
 
 两个方向都在上半球时，`V+L` 非零。`alpha` 下限把理想镜面替换为有限宽度波瓣，属于明确的数值近似；材质端与 IBL 烘焙端要采用相同映射。极小值计算需保证足够浮点精度，并在目标平台上实测半精度数值稳定性。
 
-这里的 $(1-F)$ 属于简化逐方向漫反射衰减近似，完整半球能量守恒仍需通过积分校验；半球能量与材料参数的关系见 [[04_光照模型与PBR/PBR材质]]。
+这里的 $(1-F)$ 属于简化逐方向漫反射衰减近似，完整半球能量守恒仍需通过积分校验；半球能量与材料参数的关系见 [[04_光照模型与PBR/PBR材质|PBR材质]]。
 
 以N=V=L=(0,0,1)、roughness=1、metallic=1、F0=0.04作为单方向检查。H=N，alpha=1，D=1/π，两个G1均为1，F=0.04，含NoL的镜面响应为`0.04/(4π)≈0.0031831`。metallic=1使漫反射为零。把光转到背面，入口应直接返回零。
 
@@ -233,10 +238,11 @@ float3 EvaluateDirectResponse(
 - IBL 预过滤的 Roughness 到 Mip 映射；
 - 纹理是否经过正确颜色空间解码。
 
-以下 HLSL 机制片段展示材质参数解码与粗糙度映射结构：输入为线性空间 `baseColor`、`metallic`、`inputRoughness` 与电介质反射控制量 `reflectance`（均在 $[0,1]$），统一输出微表面计算所需的 `alpha` 下限与 `f0`。
+在这套参数化中，`inputRoughness` 控制分布宽度，`reflectance` 控制电介质的正入射反射率。金属度增加时，`f0` 逐渐转向线性 `baseColor`。
+
+*解码 PBR 材质输入并计算粗糙度平方 alpha 与 F0（HLSL 片段）*
 
 ```hlsl
-// @title: 解码 PBR 材质输入并计算粗糙度平方 alpha 与 F0 | HLSL 机制片段
 struct MaterialInputs {
     float3 baseColor;       // 线性空间反照率 [0, 1]
     float  metallic;        // 金属度 [0, 1]
@@ -270,8 +276,9 @@ BrdfSurfaceParams BuildBrdfSurface(MaterialInputs src, bool isSmoothnessInput) {
 
 以下 HLSL 参考实现采用定向反照率查表进行镜面多次散射能量补偿：输入为 BRDF LUT 在 $(N\cdot V, \text{perceptualRoughness})$ 处返回的系数 `dfg` 与材质 `f0`，依据单次散射积分 $E_{ss}=A+B$ 计算补偿倍率并乘到单次镜面结果 `singleScatterSpec` 上。
 
+*基于定向反照率 LUT 计算镜面多次散射能量补偿（HLSL 片段）*
+
 ```hlsl
-// @title: 基于定向反照率 LUT 计算镜面多次散射能量补偿 | HLSL 机制片段
 // dfg.xy 为 BRDF LUT 在 (NoV, perceptualRoughness) 处的 (A, B) 积分系数
 float3 ApplyMultiScatterCompensation(
     float3 singleScatterSpec,
@@ -299,18 +306,23 @@ float3 EvaluateCompensatedIblSpecular(
 
 ## 验证方法
 
-- 使用灰球、金属球和不同 Roughness 阶梯图。
-- 固定曝光和环境，避免自动曝光掩盖能量问题。
-- 检查 $N\cdot L$、$N\cdot V$、D、F、G 的单独可视化。
-- 对比直接光和 IBL 中的 Roughness 响应是否连续。
-- 白炉测试（White Furnace Test）将所有入射方向设为单位辐射亮度，数值积分 $E(V)=\int f_r(L,V)(N\cdot L)d\omega_L$。对纯反射、无吸收且包含多次散射的模型，$E$ 应为 1；单次微表面模型因省略微面间多次反弹而固有满足 $E<1$，排查时须区分模型近似与代码实现缺陷。
+用窄光源照粗糙度阶梯球，固定曝光，分别看高光宽度和峰值。直接光的高光正常、环境反射却过早模糊时，先比较两条路径使用的粗糙度映射。
 
-本页的 [数值检查](../examples/revision/test_lighting.py) 验证 NDF 投影面积归一化、交换光线与视线的互易性、背面返回零以及白炉能量。对于 $\alpha=1$、$N=V$、$F_0=1$，本文模型给出 $E=\int_0^1\mu/(1+\mu)d\mu=1-\ln2\approx0.30685$；这个解析值能识别余弦或分母被重复使用的问题。运行 `python -B 知识库/examples/revision/test_lighting.py`。
+再把所有入射方向的辐亮度设为 1，做白炉测试（White Furnace Test）。此时相机读到的线性值就是 $E(V)=\int f_r(L,V)(N\cdot L)d\omega_L$。无吸收且所有能量最终都反射出去的模型应给出 1。只计算一次微面反射时，被其他微面挡住的光没有机会再反弹，粗糙表面就会显暗。
 
-以下 Python 参考实现给出各向同性 GGX 与可分离 Smith 模型的垂直入射白炉数值积分检查：在单位辐射亮度环境 $L_i=1$、$F_0=1$ 且 $N=V=(0,0,1)$ 条件下对 $\mu_L=N\cdot L\in[0,1]$ 执行中点黎曼积分，用于核对单次微表面模型在 $\alpha=1$ 时与解析值 $1-\ln 2$ 的一致性。
+白炉里这颗粗糙球的中心应该有多亮？取 $\alpha=1$、$N=V$、$F_0=1$，令 $\mu=N\cdot L$。本文的单次反射模型给出
+
+$$
+E=\int_0^1\frac{\mu}{1+\mu}\,d\mu=1-\ln 2\approx0.30685.
+$$
+
+用 `python -B 知识库/examples/revision/test_lighting.py` 运行[数值检查](../examples/revision/test_lighting.py)。若白炉积分偏离解析值，先查余弦项或分母是否重复计入。测试还检查 NDF 的投影面积归一化、交换光线与视线后的互易性，以及背面是否返回零。
+
+取 $N=V$，绕法线旋转入射方向不会改变结果。先积掉方位角，剩下的一维积分就可以用中点法复现。
+
+*验证 GGX 与可分离 Smith 模型的垂直入射白炉数值积分（Python 参考实现）*
 
 ```python
-# @title: 验证 GGX 与可分离 Smith 模型的垂直入射白炉数值积分 | Python 参考实现
 import math
 
 def smith_g1(mu: float, alpha: float) -> float:
@@ -339,11 +351,13 @@ def white_furnace_normal_view(alpha: float, steps: int = 2048) -> float:
 
 ## 相关主题
 
-- [[01_数学与采样/Monte Carlo采样]]、[[01_数学与采样/球谐光照]]
-- [[04_光照模型与PBR/PBR材质]]
-- [[04_光照模型与PBR/皮肤次表面散射]]
-- [[04_光照模型与PBR/法线贴图]]、[[04_光照模型与PBR/IBL]]、[[04_光照模型与PBR/Cubemap环境采样]]
-- [[05_光照阴影与GI/直接光照]]
+**按问题选读**　[[04_光照模型与PBR/法线贴图|凹凸细节和切线空间]] · [[04_光照模型与PBR/皮肤次表面散射|皮肤里的光扩散]]　·　[[00_知识库说明/知识地图#材质与表面反射|专题自测]]
+
+- [[01_数学与采样/Monte Carlo采样|Monte Carlo采样]]、[[01_数学与采样/球谐光照|球谐光照]]
+- [[04_光照模型与PBR/PBR材质|PBR材质]]
+- [[04_光照模型与PBR/皮肤次表面散射|皮肤次表面散射]]
+- [[04_光照模型与PBR/法线贴图|法线贴图]]、[[04_光照模型与PBR/IBL|IBL]]、[[04_光照模型与PBR/Cubemap环境采样|Cubemap环境采样]]
+- [[05_光照阴影与GI/直接光照|直接光照]]
 
 示例与验证范围：代码按文中前提解释机制，完整类型、资源和项目状态需由接入工程补齐。完整目标引擎运行与GPU性能为UNVERIFIED；正文给出的机制与实际实验范围分别记录。
 

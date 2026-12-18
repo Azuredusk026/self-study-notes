@@ -1,73 +1,54 @@
 # 屏幕空间AO
 
-接触处需要更暗，但深度缓冲只有当前视图最前层。SSAO从这份局部信息采样周围遮挡，再过滤估计值。它能补接触层次，也会在屏幕外和深度断层失去信息，不能当作完整GI。
+*[[00_知识库说明/知识地图#间接光与环境遮蔽|间接光与环境遮蔽专题]]　·　入门读 [[05_光照阴影与GI/GI方案选择|全局光照方案选择]]*
 
-## Screen-space Ambient Occlusion
+把一个箱子放到地面上，箱底附近通常比开阔地面暗。抬起箱子，接触处的暗带会逐渐减弱。箱子挡住了从侧面和上方到达地面的一部分环境光，离箱子越远，地面能看见的周围环境越多。
 
-SSAO 从深度和法线估计当前点周围是否被几何遮挡。它只看屏幕可见表面，因此存在：
+屏幕空间环境遮蔽（SSAO）用当前视图可见的深度和法线估计这种变化。本文把结果存成**环境可见性**，白色 1 表示没有测到遮挡，黑色 0 表示采样方向全部被挡。先认清这张灰度图的黑白含义，才能判断后面该怎样混入光照。
 
-- 屏幕边缘缺失；
-- 深度不连续 Halo；
-- 远处物体在屏幕邻域造成错误遮挡；
-- 噪声和时域拖影。
+## 从地面上的一点看周围
 
-AO 应主要影响间接光。直接把它乘到所有光照会让有主光的区域也被错误压黑。
+想象在箱子旁的地面上选一点，沿法线朝外放一个半球。在半球里撒一组测试点，把每个点投影到屏幕，读取同一位置上相机真正看见的表面。若表面挡在测试点前面，这个方向就可能受遮挡。
 
-HBAO/GTAO 等方法改进方向包括 Horizon Search、法线余弦权重、距离衰减和更接近参考积分的近似。
+这里用相机能看到的最前层表面，近似判断地面点周围的遮挡。箱子背面、屏幕外的物体和被前景盖住的墙都可能缺失。相机平移时，即使几何和灯光不动，估计结果也可能改变。
 
-### SSAO 的采样数据流
+### 先算一个方向
 
-最小 SSAO 通常在观察空间工作。每个像素读取位置和法线，先用一张小 Noise Texture 随机旋转切线基底再采样半球 Kernel。以下 HLSL 机制片段采用观察空间相机前方为负 Z、UV 原点在左上约定，输入单位法线 `normalVS` 与屏幕 `uv`，输出正交切线基 `float3x3`（并在随机向量退化平行于法线时回退到稳定参考轴）：
+下面采用相机前方为负 Z 的观察空间，长度单位为米。地面中心的 $z=-5$，某个半球测试点的 $z=-4.8$。数值越大，位置越靠近相机。留出 `Bias=0.05` 的间隔，只有 `scene.z >= sampleVS.z + Bias` 才算可能遮挡。
 
-```hlsl
-// @title: 基于噪声与法线构造稳定的切线空间基底 TBN | HLSL 机制片段
-float3x3 BuildRandomTBN(float2 uv, float3 normalVS)
-{
-    float3 N = normalize(normalVS);
-    float3 randomDir = NoiseTexture.SampleLevel(NoiseSampler, uv * NoiseScale, 0).xyz * 2.0 - 1.0;
-    float3 T = randomDir - N * dot(randomDir, N);
-    if (dot(T, T) < 1e-6) {
-        float3 axis = abs(N.z) < 0.9 ? float3(0, 0, 1) : float3(0, 1, 0);
-        T = cross(axis, N); // 随机向量平行法线时切换非共线参考轴
-    }
-    T = normalize(T);
-    return float3x3(T, cross(N, T), N);
-}
+| 采到的表面 | 深度比较 | 如何计入 |
+|---|---|---|
+| 地面本身，$z=-5$ | $-5<-4.75$ | 测试点在平面前，无遮挡 |
+| 附近的箱子，$z=-4.7$ | $-4.7\ge-4.75$ | 表面在测试点前，计入遮挡 |
+| 贴近镜头的栏杆，$z=-1$ | $-1\ge-4.75$ | 比较通过，但离地面点太远，应降低权重 |
+
+第三行解释了为什么只比较前后次序会在轮廓附近画出黑晕。栏杆和地面在屏幕上相邻，沿观察方向却相差 4 米。取半径 `Radius=0.5`，距离权重用 `smoothstep(0,1,0.5/4)`，只剩约 0.043。这个权重随深度差衰减，远处样本仍可能留下少量影响。
+
+### 从一个样本得到整张可见性图
+
+若取四个等权样本，其中一个被挡且距离权重为 1，遮挡率为 1/4，输出可见性为 0.75。实际实现逐个累加带距离权重的遮挡贡献，再除以样本总数。
+
+```mermaid
+flowchart TD
+    In["中心观察空间位置与法线"] --> Basis["沿法线放置半球，随机旋转采样方向"]
+    Basis --> Project["投影每个测试点并检查裁剪范围"]
+    Project --> Read["点采样可见表面，检查背景标记"]
+    Read --> Compare["判断表面是否在测试点前<br/>按与中心的深度差衰减"]
+    Compare --> Raw["原始可见性等于 1 减去平均遮挡贡献"]
+    Raw --> Filter["按深度和法线保留轮廓并降噪"]
+    Filter --> Compose["调制间接漫反射"]
 ```
+*图 1　深度比较发生在单个样本上，降噪处理整张可见性图，最后才把它用于光照。*
 
-构造好正交基底后，再把切线空间半球样本投影回屏幕，与深度缓冲中的表面比较。以下 HLSL 机制函数输入屏幕 `uv`、观察空间位置 `positionVS`（相机前方负 Z，单位与 `Radius`/`Bias` 一致）及单位法线 `normalVS`，读取线性浮点 `PositionTexture`（XYZ 为观察位置，W 为有效几何标记，背景清为 0）输出 `[0, 1]` 环境可见性：
+## 怎样把半球放到倾斜表面上
 
-```hlsl
-// @title: 观察空间半球采样与深度遮挡率估计 | HLSL 机制片段
-float ComputeSSAO(float2 uv, float3 positionVS, float3 normalVS)
-{
-    float3x3 tbn = BuildRandomTBN(uv, normalVS);
-    float occlusion = 0.0;
-    for (uint i = 0; i < KernelSize; ++i) {
-        float3 sampleVS = positionVS + mul(Kernel[i], tbn) * Radius;
-        float4 clip = mul(Projection, float4(sampleVS, 1.0));
-        if (clip.w <= 0.0 || clip.z < 0.0 || clip.z > clip.w) continue;
-        float2 sampleUV = clip.xy / clip.w * float2(0.5, -0.5) + 0.5;
-        if (any(sampleUV < 0.0) || any(sampleUV > 1.0)) continue;
-        float4 scene = PositionTexture.SampleLevel(PointSampler, sampleUV, 0);
-        if (scene.w < 0.5) continue; // 背景像素不参与遮挡计数
-        float range = smoothstep(0.0, 1.0, Radius / max(abs(positionVS.z - scene.z), Radius * 1e-4));
-        occlusion += (scene.z >= sampleVS.z + Bias ? 1.0 : 0.0) * range;
-    }
-    return 1.0 - occlusion / KernelSize;
-}
-```
+### 生成局部样本
 
-上述实现采用观察空间相机前方为负Z、投影裁剪深度为0到w、纹理UV原点在左上约定。`NoiseTexture` 保存映射到0—1的随机方向，用重复点采样；位置纹理用点采样。
+先在切线空间生成一组局部偏移，规定局部 Z 轴指向表面外侧。样本的 Z 分量非负，长度不超过 1。下面的 C++ 示例让离中心近的样本更密，便于捕捉接触处的小缝隙。它采用经验分布，不能据此推导严格的半球光照积分。
 
-宿主保证 `1<=KernelSize<=64`、`Radius>0`、`Bias>=0`、有限非零法线和局部单位半球内样本，即Kernel的Z非负、长度不超过1。实际管线也可从深度重建位置，比较关系须随空间约定同步。
-
-Kernel 样本靠近原点时更密，能保留接触阴影；Noise Texture 只负责旋转采样方向，后续需要空间或时域滤波消除噪声。Radius与Bias使用观察空间长度。距离分母的数值下限取Radius的固定比例，因此换长度单位时位置、Radius与Bias共同缩放，权重保持不变。
-
-以下 C++ 参考实现在主机端生成切线空间单位半球内的近密远疏采样核 `Kernel`，满足前述着色器对样本朝向与半径范围的输入契约：
+*生成切线空间近密远疏单位半球采样核（C++ 示例）*
 
 ```cpp
-// @title: 生成切线空间近密远疏单位半球采样核 | C++ 最小参考实现
 struct Float3 { float x, y, z; };
 
 std::vector<Float3> BuildHemisphereKernel(uint32_t kernelSize, uint32_t seed) {
@@ -82,7 +63,6 @@ std::vector<Float3> BuildHemisphereKernel(uint32_t kernelSize, uint32_t seed) {
         float len = std::sqrt(dir.x * dir.x + dir.y * dir.y + dir.z * dir.z);
         if (len < 1e-5f) { dir = {0.0f, 0.0f, 1.0f}; len = 1.0f; }
         float t = float(i) / float(std::max(kernelSize, 1u));
-        // 二次插值将更多样本集中在原点附近，增强接触阴影细节
         float scale = 0.1f + 0.9f * (t * t);
         float inv = scale / len;
         kernel.push_back({dir.x * inv, dir.y * inv, dir.z * inv});
@@ -91,55 +71,77 @@ std::vector<Float3> BuildHemisphereKernel(uint32_t kernelSize, uint32_t seed) {
 }
 ```
 
-相机前方Z为负时，`scene.z`越大表示越靠近相机；所以 `scene.z>=sampleVS.z+Bias` 表示真实表面在样本前方，样本可能被遮挡。距离权重抑制与中心深度相差过远的表面，但仍不能恢复屏幕未保存的几何。
+### 将局部 Z 轴转向观察空间法线
 
-SSAO 从逐像素半球采样、深度比较与距离衰减，到双边滤波与间接光合成的完整管线如下，请沿箭头重点追踪背景有效位检查、距离范围衰减以及双边保边滤波的衔接位置：
+若整张图都沿同样的几个方向采样，样本不足时会出现条带。用小张噪声纹理为每个像素选一个随机方向，减去沿法线的分量，得到切向量 T。再用叉积得到副切线 B。把 T、B、法线 N 依次作为矩阵的行，就可以用 `mul(Kernel[i], tbn)` 把局部偏移转到观察空间。
 
-```mermaid
-flowchart LR
-    In["观察空间位置 positionVS\n法线 normalVS + 噪声旋转向量"] --> TBN["构建切线空间正交基 TBN\n(平行法线时切换稳定参考轴)"]
-    TBN --> Sample["遍历半球 Kernel 样本\n投影至屏幕 UV 并做裁剪检查"]
-    Sample --> Depth["点采样观察深度 scene.z\n检查背景有效位 scene.w"]
-    Depth --> Cmp["比较 scene.z 与 sampleVS.z + Bias\n乘以距离范围衰减权重 range"]
-    Cmp --> Raw["输出原始可见性 1 - occlusion / N"]
-    Raw --> Bilat["深度与法线双边空间滤波\n(可选叠加时域重投影与拒绝)"]
-    Bilat --> Comp["仅调制间接漫反射项\n保持直接光与自发光独立"]
-```
-*Fig. 01 · 流程图：SSAO 从观察空间位置与法线构建 TBN、半球深度比较与距离衰减到双边滤波及间接漫反射合成的完整流程。*
+噪声纹理把随机方向编码到 `[0,1]`，用重复寻址和点采样。若随机方向恰好平行于法线，投影后的向量接近零，先换一根不平行的参考轴再归一化。
 
-本例越屏、背景和裁剪外样本的贡献为零，分母仍是总KernelSize，相当于把缺失方向当作未遮挡，会使屏幕边缘偏亮。改为只除有效样本数会改变这种偏差，也可能放大边界噪声；两种策略都不能凭单层深度得到真实缺失遮挡。
-
-例如中心位置z=-5，某半球样本投影后的z=-4.8，Bias=0.05。深度读取表面z=-4.7时，`-4.7>=-4.8+0.05`成立，该样本贡献遮挡；读取z=-5时不成立。若4个等权方向中仅这一个被挡，且距离权重为1，最终可见值为0.75。改成z=-1的前景虽然仍满足比较，但与中心相差4米，半径0.5米时距离权重会大幅衰减，避免把很远的前景当局部凹陷。
-
-平面正上方的样本正常位于平面之前，读取平面z=-5不应遮挡它；若测试平面仍整片发黑，应优先排查观察空间符号、基底法线和Bias单位，调高模糊强度只会掩盖错误源。
-
-## 边界过滤与合成
-
-下表整理了屏幕空间 AO 常见伪影的根因、定位方式与对应工程约束：
-
-| 常见伪影现象 | 根本原因 | 诊断定位方式 | 工程修复与约束 |
-|---|---|---|---|
-| 平坦测试面整片发黑 | 观察空间 Z 轴方向反转、法线空间不一致或 Bias 单位错配 | 关闭模糊查看原始 AO，核对右手负 Z 比较符号与 Bias 尺度 | 统一观察空间符号约定，按观察长度单位配置 Radius 与 Bias |
-| 远近物体边界黑晕（Halo） | 前景表面在屏幕邻域落入采样半径，错误遮挡远处背景 | 放大深度断层轮廓，可视化距离衰减权重 `range` | 使用 `Radius / abs(z_center - z_scene)` 平滑截断远景样本 |
-| 屏幕四周边缘偏亮 | 越屏与裁剪外样本按未遮挡计入，分母维持总 `KernelSize` | 对比屏幕中心与四周拐角处的接触阴影强度 | 接受单层屏幕深度缺失边界，必要时配合世界空间或烘焙 AO |
-| 颗粒噪点或跨边渗黑 | 随机旋转将条带转为高频噪点，普通模糊跨越深度与法线边界 | 切换滤波前后视图，检查物体边缘是否向背景漏黑 | 使用深度权重 $\exp(-\Delta z/\sigma_z)$ 与法线权重双边滤波 |
-| 主光亮区异常压暗 | 将 AO 标量直接乘到总光照、直接光或重复乘烘焙 AO | 拆通道核对直接光、间接漫反射与镜面项贡献 | 仅调制间接漫反射项，避免与烘焙 AO 重复相乘 |
-
-随机旋转把条带变成噪声，普通模糊又会把前景AO带到背景。双边过滤可将空间核乘以 $\exp(-|z_s-z_c|/\sigma_z)$ 与 $\max(N_s\cdot N_c,0)^p$，再按有效权重和归一化。深度与 $\sigma_z$ 单位一致，法线必须处于同一空间；权重和为零时保留中心。时域累积还需运动重投影、深度和法线拒绝，详见 [[02_GPU与光栅化管线/抗锯齿与时域重建]]。
-
-输出的1代表环境可见、0代表遮蔽。合成时先定位间接漫反射项，避免重复乘烘焙AO或把直接光和自发光同时压黑；间接镜面遮挡需要考虑反射方向和粗糙度，不能默认等同此标量。
-
-以下 HLSL 机制片段以观察空间线性深度（与 `sigmaZ` 同长度单位）、同空间单位法线及原始 SSAO 纹理为输入，输出跨深度法线边界保边滤波后的环境可见性标量：
+*基于噪声与法线构造稳定的切线空间基底 TBN（HLSL 片段）*
 
 ```hlsl
-// @title: 观察空间深度与法线联合双边滤波 | HLSL 机制片段
+float3x3 BuildRandomTBN(float2 uv, float3 normalVS)
+{
+    float3 N = normalize(normalVS);
+    float3 randomDir = NoiseTexture.SampleLevel(NoiseSampler, uv * NoiseScale, 0).xyz * 2.0 - 1.0;
+    float3 T = randomDir - N * dot(randomDir, N);
+    if (dot(T, T) < 1e-6) {
+        float3 axis = abs(N.z) < 0.9 ? float3(0, 0, 1) : float3(0, 1, 0);
+        T = cross(axis, N);
+    }
+    T = normalize(T);
+    return float3x3(T, cross(N, T), N);
+}
+```
+
+## 投影回屏幕后要排除哪些点
+
+示例的裁剪深度范围为 $0\le z_{clip}\le w_{clip}$，UV 原点在左上。位置纹理 `PositionTexture` 的 XYZ 保存观察空间位置，W 为有效标记，背景清为 0。点采样能避免在箱子边缘插出一个并不存在的中间深度。若只存设备深度，先按 [[02_GPU与光栅化管线/深度缓冲与位置重建|深度缓冲与位置重建]] 还原观察空间位置。
+
+调用方只对有效表面求值，保证法线有限且非零、`1 <= KernelSize <= 64`、`Radius > 0`、`Bias >= 0`。三个位置分量、半径和偏移量使用同一长度单位。
+
+*观察空间半球采样与深度遮挡率估计（HLSL 片段）*
+
+```hlsl
+float ComputeSSAO(float2 uv, float3 positionVS, float3 normalVS)
+{
+    float3x3 tbn = BuildRandomTBN(uv, normalVS);
+    float occlusion = 0.0;
+    for (uint i = 0; i < KernelSize; ++i) {
+        float3 sampleVS = positionVS + mul(Kernel[i], tbn) * Radius;
+        float4 clip = mul(Projection, float4(sampleVS, 1.0));
+        if (clip.w <= 0.0 || clip.z < 0.0 || clip.z > clip.w) continue;
+        float2 sampleUV = clip.xy / clip.w * float2(0.5, -0.5) + 0.5;
+        if (any(sampleUV < 0.0) || any(sampleUV > 1.0)) continue;
+        float4 scene = PositionTexture.SampleLevel(PointSampler, sampleUV, 0);
+        if (scene.w < 0.5) continue;
+        float range = smoothstep(0.0, 1.0, Radius / max(abs(positionVS.z - scene.z), Radius * 1e-4));
+        occlusion += (scene.z >= sampleVS.z + Bias ? 1.0 : 0.0) * range;
+    }
+    return 1.0 - occlusion / KernelSize;
+}
+```
+
+`Bias` 太小容易把表面自身算进去，太大又会漏掉紧贴地面的箱底。距离分母下限取 `Radius` 的固定比例。把米换成厘米时，位置、半径和偏移量一起乘 100，距离权重保持不变。
+
+越屏、裁剪范围外和背景样本都跳过，分母仍为总样本数。等价于把未知方向算作无遮挡，所以箱子移到画面边缘时接触处可能偏亮。只除以有效样本数能改变这个偏差，也会让剩下的少量样本对结果影响更大。两种做法都无法补回屏幕外的几何。
+
+## 降噪时怎样保住箱子的轮廓
+
+随机旋转把条带打散成颗粒。若直接对可见性做模糊，箱底的暗色会被带到旁边的亮地面，甚至越过轮廓染到远墙。双边滤波会先检查相邻像素是否可能属于同一表面。
+
+将空间核权重乘以深度权重 $\exp(-|z_s-z_c|/\sigma_z)$ 和法线权重 $\max(N_s\cdot N_c,0)^p$。深度差越大或法线夹角越大，邻居的影响越弱。$\sigma_z$ 与深度同单位，法线在同一空间。下面使用 5×5 等权空间窗口，最后除以有效权重和。
+
+*观察空间深度与法线联合双边滤波（HLSL 片段）*
+
+```hlsl
 float BilateralFilterSSAO(
     Texture2D<float> rawAOTex, Texture2D<float4> posVSTex, Texture2D<float3> normalVSTex,
     SamplerState pointClamp, float2 uv, float2 texelSize, float sigmaZ, float normalPower)
 {
     float centerAO = rawAOTex.SampleLevel(pointClamp, uv, 0);
     float4 centerPos = posVSTex.SampleLevel(pointClamp, uv, 0);
-    if (centerPos.w < 0.5) return 1.0; // 背景像素直接返回全可见
+    if (centerPos.w < 0.5) return 1.0;
     float3 centerN = normalize(normalVSTex.SampleLevel(pointClamp, uv, 0));
 
     float sumAO = 0.0, sumW = 0.0;
@@ -158,34 +160,46 @@ float BilateralFilterSSAO(
 }
 ```
 
-滤波得到的 `ssaoVis` 与烘焙 `bakedAO` 均作用于间接漫反射项，通过取较小值避免重复压暗，同时保持直接光、间接镜面反射与自发光项独立（输入各项为线性 HDR 辐亮度）：
+若还要跨帧累积，先用运动向量找到历史位置，再根据深度与法线拒绝已经换成其他表面的样本。否则挪走箱子后，地面会留下一道旧暗影。历史检查见 [[02_GPU与光栅化管线/抗锯齿与时域重建|抗锯齿与时域重建]]。
+
+## 可见性应该乘在哪一项光照上
+
+把手电照向箱底，直射光能否到达由那盏灯的可见性决定。这里估计的环境可见性只调制间接漫反射。若把整张画面乘暗，手电照亮的区域和自发光也会一起变黑。间接镜面遮挡另需考虑反射方向与粗糙度。
+
+当烘焙 AO 与屏幕空间 AO 都表示可见性，且可能描述同一条缝隙时，一种经验做法是取较小值。取 `ssaoVis=0.6`、`bakedAO=0.5`，原始间接漫反射为 2。取较小值后得到 1，两者相乘则只剩 0.6。如果两者遮住的是不同方向，取较小值也会漏算。仅凭两个标量无法还原方向重叠。
+
+*间接漫反射项的 AO 合成（HLSL 片段）*
 
 ```hlsl
-// @title: 间接漫反射项的 AO 合成 | HLSL 机制片段
 float3 ComposeIndirectAO(
     float3 directLit, float3 indirectDiff, float3 indirectSpec, float3 emissive,
     float ssaoVis, float bakedAO)
 {
-    // 仅调制间接漫反射项，取二者最小值避免重复相乘导致过黑
     return directLit + indirectDiff * min(ssaoVis, bakedAO) + indirectSpec + emissive;
 }
 ```
 
 ## 验证方法
 
-显示原AO、滤波结果与半径，测试平面应基本无自遮挡。屏幕边缘、薄墙与远近深度断层分别检查；采样点出屏或在相机后时拒绝，随机向量平行法线时用稳定基底。AO合成明确作用于间接项。
+| 测试场景 | 观察哪一步 | 异常时先查什么 |
+|---|---|---|
+| 只留朝向相机的平面 | 关闭滤波，原始可见性应接近 1 | 观察空间 Z 符号、法线方向和偏移单位 |
+| 近处细杆挡住远墙 | 比较滤波前后的轮廓 | 原图有晕先查距离衰减，滤波后才有晕则查双边权重 |
+| 箱子从中央移到屏幕边缘 | 比较有效样本数与接触暗带 | 越屏策略、背景标记与单层深度缺失 |
+| 移走箱子或切换相机 | 分别显示当前值和时域结果 | 运动重投影、历史拒绝与切镜重置 |
+| 单独开关主光 | 查看直接光与间接漫反射分量 | 合成位置与烘焙 AO 是否重复生效 |
 
-[test_post.py](../examples/revision/test_post.py) 检查右手观察空间比较方向、距离衰减和全部长度同比缩放的权重不变性，正文函数通过DXC编译。深度采集、GPU噪声与过滤画面尚未运行。
+[test_post.py](../examples/revision/test_post.py) 可复算负 Z 观察空间的深度比较、距离衰减和单位换算。实际噪声还取决于采样分布和深度精度。
 
-## 相关主题
+## 相关主题与参考资料
 
-- [[02_GPU与光栅化管线/深度缓冲与位置重建]]
-- [[05_光照阴影与GI/动态GI]]
-- [[07_颜色与后处理/Tone Mapping]]
-- [[07_颜色与后处理/Bloom]]
-- [[07_颜色与后处理/景深与运动模糊]]
+**试一试**　镜头一转，墙角的遮蔽突然消失，为什么增加屏幕内的采样数也补不回来？
 
-## 参考资料
+> [!question]- 展开看推理
+> 遮挡物可能已经离开屏幕。屏幕深度没有记录它，增加采样只能更充分地利用现有数据。
 
-- [LearnOpenGL 作者示例：9.ssao.fs](https://raw.githubusercontent.com/JoeyDeVries/LearnOpenGL/master/src/5.advanced_lighting/9.ssao/9.ssao.fs)，半球样本、观察空间比较和距离权重；本文另显式处理裁剪、纹理原点和退化基底。
-- [[02_GPU与光栅化管线/深度缓冲与位置重建]]：深度资源与空间恢复的主归属。
+[[00_知识库说明/知识地图#间接光与环境遮蔽|返回专题，选择其他读法]]
+
+- [LearnOpenGL 的 SSAO 着色器](https://raw.githubusercontent.com/JoeyDeVries/LearnOpenGL/master/src/5.advanced_lighting/9.ssao/9.ssao.fs) 可对照半球采样、深度比较与距离权重。本文额外处理裁剪范围、背景标记与退化基底。
+- HBAO、GTAO 等方法通过搜索不同方向的地平线估计可见角度。比较实现时可关注法线余弦权重、距离衰减和参考积分。屏幕外几何与间接光传播见 [[05_光照阴影与GI/动态GI|动态GI]]。
+- [[07_颜色与后处理/后处理链|后处理链]] 说明为什么屏幕空间计算的结果要在光照合并前使用。

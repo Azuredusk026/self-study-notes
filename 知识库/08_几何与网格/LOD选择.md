@@ -1,6 +1,8 @@
 # LOD选择
 
-距离一样的树和大楼占屏幕大小不同，按固定距离减面会让两者产生不同误差。LOD先估计屏幕贡献，再选择几何、材质和动画预算；切换稳定性由过渡与滞回处理。
+*[[00_知识库说明/知识地图#网格与远景细节|网格与远景细节专题]]　·　入门读 [[08_几何与网格/网格数据与GPU访问|网格数据与 GPU 访问]]*
+
+一座 20 m 高的楼和一根 2 m 高的路灯离镜头一样远。灯杆已经细到几个像素，楼顶缺一截仍然看得出来。选择细节层级（LOD）时先估算能看见多大的误差，再决定何时切换、切到哪份已加载的模型。
 
 ## 以屏幕占比决定 LOD
 
@@ -18,10 +20,11 @@ h是近似平行于屏幕竖轴的世界高度，z是正的视空间轴向深度
 
 若离线简化误差上界为e米，可估计屏幕误差 `e_px ≈ e*H/(2*z*tan(θ/2))`，H为输出像素高度。它把物体尺寸进一步转成该级损失是否可见。包围体跨越近平面、巨大深度跨度或相机进入物体时，应使用保守投影或强制细节层。
 
-下面是一段 C++ 最小参考实现，输入世界空间包围球 `(centerWS, radiusMeters)`、相机世界位置与单位前向向量、近平面 `nearPlaneMeters`（单位：m），先计算视空间轴向深度 `axialZ` 并判定相机进入球体或跨越近平面的强制高模条件：
+先用相机单位前向向量求球心的轴向深度 `axialZ`。相机进入球内，或球体穿过近平面时，跳过近似投影，保留高细节。
+
+*定义 LOD 投影指标并判定近平面强制高模条件（C++ 示例）*
 
 ```cpp
-// @title: 定义 LOD 投影指标并判定近平面强制高模条件 | C++ 最小参考实现
 struct LodProjectionMetrics
 {
     float screenFraction;   // 包围体近似屏幕高度占比
@@ -41,10 +44,11 @@ bool ComputeAxialDepthOrForceHighLod(
 }
 ```
 
-确认包围球位于近平面之外后，再传入垂直视场角 `fovYRad`（单位：rad）、离线几何误差 `meshErrorMeters`（单位：m）与视口像素高度 `viewportHeightPx`，计算保守屏幕占比与屏幕像素简化误差：
+以球直径估计物体高度。`fovYRad` 用弧度，`meshErrorMeters` 与深度都用米。这里用球心深度，近距离大物体的最近表面可能比估计值大得多。
+
+*按视空间轴向深度计算屏幕占比与像素简化误差（C++ 示例）*
 
 ```cpp
-// @title: 按视空间轴向深度计算屏幕占比与像素简化误差 | C++ 最小参考实现
 LodProjectionMetrics EvaluateLodScreenMetrics(
     const float centerWS[3], float radiusMeters, float meshErrorMeters,
     const float camPosWS[3], const float camForwardWS[3],
@@ -59,7 +63,13 @@ LodProjectionMetrics EvaluateLodScreenMetrics(
 }
 ```
 
-## LOD的简化对象
+### 从允许的像素误差反推切换距离
+
+取垂直视场角 90°、视口高 1080 px。简化后屋檐偏移 4 cm，假设偏移平行屏幕，在 10 m 深处约占 `0.04×540/10=2.16 px`。若允许 1 px，约到 21.6 m 才能换低模。视口改为 2160 px 后，1 px 对应的切换距离变成 43.2 m，按画面高度比例选级则不会改变。
+
+误差可以从高低模间的表面距离估算。[[08_几何与网格/网格数据与GPU访问|网格数据与GPU访问]] 中边折叠的平面平方误差会随邻面数量和权重变化，不能直接填进以米为单位的参数。
+
+## 降一级可以省掉哪些工作
 
 LOD 策略同时覆盖几何、材质、动画与着色多项预算：
 
@@ -72,13 +82,13 @@ LOD 策略同时覆盖几何、材质、动画与着色多项预算：
 
 植被远景应优先保留主干和树冠轮廓。可按枝干层级裁减末级小枝，再与整体简化比较轮廓和时域稳定性；随机删面容易引入不规则闪烁，时域稳定性较差。裁叶后可略微放大保留叶簇，补偿视觉密度。
 
-## 切换、Cross Fade 与 Hysteresis
+## 镜头在阈值附近来回移动怎么办
 
-硬切换只绘制一个 LOD，成本稳定，但轮廓或材质突然变化会产生 Pop。
+硬切换只画一级。镜头靠近时若屋檐突然跳了一下，需要处理两级的轮廓差。
 
-Cross Fade 在过渡区同时绘制两级，通过 Dither 或 Alpha 混合切换。它改善连续性，却会暂时增加顶点、像素和 Draw 成本。透明植被还可能放大 Overdraw。
+交叉淡化（Cross Fade）在过渡区同时绘制两级，以抖动裁剪或透明度控制贡献。停在过渡区的镜头会持续支付两次绘制的成本。
 
-Hysteresis 为进入和退出阈值留出差值，避免摄像机在边界附近时来回切换。相机快速移动时还要考虑资源是否已经流送完成。
+滞回（Hysteresis）给进入和退出设置不同阈值，减少来回切换。它需要记住上次选择。如果目标模型仍在加载，保留可用的旧模型，等资源就绪再开始淡化。
 
 ### 互补屏幕噪声与 Dither 裁剪
 
@@ -86,10 +96,11 @@ Hysteresis 为进入和退出阈值留出差值，避免摄像机在边界附近
 
 两级网格的几何表面存在位置偏差，即使使用互补阈值，真实轮廓的像素覆盖仍可能出现轻微波动。屏幕噪声可能随运动闪烁，时域累积会影响过渡观感；阴影通道还需明确采用哪个进度。过渡期间两层网格都会被提交，像素裁剪仅减少部分片元着色开销，顶点处理与Draw提交成本仍由两级共同承担。
 
-下面是一段 HLSL 机制片段，输入屏幕像素坐标 `pixelPos`（来自 `SV_Position.xy`）、过渡进度 `fadeProgress`（`[0,1]`）与层角色标志 `isIncomingLod`，让新旧两级 LOD 读取同一份 `[0,1)` 屏幕噪声并执行严格互补裁剪：
+两级都用 `SV_Position.xy` 取同一个 `[0,1)` 随机数。让 `isIncomingLod` 决定保留不等式的哪一侧，尤其要确定等号归谁。
+
+*用统一屏幕梯度噪声执行 LOD 互补 Dither 裁剪（HLSL 片段）*
 
 ```hlsl
-// @title: 用统一屏幕梯度噪声执行 LOD 互补 Dither 裁剪 | HLSL 机制片段
 float InterleavedGradientNoise01(float2 pixelPos)
 {
     float3 magic = float3(0.06711056, 0.00583715, 52.9829189);
@@ -149,7 +160,7 @@ void ClipLodDitherCrossFade(float2 pixelPos, float fadeProgress, bool isIncoming
 
 ## 带滞回的 LOD 选择
 
-下面的流程图串联了从包围体投影到最终预算提交的决策链，请重点追踪近平面强制高模、滞回防抖以及资源未驻留回退三个分流条件。
+可以分别记录期望层级、当前显示层级和正在加载的层级。前者反复变化时查阈值，只有显示滞后时查流送。
 
 ```mermaid
 flowchart TD
@@ -167,14 +178,15 @@ flowchart TD
     Single --> Out
     Dual --> Out
 ```
-*Fig. 01 · 流程图：基于屏幕占比与滞回边界的 LOD 选择、流送驻留回退及过渡提交分支。*
+*图 1 · 从投影大小选级，切换前先确认资源可用。*
 
 ### 滞回状态机与跨级步进
 
-以下C++宿主片段输入有限非负screenFraction，阈值严格降序，长度M表示M+1个LOD；currentLod位于[0,M]，hysteresis非负且小于最小阈值。滞回让进入和退出使用不同边界：
+把 M 个阈值从大到小排好，对应 M+1 级模型。`currentLod` 取 0 到 M，`screenFraction` 是有限非负值，`hysteresis` 从零起且小于最小阈值。镜头突然拉近时，一次更新可能要跨过多级。
+
+*带滞回阈值与瞬移跨级步进的 LOD 选择（C++ 示例）*
 
 ```cpp
-// @title: 带滞回阈值与瞬移跨级步进的 LOD 选择 | C++ 最小参考实现
 int SelectLod(float screenFraction, int currentLod,
               Span<float> enterLower, float hysteresis)
 {
@@ -189,22 +201,24 @@ int SelectLod(float screenFraction, int currentLod,
 
 例如阈值0.20、滞回0.02，从LOD0下降要低于0.18，从LOD1返回要高于0.22。0.19与0.21都保持当前层。相机瞬移可一次跨越多个阈值，因此函数通过循环连续步进，在单帧内直接落到目标层级。阈值单位必须与screenFraction一致。滞回区间过大，会让对象长时间停留在不合适的 LOD；没有滞回时，相机在阈值附近抖动会造成频繁切换。验证应记录每秒 LOD 切换次数，并用缓慢往返相机检查进入与退出边界。
 
-## 验证方法
+## 用一次往返镜头检查切换
 
-固定FOV与分辨率往返经过阈值，记录切换次数、轮廓差和双绘制成本。远景法线、Alpha覆盖与材质mip同时检查；流送未完成时回退已驻留层。
+固定FOV与分辨率往返经过阈值，记录切换次数、轮廓差和同时绘制两级制成本。远景法线、Alpha覆盖与材质mip同时检查；流送未完成时回退已驻留层。
 
-CPU参考`select_lod`覆盖滞回双向边界与跨多级跳变，见 [reference.py](../examples/revision_06_08/reference.py)，运行 `python -B 知识库/examples/revision_06_08/test_reference.py`。C++片段未独立编译，真实LOD画面、资源流送与交叉淡化成本为尚未验证。
+CPU参考`select_lod`覆盖滞回双向边界与跨多级跳变，见 [reference.py](../examples/revision_06_08/reference.py)，运行 `python -B 知识库/examples/revision_06_08/test_reference.py`。实际切换时还要观察加载延迟和双层绘制的耗时。
 
 ## 相关主题
 
-- [[08_几何与网格/网格数据与GPU访问]]
-- [[26_GPU驱动与虚拟几何/Nanite几何选择与流送]]
-- [[08_几何与网格/Heightfield地形]]
-- [[15_资产与工具管线/程序化资产生成]]
-- [[08_几何与网格/植被包裹法线]]
-- [[15_资产与工具管线/WFC]]
+**按问题选读**　[[08_几何与网格/Tessellation与位移|近处增加真实起伏]] · [[26_GPU驱动与虚拟几何/GPU-Driven Rendering|大量实例和虚拟几何]]　·　[[00_知识库说明/知识地图#网格与远景细节|专题自测]]
+
+- [[08_几何与网格/网格数据与GPU访问|网格数据与GPU访问]]
+- [[26_GPU驱动与虚拟几何/Nanite几何选择与流送|Nanite几何选择与流送]]
+- [[08_几何与网格/Heightfield地形|高度场地形]]
+- [[15_资产与工具管线/程序化资产生成|程序化资产生成]]
+- [[08_几何与网格/植被包裹法线|植被包裹法线]]
+- [[15_资产与工具管线/WFC|WFC]]
 
 ## 参考资料
 
-- [Unity 6.0，LOD Group](https://docs.unity3d.com/6000.0/Documentation/Manual/class-LODGroup.html)：2026-10-22核读LOD Group selection bar与Transitioning between LOD levels，屏幕高度比例和双层绘制。
-- 本文投影比例由透视投影推导，滞回模型由CPU边界例验证；简化误差来源见[[08_几何与网格/网格数据与GPU访问]]。
+- [Unity 6.0，LOD Group](https://docs.unity3d.com/6000.0/Documentation/Manual/class-LODGroup.html)：LOD Group selection bar与Transitioning between LOD levels，屏幕高度比例和双层绘制。
+- 本文投影比例由透视投影推导，滞回模型由CPU边界例验证；简化误差来源见[[08_几何与网格/网格数据与GPU访问|网格数据与GPU访问]]。

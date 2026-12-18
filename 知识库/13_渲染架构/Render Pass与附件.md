@@ -1,17 +1,18 @@
 # Render Pass与附件
 
-叠加效果只改了局部像素，画面其余区域却被清空。渲染通道开始时要保留哪些旧内容，取决于本次写入覆盖的范围。
+*[[00_知识库说明/知识地图#渲染资源与同步|专题与自测 · 渲染资源与同步]]*
 
-例如一张 4 × 4 的附件有 16 个像素，裁剪矩形只允许中间 2 × 2 的区域写入。
-若开始时丢弃整张附件，结束时仍有 12 个像素没有定义。后续需要整张图，就要事先保留或初始化这 12 个像素。
+一帧画到一半，场景颜色已经写好，接下来要在角落叠一块界面。GPU 开始这次绘制时需要保留背景，结束时还要把合成结果交给后处理。若开始时清了整张图，界面画得再正确，其余区域也只剩清屏色。
 
-## 附件契约
+Render Pass 把一段光栅绘制使用的颜色、深度和模板目标组织在一起。这些目标叫作附件。选择加载和存储操作时，要分别看绘制开始前需要哪些旧值、结束后谁会读到新值。
+
+## 附件的加载与存储
 
 ### 附件的内容需求
 
-颜色、深度和模板附件定义尺寸、格式、样本数与子资源。开始时有三种典型需求：保留已有内容、清为指定值、允许丢弃旧内容。结束时决定结果是否需要保留供后续使用。
+颜色、深度和模板附件定义尺寸、格式、样本数与子资源。开始时有三种典型需求，包括保留已有内容、清为指定值、允许丢弃旧内容。结束时决定结果是否需要保留供后续使用。
 
-加载与存储的选择来自消费者。需要叠加已有颜色时必须 load 或先准备底色；整张完整覆盖可以允许丢弃旧内容。仅当后续通道及回读路径均无消费需求时，才可将附件结束操作设为丢弃，深度拷贝、后处理和回读均属于有效使用者。
+加载与存储的选择来自消费者。需要叠加已有颜色时必须 load 或先准备底色。整张完整覆盖可以允许丢弃旧内容。仅当后续通道及回读路径均无消费需求时，才可将附件结束操作设为丢弃，深度拷贝、后处理和回读均属于有效使用者。
 
 沿两条标有 Store 的箭头寻找后续读取者。第一份颜色由后处理读取，第二份由显示系统读取。
 
@@ -21,19 +22,19 @@ flowchart TD
     B -->|"Store: 保留最终呈现颜色"| C["显示系统: 呈现输出"]
 ```
 
-*Fig. 01 · 流程图：场景和后处理通道各自保留下一阶段需要的附件内容。*
+*图 1　场景和后处理通道各自保留下一阶段需要的附件内容。*
 
 ### 局部写入与初始化
 
-“完整覆盖”还受 viewport、scissor、裁剪和深度测试影响。全屏三角形只覆盖一个小 scissor 时，附件其他区域仍未初始化；如果后续要采样整张纹理，必须先清除或由其他写入覆盖这些像素。将目标预填成洋红色，再执行该通道，可以直接发现错误的丢弃声明。
+例如渲染区域覆盖一张 4 × 4 的附件，裁剪矩形却只允许中间 2 × 2 写入。若开始时允许丢弃旧值，外围 12 个像素就没有可靠内容。即使画的是全屏三角形，视口、深度测试和片元丢弃也可能留下未写入的位置。
 
-下表总结常见通道附件的 Load/Store 组合及其误配风险：
+下表总结常见通道附件的 Load/Store 组合及其误配风险。
 
 | 附件使用场景 | 推荐 `LoadOp` | 推荐 `StoreOp` | 典型误配后果与排查要点 |
 | --- | --- | --- | --- |
-| 不透明主场景颜色与深度（首次绘制） | `CLEAR` | `STORE` | 误用 `LOAD` 触发额外主存读；后续仍需阴影/后处理采样时须保留 `STORE` |
+| 不透明主场景颜色与深度（首次绘制） | `CLEAR` | `STORE` | 误用 `LOAD` 触发额外主存读。后续仍需阴影/后处理采样时须保留 `STORE` |
 | 透明物体、贴花或 UI 叠加绘制 | `LOAD` | `STORE` | 误用 `CLEAR` 或 `DONT_CARE` 导致底层场景颜色丢失 |
-| 仅当前通道内消费的瞬态 GBuffer / 深度 | `CLEAR` 或 `DONT_CARE` | `DONT_CARE` | 误用 `STORE` 迫使 Tile GPU 写回外部内存；若外部存在 SSAO/SSR 消费者须改回 `STORE` |
+| 仅当前通道内消费的瞬态 GBuffer / 深度 | `CLEAR` 或 `DONT_CARE` | `DONT_CARE` | 误用 `STORE` 迫使 Tile GPU 写回外部内存。若外部存在 SSAO/SSR 消费者须改回 `STORE` |
 | 全屏后处理（整张目标无裁剪覆写） | `DONT_CARE` | `STORE` | 开启局部 `scissor` 时未覆写区域残留旧内容，可用洋红预填充暴露 |
 | MSAA 多样本附件（通道末直接 Resolve） | `CLEAR` | `DONT_CARE`（Resolve 目标 `STORE`） | 对多样本源附件误设 `STORE` 产生倍增外存写回流量 |
 
@@ -41,10 +42,11 @@ flowchart TD
 
 ### Vulkan 动态渲染示例
 
-以下机制片段面向Vulkan 1.3；创建设备时须显式查询并启用dynamicRendering特性开关，仅声明Vulkan 1.3 API版本不足以开启该功能。片段只描述颜色附件开始信息。进入前已将图像转换到指定布局；之后还需要绘制、结束和后续资源同步。
+以下代码片段面向Vulkan 1.3。创建设备时须显式查询并启用dynamicRendering特性开关，仅声明Vulkan 1.3 API版本不足以开启该功能。片段只描述颜色附件开始信息。进入前已将图像转换到指定布局。之后还需要绘制、结束和后续资源同步。
+
+*在 Vulkan 动态渲染中清除并保留颜色附件（C++ 片段）*
 
 ```cpp
-// @title: 在 Vulkan 动态渲染中清除并保留颜色附件 | C++ 机制片段
 VkRenderingAttachmentInfo color{};
 color.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
 color.imageView = colorView;
@@ -67,10 +69,11 @@ vkCmdEndRendering(commandBuffer);
 
 ### OpenGL 帧缓冲与对象状态
 
-OpenGL 帧缓冲绑定颜色和深度附件，DSA 接口直接指定修改对象。下例输入已创建的纹理，输出完整的帧缓冲对象；使用 OpenGL 4.5 或相应扩展。
+OpenGL 帧缓冲绑定颜色和深度附件，DSA 接口直接指定修改对象。下例输入已创建的纹理，输出完整的帧缓冲对象。使用 OpenGL 4.5 或相应扩展。
+
+*创建 OpenGL 帧缓冲并检查附件完整性（C++ 片段）*
 
 ```cpp
-// @title: 创建 OpenGL 帧缓冲并检查附件完整性 | C++ 机制片段
 GLuint framebuffer = 0;
 glCreateFramebuffers(1, &framebuffer);
 glNamedFramebufferTexture(framebuffer, GL_COLOR_ATTACHMENT0, colorTexture, 0);
@@ -84,7 +87,7 @@ if (status != GL_FRAMEBUFFER_COMPLETE)
 }
 ```
 
-纹理尺寸、样本数和附件能力需兼容。DSA 接口改善了 CPU 侧的对象状态管理并减少隐式绑定误操作，绘制仍需设置 viewport、clear、深度和混合状态；写入后的采样遵循资源访问规则，附件带宽与 GPU 同步开销保持不变。
+纹理尺寸、样本数和附件能力需兼容。DSA 接口改善了 CPU 侧的对象状态管理并减少隐式绑定误操作，绘制仍需设置 viewport、clear、深度和混合状态。写入后的采样遵循资源访问规则，附件带宽与 GPU 同步开销保持不变。
 
 ## 平台与采样
 
@@ -96,10 +99,11 @@ Tile GPU 在片上处理一块画面的附件。保留同一执行范围内的�
 
 MSAA resolve 把多样本结果转换为单样本资源。普通颜色 resolve、深度 resolve 和具体样本规则有不同支持条件。分辨率、样本数和切片必须与相机目标匹配。
 
-下面的机制片段演示 Vulkan 1.3 下配合 Tile GPU 片上 MSAA Resolve 与瞬态深度的动态渲染通道配置（输入 `targetExtent` 与 `renderArea` 单位均为像素，`depthClear` 为归一化深度清除值 `[0, 1]`；多样本颜色源在通道末 Resolve 至单样本目标 `resolveColorView` 后通过 `STORE_OP_DONT_CARE` 丢弃，减少外存写回）：
+下面的代码演示 Vulkan 1.3 下配合 Tile GPU 片上 MSAA Resolve 与瞬态深度的动态渲染通道配置（输入 `targetExtent` 与 `renderArea` 单位均为像素，`depthClear` 为归一化深度清除值 `[0, 1]`，多样本颜色源在通道末 Resolve 至单样本目标 `resolveColorView` 后通过 `STORE_OP_DONT_CARE` 丢弃，减少外存写回）。
+
+*设置多样本颜色附件与单样本解析目标（C++ 片段）*
 
 ```cpp
-// @title: 设置多样本颜色附件与单样本解析目标 | C++ 机制片段
 bool BeginTileFriendlyMsaaPass(VkCommandBuffer cmd, VkExtent2D targetExtent, VkRect2D renderArea,
                                VkImageView msaaColorView, VkImageView resolveColorView,
                                VkImageView msaaDepthView, bool keepDepthForLater, float depthClear)
@@ -122,8 +126,9 @@ bool BeginTileFriendlyMsaaPass(VkCommandBuffer cmd, VkExtent2D targetExtent, VkR
 
 颜色解析结果需要留给后续通道。深度若只供当前通道测试，结束时就可以丢弃多样本深度。
 
+*配置临时深度附件并开始渲染（C++ 片段）*
+
 ```cpp
-// @title: 配置临时深度附件并开始渲染 | C++ 机制片段
     VkRenderingAttachmentInfo depth{ VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO };
     depth.imageView               = msaaDepthView;
     depth.imageLayout             = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
@@ -144,11 +149,26 @@ bool BeginTileFriendlyMsaaPass(VkCommandBuffer cmd, VkExtent2D targetExtent, VkR
 
 ### 读写目标分离
 
-普通全屏效果采样源颜色并写入另一子资源。需要保留原图时先建立快照；连续效果可在兼容资源间交替读写，是否能省拷贝由后续消费者决定。
+普通全屏效果采样源颜色并写入另一子资源。需要保留原图时先建立快照。连续效果可在兼容资源间交替读写，是否能省拷贝由后续消费者决定。
 
 ### 附件反馈的限制
 
-Framebuffer Fetch 或附件反馈扩展允许的访问受限于专门的API能力与同步契约，常规路径须通过独立快照或交替资源避免同资源无同步反馈。图必须知道真实读写，才能生成同步与分配。
+需要一边读背景一边叠加雾色时，先确认着色器要读的是当前像素还是相邻像素。当前像素可以考虑目标平台支持的 Framebuffer Fetch 或附件反馈机制，并按接口声明读写和同步。模糊要跨像素采样，通常应保留独立源图，避免相邻片元读到已改写的颜色。
+
+### 为什么同一份深度在一台设备上变成了蓝雾
+
+假设几何阶段向颜色槽 3 写入 `[0,1]` 的浮点设备深度。光照、天空和雾共用一组 MRT。要在雾里读取该深度，图需要保留生产者到消费者的关系，跨过天空阶段也不能丢失内容。宿主可以绑定完整的 0 至 3 号附件，着色器则只访问需要的槽位。下表描述一种支持稀疏输出的 Fetch 后端，`inout` 表示该后端生成的局部读取与输出接口。
+
+| 绘制方式 | 颜色 0 | 颜色 1、2 | 颜色 3 | 硬件深度模板 |
+|---|---|---|---|---|
+| 单层雾，用固定功能混合 | `out`，保留混合所需的旧颜色 | 保持原值，无着色器输出 | `inout` 取深度，原值透传，关闭该槽混合 | 只读或禁用写入 |
+| 远雾和近处水汽在着色器内合成 | `inout` 读取并替换，关闭混合 | 同上 | 同上 | 同上 |
+
+单层路径的两槽声明不能照搬到合并入口，后者还需要读取目的颜色。图中深度数据在逻辑上只被消费，后端若产生物理写入，还要按真实附件访问处理依赖。对不保证未写槽保留的后端，使用有明确定义的透传、附件映射或纹理回退。
+
+Pixel 6 的 Mali-G78 上有一组可辨认的反例。场景被蓝雾覆盖，像素调试中槽 3 返回 `-107374176.0`，超出了约定的深度范围，同类 Adreno 路径画面正常。把全部四个槽都改成 `inout` 仍异常。保持辅助槽混合关闭，去掉槽 1 至 3 的零写掩码，让透传值正常输出后，深度恢复。这个对照支持特定状态组合的兼容性问题，无法从单个调试值推断驱动内部如何处理脏块，也不能推广为所有 Fetch 接口都要求写回。
+
+复现时用近、中、远三块平面和一块天空，先显示纹理路径的原始深度，再在每个中间绘制后检查槽 3。分别切换写掩码和输出槽数量，比较每块的深度差和最终颜色。只看天空会漏掉深度恒为清除值的错误。还要确认目标 API 的局部读取特性和必要的非一致性 Fetch 屏障已启用。合成次序及颜色反例见 [[10_VFX与模拟/雾渲染#先确定颜色顺序|远雾与近处水汽的合成]]。
 
 ## 验证方法
 
@@ -157,18 +177,17 @@ Framebuffer Fetch 或附件反馈扩展允许的访问受限于专门的API能�
 - 将可丢弃附件改为保留，确认输出相同，并比较目标设备带宽。
 - 测试 XR 数组切片、相机堆栈和动态分辨率，检查附件尺寸和生命周期。
 
-
 ## 相关主题
 
-- [[13_渲染架构/渲染命令的组织方式]]
-- [[13_渲染架构/GPU同步与屏障]]
-- [[13_渲染架构/GBuffer布局]]
+**接着读**　[[13_渲染架构/GPU资源绑定|GPU 资源绑定]]　·　[[00_知识库说明/知识地图#渲染资源与同步|回到专题自测]]
 
-示例状态：本页代码用于解释对应的数据和调用约束，完整资源创建、类型与调用环境由项目提供。除文中另列的实际实验外，本页未执行目标引擎编译、GPU捕获或性能计时。
+- [[13_渲染架构/渲染命令的组织方式|渲染命令的组织方式]]
+- [[13_渲染架构/GPU同步与屏障|GPU同步与屏障]]
+- [[13_渲染架构/GBuffer布局|GBuffer布局]]
 
 ## 参考资料
 
-- [Vulkan：动态渲染特性](https://docs.vulkan.org/refpages/latest/refpages/source/VkPhysicalDeviceDynamicRenderingFeatures.html)：设备创建时启用dynamicRendering；2026年10月24日核读。
+- [Vulkan，动态渲染特性](https://docs.vulkan.org/refpages/latest/refpages/source/VkPhysicalDeviceDynamicRenderingFeatures.html) 说明设备创建时如何启用 `dynamicRendering`。
 
-- [Khronos：Render Pass](https://docs.vulkan.org/spec/latest/chapters/renderpass.html)：附件加载/存储操作、动态渲染与局部读取。
-- [Khronos：Subpasses](https://docs.vulkan.org/samples/latest/samples/performance/subpasses/README.html)：片上保留与依赖条件的官方示例。
+- [Khronos，Render Pass](https://docs.vulkan.org/spec/latest/chapters/renderpass.html)　附件加载/存储操作、动态渲染与局部读取。
+- [Khronos，Subpasses](https://docs.vulkan.org/samples/latest/samples/performance/subpasses/README.html)　片上保留与依赖条件的官方示例。

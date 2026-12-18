@@ -1,6 +1,8 @@
 # IK
 
-一段动画的脚落在平地上，地面变成斜坡以后就会悬空。IK从已采样姿态出发，根据末端目标修正关节链。骨长、弯曲平面、接触相位和迭代预算决定修正是否稳定。
+*[[00_知识库说明/知识地图#动作过渡与接触|动作过渡与接触专题]]　·　入门读 [[09_动画系统/动画姿态混合|动画姿态混合]]*
+
+一只脚踩到台阶，另一只脚留在地上。让角色整体升高会把低处的脚也带离地面。逆向运动学（IK）从希望脚落到的位置出发，反过来求髋、膝和脚踝该怎样转。先固定骨长，看看这一步到底够不够得着。
 
 ## FK 与 IK
 
@@ -22,12 +24,13 @@ $$
 |l_1-l_2| \le d \le l_1+l_2
 $$
 
-超出范围时需要限制范围或允许伸长。弯曲提示方向决定膝盖/肘部朝向；接近完全伸直时平面不稳定，应使用上一帧方向或动画提示方向防止翻转。
+例如大腿 0.45 m、小腿 0.35 m，脚踝到髋的距离只能在 0.10 到 0.80 m 之间。台阶过高，把目标推到髋下 0.04 m，腿再弯也差 6 cm。目标在 0.85 m 处则差 5 cm。两种情况都要移动骨盆、调整落脚点或允许改变骨长。
 
-下面先用 C++ 最小参考实现处理两段链的目标距离夹紧与弯曲平面投影：输入模型空间根节点 `root`、末端目标 `target`、极向量提示 `poleHint`、上一有效弯曲方向 `prevBend` 与正骨长 `l1`、`l2`（单位：米），输出归一化目标轴 `axis`、夹紧距离 `d`（米）与正交弯曲方向 `bend`。
+先确定目标轴和膝盖弯向哪一侧。`poleHint` 是髋指向提示点的向量，投影到垂直于目标轴的平面后给出弯曲方向。接近共线时再试上一帧的 `prevBend`。所有位置在模型空间，长度用米，`eps` 为小于两段骨长的正数。
+
+*夹紧双骨骼可达距离并投影正交弯曲平面方向（C++ 示例）*
 
 ```cpp
-// @title: 夹紧双骨骼可达距离并投影正交弯曲平面方向 | C++ 最小参考实现
 struct TwoBonePlane { Vec3 axis; Vec3 bend; float clampedDist; float residualError; };
 
 TwoBonePlane PrepareTwoBonePlane(
@@ -46,14 +49,15 @@ TwoBonePlane PrepareTwoBonePlane(
         Vec3 alt = (std::fabs(axis.x) < 0.9f) ? Vec3{1.0f, 0.0f, 0.0f} : Vec3{0.0f, 1.0f, 0.0f};
         bend = projectPerp(alt);
     }
-    return { axis, SafeNormalize(bend, Vec3{0.0f, 1.0f, 0.0f}), d, std::max(0.0f, rawDist - (l1 + l2) + eps) };
+    return { axis, SafeNormalize(bend, Vec3{0.0f, 1.0f, 0.0f}), d, Length(Sub(delta, Scale(axis, d))) };
 }
 ```
 
-将距离夹紧与弯曲平面投影从角度求解拆出后，近伸直与目标重合时的奇异退化都在平面准备阶段统一消化；接着再以 `PrepareTwoBonePlane` 的输出与正骨长 `l1`、`l2`（单位：米）为输入，按余弦定理直接算出中间关节 `elbow` 与末端 `end` 的模型空间位置：
+`residualError` 是目标与夹紧后末端的距离，包含为避开完全伸直和完全折叠所留的微小余量。目标与根重合时，示例暂取 X 轴。连续动画可改用上一帧有效轴。方向确定后，余弦定理给出膝或肘的位置。
+
+*按余弦定理求解双骨骼中间关节与末端位置（C++ 示例）*
 
 ```cpp
-// @title: 按余弦定理求解双骨骼中间关节与末端位置 | C++ 最小参考实现
 struct TwoBoneResult { Vec3 elbow; Vec3 end; float residualError; };
 
 TwoBoneResult SolveTwoBoneAnalytic(const TwoBonePlane& plane, Vec3 root, float l1, float l2)
@@ -83,10 +87,11 @@ FABRIK则先固定末端到目标，沿链反向把每个前驱放到“离已�
 
 位置求解完成还需恢复骨旋转：把参考骨轴旋到新线段方向，再保留或限制绕长轴的扭转。位置链满足骨长约束后，还原出的关节旋转仍可能超出物理活动极限；限制旋转后末端可能再次偏离目标，必须继续迭代或报告剩余误差。
 
-下面先给出统一模型或世界空间（单位：米）内的 FABRIK 单轮双向遍历参考实现：输入关节位置数组 `joints`、骨长数组 `boneLengths`（米）、上一有效方向缓存 `prevDirs` 与目标位置 `target`，`RunFabrikSweep` 先反向固定末端至目标，再正向锚定根节点恢复骨长。
+`RunFabrikSweep` 每次先从末端向根回推，再固定根向前恢复骨长。`joints` 和 `target` 要在同一空间，`boneLengths` 用米，`prevDirs` 在相邻点重合时给出方向。
+
+*执行单轮 FABRIK 末端反向拉回与根向正向恢复（C++ 示例）*
 
 ```cpp
-// @title: 执行单轮 FABRIK 末端反向拉回与根向正向恢复 | C++ 最小参考实现
 struct Vec3 { float x, y, z; };
 Vec3 SafeNormalize(Vec3 v, Vec3 fallback);
 float Length(Vec3 v);
@@ -104,7 +109,7 @@ void RunFabrikSweep(
         prevDirs[i] = dir;
         joints[i] = Add(joints[i + 1], Scale(dir, boneLengths[i]));
     }
-    joints[0] = rootPos; // 正向遍历：重锚定根节点恢复骨长
+    joints[0] = rootPos; // 固定根节点，再向末端逐段恢复骨长
     for (int i = 0; i < jointCount - 1; ++i) {
         Vec3 dir = SafeNormalize(Sub(joints[i + 1], joints[i]), prevDirs[i]);
         prevDirs[i] = dir;
@@ -113,10 +118,11 @@ void RunFabrikSweep(
 }
 ```
 
-将单轮双向约束遍历与外层收敛循环解耦后，迭代框架可以独立挂载最大迭代预算 `maxIterations`、距离容差 `tolerance`（米）以及单轮后处理（如关节角度限制）：
+每次往返后重新量末端误差，低于 `tolerance` 米或达到 `maxIterations` 就停止。有关节角限制时，先应用限制再量误差。
+
+*带误差容差与最大迭代预算的 FABRIK 求解循环（C++ 示例）*
 
 ```cpp
-// @title: 带误差容差与最大迭代预算的 FABRIK 求解循环 | C++ 最小参考实现
 void SolveFabrik(
     Vec3* joints, const float* boneLengths, Vec3* prevDirs,
     int jointCount, Vec3 target, int maxIterations, float tolerance)
@@ -139,7 +145,7 @@ void SolveFabrik(
 
 ### 足部 IK
 
-下方流程图按单帧求值顺序拆解足部 IK 的六个核心步骤，请重点观察支撑落地相与抬脚摆动相在接触锁定和权重衰减上的分叉。
+支撑脚要留在接触点，摆动脚则需要离开地面。用落脚标记控制权重，避免抬脚时又把脚吸回地面。
 
 ```mermaid
 flowchart TD
@@ -155,9 +161,9 @@ flowchart TD
     Release --> Out["写回最终骨骼变换"]
     Smooth --> Out
 ```
-*Fig. 01 · 流程图：足部 IK 按地面探测、接触相位判定、骨盆下移调节与关节链求解依次修正姿态。*
+*图 1 · 落脚时先调骨盆，再用更新后的髋位置求解双腿。*
 
-一套可用的足部 IK 流程覆盖以下六个步骤：
+脚底射线通常命中地面，求解器控制的却是脚踝。若鞋底到踝关节有 8 cm，把地面点直接传给求解器就会让鞋陷进地面。先按期望脚掌朝向旋转这段偏移，再加到接触点上。
 
 1. 从动画得到原始脚和骨盆姿态；
 2. 向地面查询命中点与法线；
@@ -168,10 +174,11 @@ flowchart TD
 
 移动平台需要把锁定点保存在平台局部空间。楼梯边缘和突然失去地面时要有回退策略。
 
-下面是一段 C++ 机制片段，输入左右脚地面探测的竖直高度偏移 `leftOffsetY`、`rightOffsetY`（米）、支撑相位标志、时间步长 `dt`（秒）与最大骨盆下移限制 `maxPelvisDrop`（米），根据较低支撑脚同步下调骨盆高度并对 IK 权重做指数阻尼平滑：
+两脚都支撑时，若左右脚需要的高度修正分别是 +4 cm 和 −9 cm，骨盆最多下移 6 cm，目标就取 −6 cm。低脚若进入摆动期，不再让它拖低骨盆。以下用米和秒计算指数平滑后的脚部权重和骨盆高度。
+
+*根据支撑脚探测偏移调节骨盆高度并平滑 IK 权重（C++ 片段）*
 
 ```cpp
-// @title: 根据支撑脚探测偏移调节骨盆高度并平滑 IK 权重 | C++ 机制片段
 struct FootIkRuntimeState
 {
     float pelvisOffsetY = 0.0f;
@@ -199,14 +206,15 @@ void UpdateFootIkPelvisAndWeights(
 }
 ```
 
-## 两段链的角度
+## 从关节位置还原骨骼旋转
 
 ### 极向量投影与伪代码推导
 
 算法伪代码输入正骨长 `l1`、`l2`，并要求长度容差 `0 < epsilon < min(l1,l2)`；方向容差 `directionTolerance` 无量纲且位于 (0,1)。`referenceAxis` 是归一化的参考长轴，`previousBend` 是上一有效单位弯曲方向。先处理重合目标，再把距离限制到可达域内部，避免伸直与完全折叠处的退化。
 
+*双骨骼解析 IK 距离夹紧与弯曲平面投影流程（与具体 API 无关的伪代码）*
+
 ```text
-// @title: 双骨骼解析 IK 距离夹紧与弯曲平面投影流程 | API 中立伪代码
 delta = target - root
 rawDistance = length(delta)
 axis = delta / rawDistance if rawDistance > epsilon else referenceAxis
@@ -230,10 +238,11 @@ end = root + d * axis
 
 ### 骨轴旋转还原与扭转限制
 
-位置求出之后需把骨骼从参考长轴旋到新骨方向。先用 C++ 最小参考实现处理 Swing 摆动旋转：输入模型空间归一化参考长轴 `a`、目标骨方向 `b` 与备用弯曲轴 `bendFallback`，在同向重合与 180° 反向共线退化分支下稳定求取最短摆动四元数：
+先求把骨长轴 `a` 转到新方向 `b` 的最短旋转。两向量都在模型空间且长度为一，反向时用 `bendFallback` 帮助选择旋转轴。
+
+*求取参考长轴到新骨方向的 Swing 四元数并处理反向共线退化（C++ 示例）*
 
 ```cpp
-// @title: 求取参考长轴到新骨方向的 Swing 四元数并处理反向共线退化 | C++ 最小参考实现
 struct Quat { float x, y, z, w; };
 Quat QuatFromAxisAngle(Vec3 axis, float rad);
 Quat QuatMul(Quat a, Quat b);
@@ -258,10 +267,11 @@ Quat ComputeSwingRotation(Vec3 a, Vec3 b, Vec3 bendFallback)
 }
 ```
 
-把 Swing 对齐与长轴 Twist 分离后，方向奇异退化不会影响扭转限制逻辑；以下片段输入原始参考轴 `refAxis`、目标骨方向 `newDir`、备用弯曲轴 `bendFallback` 以及长轴扭转角 `twistRad` 与上限 `maxTwistRad`（单位：弧度），输出带扭转限幅的完整关节四元数：
+摆动决定骨头指向哪里，扭转决定手掌朝向哪边。沿新骨轴叠加扭转，`twistRad` 和上限 `maxTwistRad` 都用弧度。
+
+*组合 Swing 旋转与限幅后的长轴 Twist 还原骨骼四元数（C++ 示例）*
 
 ```cpp
-// @title: 组合 Swing 旋转与限幅后的长轴 Twist 还原骨骼四元数 | C++ 最小参考实现
 Quat RecoverBoneRotationWithTwistClamp(
     Vec3 refAxis, Vec3 newDir, Vec3 bendFallback, float twistRad, float maxTwistRad)
 {
@@ -275,18 +285,20 @@ Quat RecoverBoneRotationWithTwistClamp(
 }
 ```
 
-## 验证方法
+## 分清够不着、膝盖翻转和脚底滑动
 
 目标在可达域内、域外与完全伸直附近分别测试。记录末端误差、骨长误差、迭代数与平面翻转，移动平台锁点保存到平台局部空间。
 
-实现状态：正文片段用于解释本页数据流与边界条件；完整宿主的编译、运行及性能测量尚未执行。可运行的独立模型以本页列出的具体测试为准。
+跟随平台时，把锁定点存成平台局部坐标，下一帧再转回世界坐标。先只平移平台，再绕竖轴旋转。前者正常、后者滑动时，多半只累加了平台位移，漏掉了旋转。离地后释放锁定点。
 
 ## 相关主题
 
-- [[09_动画系统/骨骼动画与蒙皮]]
-- [[18_游戏物理与模拟/Character Controller]]
-- [[09_动画系统/动画姿态混合]]
-- [[09_动画系统/动画重定向]]
+**接着读**　[[09_动画系统/接触式交互动画|接触式交互动画]]　·　[[00_知识库说明/知识地图#动作过渡与接触|回到专题自测]]
+
+- [[09_动画系统/骨骼动画与蒙皮|骨骼动画与蒙皮]]
+- [[18_游戏物理与模拟/Character Controller|Character Controller]]
+- [[09_动画系统/动画姿态混合|动画姿态混合]]
+- [[09_动画系统/动画重定向|动画重定向]]
 
 ## 参考资料
 

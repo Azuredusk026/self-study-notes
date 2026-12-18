@@ -39,7 +39,7 @@ def inspect(path, root):
             "category_review": None, "category_review_status": "待审查",
             "title_candidates": title_candidates,
             "headings": headings, "code_blocks": codes, "unclosed_fence": fence is not None,
-            "wiki_links": re.findall(r"\[\[([^\]|]+)(?:\|[^\]]+)?\]\]", body),
+            "wiki_links": re.findall(r"\[\[([^\]|\n]+)(?:\|[^\]\n]+)?\]\]", body.replace(r"\|", "|")),
             "images": re.findall(r"!\[[^\]]*\]\(([^)]+)\)|!\[\[([^\]]+)\]\]", body),
             "writing_candidates": candidates, "writing_review": "待复读",
             "boundary_action": None, "content_actions": [],

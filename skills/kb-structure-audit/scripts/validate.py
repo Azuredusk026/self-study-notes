@@ -15,6 +15,10 @@ def validate(root):
     keys = {p.relative_to(kb).as_posix()[:-3]: p for p in pages}
     errors = []
     facts = [inspect(p, root) for p in pages]
+    headings_by_page = {
+        fact['path'].removeprefix('知识库/')[:-3]: {h['title'] for h in fact['headings']}
+        for fact in facts
+    }
     for fact in facts:
         text = (root / fact['path']).read_text(encoding='utf-8-sig')
         lines = text.splitlines()
@@ -33,17 +37,20 @@ def validate(root):
         if fact["unclosed_fence"]:
             errors.append(f"围栏未闭合 {fact['path']}")
         for link in fact["wiki_links"]:
-            key = link.split("#")[0].removeprefix("知识库/")
+            page, separator, section = link.partition("#")
+            key = (page or fact['path'][:-3]).removeprefix("知识库/")
             if key not in keys:
                 errors.append(f"双链缺失 {fact['path']} -> {link}")
+            elif separator and section not in headings_by_page[key]:
+                errors.append(f"章节缺失 {fact['path']} -> {link}")
     image_users = {}
     skill_docs = [p for p in (root / "skills").rglob("*.md") if 'node_modules' not in p.parts]
     for p in [root / "README.md", root / "AGENTS.md", *pages, *skill_docs]:
         text = p.read_text(encoding="utf-8-sig")
         # Exclude examples in fences before validating prose links.
         text = re.sub(r"^```.*?^```\s*$", "", text, flags=re.M | re.S)
-        for match in re.finditer(r"(!?)\[[^\]]*\]\(([^)]+)\)", text):
-            image, raw = match.groups()
+        for match in re.finditer(r"(!?)\[([^\[\]\n]*)\]\(([^)\n]+)\)", text):
+            image, _, raw = match.groups()
             raw = raw.strip("<>")
             if re.match(r"^[a-zA-Z][a-zA-Z0-9+.-]*:", raw):
                 continue

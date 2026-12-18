@@ -1,16 +1,18 @@
 # Tessellation与位移
 
-近看模型露出折角，直接换高模能改善，却会让远景也承担同样的几何成本。Tessellation在运行时细分Patch，再由求值Shader决定新点位置。先分清生成密度和几何位移，才能判断裂缝来自共享边因子，还是高度采样与变换。
+*[[00_知识库说明/知识地图#网格与远景细节|网格与远景细节专题]]　·　入门读 [[08_几何与网格/网格数据与GPU访问|网格数据与 GPU 访问]]*
 
-## 管线位置
+把一张平面细分成上千个三角形，侧看依旧是一条直线。细分决定哪里有新顶点，位移决定这些点离开原表面多远。用一张沿中线凸起的高度图做实验，先看线框，再从侧面看轮廓，就能把两件事分开。
 
-固定管线插入三个阶段，位于 Vertex Shader 与 Geometry Shader 之间：
+## 从一张平面到一条凸起的棱
+
+在 Direct3D 中，顶点着色器输出控制点。光栅化前还有三个阶段。
 
 1. **Hull Shader**（OpenGL 称 Tessellation Control Shader）：输出细分因子和控制点；
 2. **Tessellator**：固定功能硬件，按细分因子在参数域内生成拓扑；
 3. **Domain Shader**（OpenGL 称 Tessellation Evaluation Shader）：对每个新顶点求最终位置与属性。
 
-Tessellator 本身不可编程。它只知道参数域坐标，不知道模型形状。所有几何含义都由 Hull 和 Domain 两个可编程阶段赋予。下面的流程图展示了三个细分阶段在管线中的衔接，请重点追踪 Hull 常量函数输出的细分因子与控制点如何分别驱动 Tessellator 和 Domain Shader。
+细分器只生成参数坐标。把一张平面换成弧面时，控制点和求值函数决定弧度，细分因子决定用多少段折线去逼近它。
 
 ```mermaid
 flowchart LR
@@ -22,7 +24,7 @@ flowchart LR
     Tess -->|"SV_DomainLocation\n(UV 或重心坐标)"| DS
     DS -->|"SV_POSITION\n裁剪空间顶点"| Rast["光栅化与 Fragment Shader\n评估输出三角形屏幕面积"]
 ```
-*Fig. 01 · 流程图：Vertex、Hull、固定功能 Tessellator 到 Domain Shader 与光栅化的细分数据流。*
+*图 1 · 固定细分器给出采样位置，域着色器把它变成模型上的点。*
 
 ## 控制点与 Patch
 
@@ -44,13 +46,13 @@ Hull Shader 分为两部分。Patch Constant Function 每个 Patch 执行一次�
 | `tri` | 长度 3，三条边各分几段 | 长度 1，控制内部采样密度 |
 | `isoline` | 长度 2，线段数量与每段细分数 | 忽略 |
 
-tri的内部因子控制内部采样密度，边因子独立控制边界采样。应用消费规范提供的重心坐标，不应把特定内部生成示意当作跨API的通用算法；参数域拓扑见后文。
+三角形的内部因子控制面内密度，三个边因子分别控制边界。着色器只需使用接口返回的重心坐标，内部如何连接这些点取决于 API 规定。
 
 Direct3D11的integer与fractional_even有效上限为64，fractional_odd为63；OpenGL 支持细分的核心实现保证最大等级至少为 64，实际查询 `GL_MAX_TESS_GEN_LEVEL`。`maxtessfactor` 属性把 Shader 实际使用的上限告知驱动，硬件可能据此优化。
 
 ### 屏幕像素驱动的细分因子算例
 
-例如一条世界长度 4 m 的共享边，中点距相机 10 m，在 1080p 视口与 90° 垂直 FOV（`projScaleY = 540`）下投影长度约 216 px；若目标每段 12 px，则共享边算出统一因子 216 / 12 = 18，而均匀提高二维内部因子到 18 时，单个 `quad` Patch 内部生成点数约按平方量级增长到 18 × 18 规模。
+一条 4 m 的边平行于屏幕，两端的轴向深度都是 10 m。视口高 1080 px，垂直视场角 90°，投影缩放为 540 px，边长约 `4×540/10=216 px`。希望每段约 12 px，因子取 18。若四边形的两个方向都均匀分成 18 段，就有 324 个小格、361 个格点。只想加密一条边时，没必要同步提高所有内部因子。
 
 ## 分割模式
 
@@ -62,7 +64,11 @@ Direct3D11的integer与fractional_even有效上限为64，fractional_odd为63；
 
 fractional 模式能缓和细分因子变化时的顶点插入。整数模式会改变离散段数，若要平滑过渡还需形变或交叉淡化。是否可见取决于位移和投影大小。
 
-相邻Patch共享边要使用兼容的分割模式与相同边因子。边界位置的计算顺序、UV、法线和位移mip也要一致，否则因子相同仍可能出现裂缝。因子应仅由共享边的两个端点唯一决定（比如按上述共享端点投影像素边长 216 px 除以目标段长 12 px 得到因子 18）；若改用 Patch 中心或面法线，两侧 Patch 会算出不同数值，从而在共享边产生裂缝。
+### 两块曲面之间为什么还有光漏出来
+
+先固定两侧分割模式和共享边因子，把位移设为零。若边仍然分开，检查控制点、边编号与方向。边方向相反时，同一点在两边的参数分别是 `t` 和 `1−t`。
+
+再恢复位移，让两侧强制读相同的高度和 mip。若此时合拢，逐项恢复原 UV、采样级别和位移比例。若仍分开，显示位移方向。硬边两侧即使同读 2 cm 高度，沿不同法线移动也会拉开缺口。可沿共享边另存连续的位移方向，保留两套着色法线。
 
 ## 参数域坐标
 
@@ -75,10 +81,11 @@ Domain Shader 对每个新顶点执行一次，用这些参数坐标在控制点
 
 ### Domain Shader 的插值与位移
 
-下面是tri Domain的HLSL宿主片段。控制点位置和单位法线在对象空间，位移强度采用对象长度单位；法线插值和要求非零。输入gWorld与gViewProj采用行向量乘法，输出裁剪坐标。高度图按线性数据读取，Domain阶段使用SampleLevel显式指定mip：
+以下三角形示例在对象空间插值位置与单位法线，要求插值后的法线非零。位移量用对象空间长度。高度图按线性数据读取，通过 `SampleLevel` 指定 mip，最后用行向量乘 `gWorld` 和 `gViewProj`。
+
+*在 tri Domain Shader 中插值属性并采样显式 Mip 位移（HLSL 片段）*
 
 ```hlsl
-// @title: 在 tri Domain Shader 中插值属性并采样显式 Mip 位移 | HLSL 机制片段
 [domain("tri")]
 DomainOut DS(PatchTess patchTess,
              float3 bary : SV_DomainLocation,
@@ -111,8 +118,9 @@ DomainOut DS(PatchTess patchTess,
 
 Unity6.0允许通过hull/domain入口声明细分阶段，并要求对应GPU特性。下列只是阶段入口示意，URP的Pass标签、光照、阴影和顶点结构仍需与目标包匹配：
 
+*Unity 6.0 声明细分着色器阶段的编译指示（HLSL 接口示意）*
+
 ```hlsl
-// @title: Unity 6.0 声明细分着色器阶段的编译指示 | HLSL 接口示意
 #pragma require tessellation tesshw
 #pragma vertex TessVert
 #pragma hull Hull
@@ -120,11 +128,11 @@ Unity6.0允许通过hull/domain入口声明细分阶段，并要求对应GPU特�
 #pragma fragment Frag
 ```
 
-顶点阶段输出的是控制点，Domain阶段才写最终SV_POSITION。某些Unity示例使用INTERNALTESSPOS标记控制点位置；它属于相应生成代码的接口约定，不能据此要求所有手写URP管线都替换POSITION。平台能力应结合目标图形API、编译目标和运行设备检查。本页未创建Unity工程，独立DXC编译结果不能视为URP接入通过。
+顶点阶段输出控制点，Domain 阶段才写最终 `SV_POSITION`。`INTERNALTESSPOS` 是部分 Unity 生成代码的约定。手写 URP 着色器时，按当前包的结构声明输入，在目标设备上同时看颜色、深度和阴影是否使用相同位移。
 
 ## 几何生成与采样成本
 
-细分把成本从内存与带宽转移到 GPU 几何阶段：
+看细分是否合算，可先固定镜头，比较因子 1、4、8 时的域着色器调用和像素耗时。
 
 - 均匀提高二维tri/quad内外因子时，Domain求值和输出图元数量近似平方增长；原Vertex Shader仍按输入控制点运行；
 - Domain Shader按生成的域点采样，通常需要显式LOD；采样次数随生成点数增加；
@@ -149,10 +157,15 @@ $$p_{phong}=\sum_i b_i\pi_i(q),\quad p=(1-\alpha)q+\alpha p_{phong}.$$
 
 ### Phong 切平面投影与混合
 
-b是重心坐标，α在[0,1]，所有位置和法线处于同一对象空间。每次投影减去沿法线的有符号距离，结果落在对应顶点切平面。α=0回到线性表面；α=1使用完整投影混合。位于某个顶点时，对应权重为1且投影距离为0，因此顶点保持不动；三个法线一致且垂直于原三角形时，整片三角形保持不动。沿插值法线加固定长度不具有这两个性质。输入重心坐标 `bary`、三顶点对象空间位置 `p0`/`p1`/`p2`、单位法线 `n0`/`n1`/`n2` 与混合系数 `strength`，输出平滑后的对象空间位置 `position`：
+Phong 细分为什么能保住原来的三个顶点？设 $b$ 为重心坐标，所有位置和单位法线都在同一对象空间。将 $q$ 沿每根法线减去到相应切平面的有符号距离，再按重心坐标混合三个投影点。到达某个顶点时，只有该顶点的权重为 1，它到自身切平面的距离恰好为零。
+
+再用平坦三角形检查。若三根法线一致且垂直于三角形，三个投影点都与 $q$ 重合，整片三角形保持原位。沿插值法线外推固定的非零距离会移动顶点和整个平面。
+
+下段用 `bary` 表示重心坐标，`p0`、`p1`、`p2` 与 `n0`、`n1`、`n2` 分别给出三个顶点的位置和单位法线。`strength` 对应 $\alpha\in[0,1]$，从 0 调到 1 时，输出的对象空间位置 `position` 从线性插值点移到完整的投影混合结果。
+
+*计算三顶点切平面正交投影与 Phong 曲面混合（HLSL 片段）*
 
 ```hlsl
-// @title: 计算三顶点切平面正交投影与 Phong 曲面混合 | HLSL 机制片段
 float3 q = bary.x*p0 + bary.y*p1 + bary.z*p2;
 float3 a = q - dot(q-p0, n0)*n0;
 float3 b = q - dot(q-p1, n1)*n1;
@@ -178,20 +191,26 @@ OpenGL的equal、fractional_even与fractional_odd分别向对应整数段数约�
 - 在线性三角面求值模式中把位移强度归零，检查生成点仍落在原三角面；采用Phong或其他曲面求值时，先把曲面混合强度也归零。
 - 统计输出三角形的平均屏幕面积；大量亚像素三角形提示检查细分是否过密，再结合轮廓与位移误差决定能否减少。
 
-
 ## 相关主题
 
-- [[08_几何与网格/LOD选择]]、[[08_几何与网格/Heightfield地形]]、[[15_资产与工具管线/程序化资产生成]]、[[08_几何与网格/植被包裹法线]]、[[15_资产与工具管线/WFC]]
-- [[06_纹理技术/视差映射]]
-- [[02_GPU与光栅化管线/光栅化可见性]]
-- [[02_GPU与光栅化管线/Geometry Shader]]、[[02_GPU与光栅化管线/Stream Output]]
-- [[26_GPU驱动与虚拟几何/GPU-Driven Rendering]]
-- [[10_VFX与模拟/水面与海洋渲染]]
+**试一试**　两块地面共用一条边，仅让端点高度相同，为什么中间还有缝？
 
-本机检查：CPU模型`phong_point`验证顶点保持、共面保持和非平坦法线导致的曲面变化。`domain.hlsl`的DSMain已通过DXC ds_6_0编译，尚缺Hull、资源与绘制宿主；完整细分流水线、Unity运行、GPU画面和性能为尚未验证。运行入口见 [verify.py](../examples/revision_06_08/verify.py)。
+> [!question]- 展开看推理
+> 两边的细分点和位移采样可能不同。先匹配共享边的切分规则，再比较对应位置的实际高度。
+
+[[00_知识库说明/知识地图#网格与远景细节|返回专题，选择其他读法]]
+
+- [[08_几何与网格/LOD选择|LOD选择]]、[[08_几何与网格/Heightfield地形|高度场地形]]、[[15_资产与工具管线/程序化资产生成|程序化资产生成]]、[[08_几何与网格/植被包裹法线|植被包裹法线]]、[[15_资产与工具管线/WFC|WFC]]
+- [[06_纹理技术/视差映射|视差映射]]
+- [[02_GPU与光栅化管线/光栅化可见性|光栅化可见性]]
+- [[02_GPU与光栅化管线/Geometry Shader|Geometry Shader]]、[[02_GPU与光栅化管线/Stream Output|Stream Output]]
+- [[26_GPU驱动与虚拟几何/GPU-Driven Rendering|GPU-Driven Rendering]]
+- [[10_VFX与模拟/水面与海洋渲染|水面与海洋渲染]]
+
+[示例检查](../examples/revision_06_08/verify.py) 中的 `phong_point` 用顶点、共面三角形和倾斜法线检查曲面求值。`domain.hlsl` 的 `DSMain` 已单独通过 DXC `ds_6_0` 编译。要看到位移，还需接入 Hull 阶段、绑定高度图并绘制。
 
 ## 参考资料
 
-- [Boubekeur与Alexa，Phong Tessellation](https://perso.telecom-paristech.fr/boubek/papers/PhongTessellation/PhongTessellation.pdf)：2008论文第3节、公式(3)—(4)，切平面正交投影与重心混合；2026-10-22核读。
+- [Boubekeur与Alexa，Phong Tessellation](https://perso.telecom-paristech.fr/boubek/papers/PhongTessellation/PhongTessellation.pdf)：2008论文第3节、公式(3)—(4)，切平面正交投影与重心混合。
 - [Microsoft，Tessellation Stages](https://learn.microsoft.com/en-us/windows/win32/direct3d11/direct3d-11-advanced-stages-tessellation)：Hull/Tessellator/Domain职责和分割范围。
-- [Unity6.0，GPU feature requirements](https://docs.unity3d.com/6000.0/Documentation/Manual/SL-Pragma-require.html)：2026-10-22核读tessellation与tesshw能力要求；本页未执行URP集成。
+- [Unity6.0，GPU feature requirements](https://docs.unity3d.com/6000.0/Documentation/Manual/SL-Pragma-require.html)：tessellation与tesshw能力要求。

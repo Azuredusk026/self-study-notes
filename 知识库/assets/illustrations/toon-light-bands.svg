@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 348" width="960" height="348" role="img" aria-labelledby="title">
+<title id="title">同一个球面在连续受光与两种卡通着色阈值下的亮区</title>
+<rect width="960" height="348" fill="#f4f7fa" rx="12"/>
+<g font-family="Microsoft YaHei, PingFang SC, Noto Sans CJK SC, sans-serif">
+<text x="173" y="45" text-anchor="middle" fill="#19324a" font-size="23" font-weight="600">连续明暗</text>
+<defs><clipPath id="ball0"><circle cx="173" cy="178" r="103"/></clipPath><linearGradient id="tone0"><stop stop-color="#203863"/><stop offset="1" stop-color="#5ab7ee"/></linearGradient></defs>
+<circle cx="173" cy="178" r="103" fill="#203863"/>
+<g clip-path="url(#ball0)" transform="rotate(-145 173 178)">
+<rect x="173" y="74" width="104" height="208" fill="url(#tone0)"/>
+</g>
+<text x="173" y="319" text-anchor="middle" fill="#41586d" font-size="18" font-weight="400">左上方受光最强</text>
+<text x="480" y="45" text-anchor="middle" fill="#19324a" font-size="23" font-weight="600">阈值 0</text>
+<defs><clipPath id="ball1"><circle cx="480" cy="178" r="103"/></clipPath><linearGradient id="tone1"><stop stop-color="#203863"/><stop offset="1" stop-color="#5ab7ee"/></linearGradient></defs>
+<circle cx="480" cy="178" r="103" fill="#203863"/>
+<g clip-path="url(#ball1)" transform="rotate(-145 480 178)">
+<rect x="480.0" y="74" width="104" height="208" fill="#5ab7ee"/>
+</g>
+<text x="480" y="319" text-anchor="middle" fill="#41586d" font-size="18" font-weight="400">亮区占半个圆面</text>
+<text x="787" y="45" text-anchor="middle" fill="#19324a" font-size="23" font-weight="600">阈值 0.5</text>
+<defs><clipPath id="ball2"><circle cx="787" cy="178" r="103"/></clipPath><linearGradient id="tone2"><stop stop-color="#203863"/><stop offset="1" stop-color="#5ab7ee"/></linearGradient></defs>
+<circle cx="787" cy="178" r="103" fill="#203863"/>
+<g clip-path="url(#ball2)" transform="rotate(-145 787 178)">
+<rect x="838.5" y="74" width="104" height="208" fill="#5ab7ee"/>
+</g>
+<text x="787" y="319" text-anchor="middle" fill="#41586d" font-size="18" font-weight="400">只有朝向光源的一侧亮起</text>
+</g></svg>

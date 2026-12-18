@@ -1,9 +1,10 @@
 # GPU资源生命周期
 
-纹理已经从渲染图移除，GPU 仍可能在读取它。判断内存能否回收时，需要区分内容失效、逻辑句柄释放和最后一次访问完成。
+*[[00_知识库说明/知识地图#渲染资源与同步|渲染资源与同步专题]]　·　入门读 [[13_渲染架构/Render Pass与附件|渲染通道与附件]]*
 
-假设相机切换时，旧历史纹理还有 2 次排队的读取。新相机直接跳过历史采样，旧纹理仍得为这 2 次读取保留。
-若两次读取都在同一条串行队列上，跟踪覆盖两次访问的最后一个完成值即可。换成独立队列后，就要分别检查完成条件。
+一帧结束时，模糊用的临时纹理已经没有读者，时间抗锯齿的历史纹理却要留给下一帧。相机突然切换又会让历史颜色失去意义，即使纹理的尺寸和格式都没有变化。
+
+决定怎样处理一张纹理，需要分别问两个问题。后续画面还需要这份内容吗？已经录制或提交的命令还会访问这块内存吗？第一个答案决定能否沿用历史，第二个决定何时可以覆盖或释放。
 
 ## 内容与完成边界
 
@@ -13,10 +14,11 @@
 
 ### 历史失效与延迟回收
 
-下面的参考实现演示跨帧历史纹理所有者的描述变更检测、切镜失效判定与延迟回收（输入 `req` 的宽高单位为像素，`frameIndex` 为单调递增帧号，`lastGpuFence` 为该纹理最后一次 GPU 读写的完成值；当 `outCanSampleHistory` 返回 `false` 时，着色器须跳过历史重投影并完整覆写目标）：
+切镜时让新相机跳过历史混合。假设旧相机还有两次读取排在同一条队列上，保留旧分配直到覆盖这两次读取的完成值到达。若新相机需要不同的分辨率，就另外申请匹配的纹理。下面的代码把历史是否有效与旧分配何时回收分开处理。
+
+*保存历史纹理的描述、帧号和完成值（C++ 片段）*
 
 ```cpp
-// @title: 保存历史纹理的描述、帧号和完成值 | C++ 机制片段
 struct HistoryDesc {
     uint32_t width = 0, height = 0, format = 0, cameraId = 0;
     bool operator==(const HistoryDesc& rhs) const = default;
@@ -32,8 +34,9 @@ struct HistoryTextureOwner {
 
 下一帧传入新的纹理需求和切镜标记。描述变化时延迟回收旧分配，帧号中断或切镜时停止读取旧内容。
 
+*判定历史纹理能否继续采样（C++ 片段）*
+
 ```cpp
-// @title: 判定历史纹理能否继续采样 | C++ 机制片段
     GpuTextureHandle PrepareForFrame(const HistoryDesc& req, uint64_t frameIndex,
                                      bool cameraCut, DeferredDestroyQueue& retireQueue,
                                      bool& outCanSampleHistory)
@@ -67,22 +70,23 @@ flowchart LR
     D --> E["GPU 完成后物理回收"]
 ```
 
-*Fig. 01 · 流程图：逻辑资源经过首次写入和后续读取，CPU 在确认最后一次 GPU 访问完成后回收分配。*
+*图 1　逻辑资源经过首次写入和后续读取，CPU 在确认最后一次 GPU 访问完成后回收分配。*
 
 ## 数据传输
 
 ### 上传与回读
 
-D3D12 upload heap、Vulkan host-visible 内存适合 CPU 写入，再交 GPU 使用。不同 host-visible 内存类型的读写带宽与缓存属性存在差异；即使 CPU 与 GPU 共享同一块物理内存，双方访存仍须通过显式同步保证顺序与可见性。
+D3D12 upload heap、Vulkan host-visible 内存适合 CPU 写入，再交 GPU 使用。不同 host-visible 内存类型的读写带宽与缓存属性存在差异。即使 CPU 与 GPU 共享同一块物理内存，双方访存仍须通过显式同步保证顺序与可见性。
 
 Vulkan 非 coherent 内存的 CPU 写入需按规范 flush，对齐范围涉及 `nonCoherentAtomSize`。GPU 写入后的 CPU 读取需先确认执行完成，再按需要 invalidate。coherent 内存免除显式 flush/invalidate 缓存维护，跨阶段执行先后顺序仍须依赖同步原语建立。
 
-离散 GPU 常把频繁使用的数据复制到 device-local 内存；统一内存设备要按平台缓存和存储模式选择。回读可先复制到 readback/staging 资源，再在完成值满足后读取。
+离散 GPU 常把频繁使用的数据复制到 device-local 内存。统一内存设备要按平台缓存和存储模式选择。回读可先复制到 readback/staging 资源，再在完成值满足后读取。
 
-下面的最小参考实现演示 Vulkan 非一致 host-visible 内存的 `nonCoherentAtomSize` 范围对齐与 Flush/Invalidate 封装（`offset`、`size`、`totalMemSize` 与 `atomSize` 单位均为字节，末段按 `VK_WHOLE_SIZE` 或 `totalMemSize` 截断以满足规范约束）：
+下面的代码演示 Vulkan 非一致 host-visible 内存的 `nonCoherentAtomSize` 范围对齐与 Flush/Invalidate 封装（`offset`、`size`、`totalMemSize` 与 `atomSize` 单位均为字节，末段按 `VK_WHOLE_SIZE` 或 `totalMemSize` 截断以满足规范约束）。
+
+*按非一致性原子大小对齐映射范围（C++ 片段）*
 
 ```cpp
-// @title: 按非一致性原子大小对齐映射范围 | C++ 机制片段
 VkMappedMemoryRange MakeAlignedMemoryRange(VkDeviceMemory memory,
                                            VkDeviceSize offset, VkDeviceSize size,
                                            VkDeviceSize totalMemSize, VkDeviceSize atomSize)
@@ -103,8 +107,9 @@ VkMappedMemoryRange MakeAlignedMemoryRange(VkDeviceMemory memory,
 
 将对齐后的字节范围传给缓存管理接口。CPU 写完上传区间后刷新，读取设备结果前则先等待完成并使对应缓存失效。
 
+*处理非一致性映射的上传与读回（C++ 片段）*
+
 ```cpp
-// @title: 处理非一致性映射的上传与读回 | C++ 机制片段
 VkResult FlushNonCoherentUpload(VkDevice dev, VkDeviceMemory mem, VkDeviceSize offset,
                                 VkDeviceSize size, VkDeviceSize totalSize, VkDeviceSize atomSize)
 {
@@ -124,8 +129,9 @@ VkResult InvalidateNonCoherentReadback(VkDevice dev, VkDeviceMemory mem, VkDevic
 
 下面是数据结构伪代码。分配器记录每段最后使用的提交完成值，只有已完成段可以复用。
 
+*按完成顺序回收环形上传区间（伪代码）*
+
 ```text
-// @title: 按完成顺序回收环形上传区间 | 伪代码
 Allocate(bytes, alignment):
     begin = AlignUp(writeCursor, alignment)
     region = FindFreeRange(begin, bytes)
@@ -144,16 +150,17 @@ Collect(completedValue):
         free(oldest.region)
 ```
 
-分配与提交可能由多个线程执行，需要统一排序或锁；这里的 `inFlight` 按同一队列递增的提交完成值排序。环回时不能跨越未完成区间。等待会限制吞吐，扩容会增加峰值内存，选择依据是预算与可接受等待。
+分配与提交可能由多个线程执行，需要统一排序或锁。这里的 `inFlight` 按同一队列递增的提交完成值排序。环回时不能跨越未完成区间。等待会限制吞吐，扩容会增加峰值内存，选择依据是预算与可接受等待。
 
-例如环容量1024字节，区间[0,512)被提交7使用，完成值仍为6。写游标走到末尾后回绕，新的256字节请求不能覆盖[0,256)，即使CPU已经释放对应对象。完成值到7以后才可复用；分配器可以等待或扩容，但必须保留同一不重叠条件。
+例如环容量1024字节，区间[0,512)被提交7使用，完成值仍为6。写游标走到末尾后回绕，新的256字节请求不能覆盖[0,256)，即使CPU已经释放对应对象。完成值到7以后才可复用。分配器可以等待或扩容，但必须保留同一不重叠条件。
 
 环形分配器必须在分配成功时就保留区间，提交时再给它附完成值。假设两个记录线程都在提交前申请上传数据，若只把已提交区间放入冲突表，两次申请可能返回同一位置。可将区间分成“已保留、已提交、已完成”三个状态，取消未提交命令时释放其保留，GPU 完成后释放已提交区间。
 
-下面给出单队列递增完成值下的三态环形上传分配器最小参考实现（`capacity` 与 `alignment` 单位为字节，且 `alignment` 为 2 的幂；多线程调用由外部互斥锁序列化）：
+下面给出单队列递增完成值下的三态环形上传分配器示例代码（`capacity` 与 `alignment` 单位为字节，且 `alignment` 为 2 的幂，多线程调用由外部互斥锁序列化）。
+
+*在环形缓冲中预留对齐的上传区间（C++ 片段）*
 
 ```cpp
-// @title: 在环形缓冲中预留对齐的上传区间 | C++ 机制片段
 struct RingRange { size_t offset; size_t size; uint64_t fenceValue; bool submitted; };
 
 class RingUploadAllocator {
@@ -179,8 +186,9 @@ public:
 
 预留期间还没有 GPU 完成值。提交成功后再为区间绑定实际完成值，回收时用它判断设备是否已结束访问。
 
+*登记上传区间的提交状态与完成条件（C++ 片段）*
+
 ```cpp
-// @title: 登记上传区间的提交状态与完成条件 | C++ 机制片段
     void MarkSubmitted(size_t offset, uint64_t fenceValue) {
         for (auto& r : active_)
             if (!r.submitted && r.offset == offset) { r.submitted = true; r.fenceValue = fenceValue; break; }
@@ -201,19 +209,20 @@ public:
 
 渲染图资源导入可以表达外部纹理的读写，是否参与具体分配优化由引擎决定。CPU 引用计数归零仅代表宿主侧已经释放句柄，资源物理销毁必须等待关联队列的 GPU 完成值达成。
 
-下表总结四类常见 GPU 资源的生命周期归属、复用手段与安全回收条件：
+下表总结四类常见 GPU 资源的生命周期归属、复用手段与安全回收条件。
 
 | 资源类别 | 存活跨度与归属 | 常见复用与传输策略 | 安全复用 / 回收条件 |
 | --- | --- | --- | --- |
 | 帧内瞬态纹理 / 中间缓冲 | 单帧局部通道，由渲染图管理 | 堆别名（Heap Aliasing）或资源池 | 确认区间不相交、跨队列依赖完成，并在首用前清零或完整写入 |
-| 动态上传环形缓冲 | 单次提交或单在途帧 | Host-visible 环形分配器（保留/提交/完成三态） | 非一致内存按 `nonCoherentAtomSize` 刷新；等待提交 Fence 达标后回绕复用 |
-| 跨帧历史纹理 / 阴影缓存 | 跨帧外部所有者持有，每帧导入图 | 外部持久纹理对象，按描述符变化重建 | 分辨率、格式或相机切换时先失效清理；销毁前等待所有消费队列完成 |
-| 常驻几何 / 材质纹理与回读缓冲 | 长期常驻或延迟多帧回读 | 经 Staging 上传至 Device-local；回读先拷贝至 Readback | 物理销毁等待最后一次引用的队列完成值；回读数据附原帧号并按需 invalidate |
+| 动态上传环形缓冲 | 单次提交或单在途帧 | Host-visible 环形分配器（保留/提交/完成三态） | 非一致内存按 `nonCoherentAtomSize` 刷新。等待提交 Fence 达标后回绕复用 |
+| 跨帧历史纹理 / 阴影缓存 | 跨帧外部所有者持有，每帧导入图 | 外部持久纹理对象，按描述符变化重建 | 分辨率、格式或相机切换时先失效清理。销毁前等待所有消费队列完成 |
+| 常驻几何 / 材质纹理与回读缓冲 | 长期常驻或延迟多帧回读 | 经 Staging 上传至 Device-local。回读先拷贝至 Readback | 物理销毁等待最后一次引用的队列完成值。回读数据附原帧号并按需 invalidate |
 
-下面的机制片段展示瞬态纹理池复用与 Fence 驱动的延迟销毁队列（输入 `completedFence` 为当前关联队列已确认完成的最新值；池命中与物理销毁均以 `lastUsedFence <= completedFence` 为前提，并按当前帧分辨率/格式匹配描述符）：
+下面的代码片段展示瞬态纹理池复用与 Fence 驱动的延迟销毁队列（输入 `completedFence` 为当前关联队列已确认完成的最新值，池命中与物理销毁均以 `lastUsedFence <= completedFence` 为前提，并按当前帧分辨率/格式匹配描述符）。
+
+*从池中选择描述匹配且已空闲的纹理（C++ 片段）*
 
 ```cpp
-// @title: 从池中选择描述匹配且已空闲的纹理 | C++ 机制片段
 struct TextureDesc { uint32_t width, height, format, usageFlags; };
 struct PooledTexture { TextureDesc desc; GpuTextureHandle handle; uint64_t lastUsedFence; bool inUse; };
 
@@ -236,8 +245,9 @@ public:
 
 提交后将最后一次使用的完成值写回池项。待销毁列表也要等到设备达到对应值，才能释放纹理。
 
+*归还纹理并清理已完成的销毁请求（C++ 片段）*
+
 ```cpp
-// @title: 归还纹理并清理已完成的销毁请求 | C++ 机制片段
     void ReleaseAfterSubmit(GpuTextureHandle handle, uint64_t submitFence) {
         for (auto& e : pool_)
             if (e.handle == handle) { e.inUse = false; e.lastUsedFence = submitFence; return; }
@@ -258,24 +268,25 @@ public:
 
 ### 驻留与内存预算
 
-虚拟地址、已分配堆和实际驻留内存不同。超出设备预算可能触发迁移、淘汰或分配失败。统计时区分常驻资源、缓存、在途上传、帧临时峰值和引擎保留池。单看进程总内存难以解释 GPU 抖动。
+资源池里一张空闲纹理随时可以再用，保留它仍可能占用设备本地内存。场景切换后若显存持续偏高，先区分等待 GPU 完成的分配和池中可释放的空闲项。前者要查在途提交，后者可以按预算回收。再把堆分配量与实际驻留量对照，判断卡顿是否伴随内存迁移。
 
 ## 验证方法
 
 - 将 GPU 负载拉长，快速循环上传和销毁，确认旧帧内容不会被覆盖。
-- 记录资源创建数、池命中、待回收字节和完成值；停止提交后待回收量应逐步下降。
+- 记录资源创建数、池命中、待回收字节和完成值。停止提交后待回收量应逐步下降。
 - 开关图内别名，检查图像一致性和内存峰值。
 - 改变分辨率、相机数量和历史格式，检查旧历史是否被安全替换。
 - 异步回读附帧号，确认 CPU 不把延迟结果用于错误的当前帧。
 
 ## 相关主题
 
-- [[13_渲染架构/Command Buffer与帧提交]]
-- [[13_渲染架构/Render Graph]]
-- [[16_编程与数据结构/内存布局与分配]]、[[16_编程与数据结构/对象生命周期]]、[[23_引擎运行系统/Unreal对象生命周期]]、[[23_引擎运行系统/Unity对象生命周期]]、[[16_编程与数据结构/对象池]]
+**接着读**　[[13_渲染架构/GPU同步与屏障|GPU 同步与屏障]]　·　[[00_知识库说明/知识地图#渲染资源与同步|回到专题自测]]
 
-示例状态：本页代码用于解释对应的数据和调用约束，完整资源创建、类型与调用环境由项目提供。除文中另列的实际实验外，本页未执行目标引擎编译、GPU捕获或性能计时。
+- [[13_渲染架构/Command Buffer与帧提交|Command Buffer与帧提交]]
+- [[13_渲染架构/Render Graph|Render Graph]]
+- [[16_编程与数据结构/内存布局与分配|内存布局与分配]]、[[16_编程与数据结构/对象生命周期|对象生命周期]]、[[23_引擎运行系统/Unreal对象生命周期|Unreal对象生命周期]]、[[23_引擎运行系统/Unity对象生命周期|Unity对象生命周期]]、[[16_编程与数据结构/对象池|对象池]]
+- [[07_颜色与后处理/HDR与曝光|HDR 与曝光]] 说明测光跳过帧为什么要保留最新纹理并暂停双缓冲翻转。
 
 ## 参考资料
 
-- [Khronos：Memory Allocation](https://docs.vulkan.org/spec/latest/chapters/memory.html)：Host Access to Device Memory 与 VkMappedMemoryRange：映射、flush/invalidate 和 nonCoherentAtomSize 对齐。
+- [Khronos，Memory Allocation](https://docs.vulkan.org/spec/latest/chapters/memory.html)　Host Access to Device Memory 与 VkMappedMemoryRange，映射、flush/invalidate 和 nonCoherentAtomSize 对齐。

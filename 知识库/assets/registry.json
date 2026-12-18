@@ -85,6 +85,91 @@
       "caption": "对象版本与交互会话的数据和运动所有权",
       "reusable": true,
       "verification_status": "状态与CPU参考核对；非引擎截图"
+    },
+    {
+      "asset_id": "noise-perlin-grayscale",
+      "kind": "source-image",
+      "local_path": "noise/Perlin_noise_example.png",
+      "sha256": "43fceede5065d9c74fab76d19b26f2de543faac4d470cc0c2027be7e23455a8a",
+      "author": "Lord Belbury",
+      "source_url": "https://commons.wikimedia.org/wiki/File:Perlin_noise_example.png",
+      "license": "CC0 1.0 Universal (https://creativecommons.org/publicdomain/zero/1.0/)",
+      "publication_status": "adopted",
+      "article_usage": [
+        "01_数学与采样/程序噪声"
+      ],
+      "section_usage": "从随机格点得到连续起伏",
+      "caption": "沿一行看灰度如何从暗到亮逐渐变化，再把亮区想成山脊。",
+      "reusable": true,
+      "verification_status": "已核对 Commons 文件页许可、原图尺寸 1000 × 1000 和 SHA-256"
+    },
+    {
+      "asset_id": "fog-contrast",
+      "kind": "deterministic-diagram",
+      "local_path": "illustrations/fog-contrast.svg",
+      "sha256": "2d0f65b55bae069e874969f4d9da1034aa325e38c66806a323d9cb5b9f9b2162",
+      "author": "本知识库",
+      "source_url": null,
+      "license": "本仓库自制资产，未单独声明许可证",
+      "publication_status": "adopted",
+      "article_usage": [
+        "10_VFX与模拟/雾渲染"
+      ],
+      "section_usage": "用一条山路设置雾的浓度",
+      "caption": "只看同一行的黑格和白格。随着距离增加，黑格变亮，白格变暗，两者都在接近雾的亮度。图中数值按线性亮度计算。",
+      "reusable": true,
+      "verification_status": "根据正文参数绘制的原理示意图"
+    },
+    {
+      "asset_id": "water-depth",
+      "kind": "deterministic-diagram",
+      "local_path": "illustrations/water-depth.svg",
+      "sha256": "6c78e01b8deb877af345519218aab3b20b76db64d3caa449ba5c80cf305fc02d",
+      "author": "本知识库",
+      "source_url": null,
+      "license": "本仓库自制资产，未单独声明许可证",
+      "publication_status": "adopted",
+      "article_usage": [
+        "10_VFX与模拟/水面与海洋渲染"
+      ],
+      "section_usage": "深浅配色从哪一段距离来",
+      "caption": "沿竖线比较两条色带。平滑插值让靠岸的浅色保留得更久。图中比例来自深度公式，色带用来示意混色。",
+      "reusable": true,
+      "verification_status": "根据正文参数绘制的原理示意图"
+    },
+    {
+      "asset_id": "grass-density",
+      "kind": "deterministic-diagram",
+      "local_path": "illustrations/grass-density.svg",
+      "sha256": "95f4cc94c1e3c89517cfcdb679826da19b369025c79212e5c80d50b3ba93c180",
+      "author": "本知识库",
+      "source_url": null,
+      "license": "本仓库自制资产，未单独声明许可证",
+      "publication_status": "adopted",
+      "article_usage": [
+        "09_动画系统/草地渲染"
+      ],
+      "section_usage": "草长在哪里",
+      "caption": "深色点是草根，浅色点是被筛掉的位置。挑一个格子从左向右看，保留下来的草根始终在原处。每格的实际株数可以不同。",
+      "reusable": true,
+      "verification_status": "根据正文参数绘制的原理示意图"
+    },
+    {
+      "asset_id": "toon-light-bands",
+      "kind": "deterministic-diagram",
+      "local_path": "illustrations/toon-light-bands.svg",
+      "sha256": "27d73e3d224cf013acde91c190e1b3f2214e30f4a95388e0671af07254ac6867",
+      "author": "本知识库",
+      "source_url": null,
+      "license": "本仓库自制资产，未单独声明许可证",
+      "publication_status": "adopted",
+      "article_usage": [
+        "11_NPR与风格化渲染/卡通渲染"
+      ],
+      "section_usage": "为什么球面会出现渐变",
+      "caption": "光从画面左上方照来，方向平行于画面。比较中间和右边，亮色和暗色都一样，改变的是两块颜色的分界位置。",
+      "reusable": true,
+      "verification_status": "根据正文参数绘制的原理示意图"
     }
   ],
   "source_candidates": [

@@ -1,28 +1,44 @@
 # Heightfield地形
 
-高度图能描述地表，却不能直接表达悬挑和洞穴。Heightfield把水平位置映射到一个高度，再用分块网格、边界连接和材质权重构成场景。单位、采样密度和相邻块契约决定它是否能无缝落地。
+*[[00_知识库说明/知识地图#地形与材质绘制|专题与自测 · 地形与材质绘制]]*
 
-## 地形的基本表示
+沿竖直方向穿过一座拱桥，可能先碰到桥面，再碰到桥下的路。高度场 `y=h(x,z)` 在这个位置只能返回一个值。连续地表适合用高度场分块、选 LOD 和做碰撞，桥、洞顶和悬挑需要独立几何。挖洞遮罩可以移除地表，洞壁仍要另外构造。
 
-Heightfield 用二维标量网格表示高度，天然适合连续地表、分块、LOD 和碰撞。它无法直接表示洞穴、悬挑和垂直峭壁，这些通常由独立 Mesh 补充。
+## 一块地形需要多少个高度样本
 
-高度图的关键参数包括：
+试着拼出两块相邻的山坡。每块宽 128 m，沿边每隔 1 m 放一个顶点。第一块从 0 取到 128，第二块从 128 取到 256。每块各存 129 列，拼起来只有 257 个不同的位置。若按 129 m 平移第二块，中间就会少一列地面。
+
+让一条土路在 `x=128 m` 处穿过接缝。把相机压低，关掉纹理和光照，沿路看过去。假设路中心沿 X 方向三个相邻样本依次高 9、10、12 m。两块都读到中间的 10 m，脚下就没有台阶。若第二块从 12 m 开始，裂口高达 2 m，换材质也遮不住。
+
+恢复中间的 10 m，打开斜照。左块只看自己一侧，算出每米升高 1 m，右块算出每米升高 2 m。同一个位置就有了两种朝向。让两边各读到对面一列，跨过接缝算平均坡度 `(12−9)/2=1.5`。沿 Z 方向保持等高，此时两边都能用 `(-1.5,1,0)` 归一化后的方向受光。转动太阳，观察原先的亮线是否消失。
+
+最后把路面权重直接显示成灰度。给两边重合的顶点分别涂上 0.8 和 0.3，即使地面平整，路也会在这里突然变暗。沿用 [[08_几何与网格/网格表面权重绘制与接缝验证|网格表面权重绘制与接缝验证]] 的方法，让画笔同时找到接缝两侧的记录。把权重都改成 0.8，确认灰度连续后再混合泥土和碎石。
+
+这三次检查也适合用在 [[08_几何与网格/地形转网格与移动端对照实验|地形转网格与移动端对照实验]] 里。沿同一路线切换原地形和导出的网格，在路中心向下打射线。若画面没有台阶，脚却突然抬高，记下命中的碰撞体和高度，检查旧地形的碰撞是否还在。
+
+导出高度图时，把这些信息和图片放在一起。
 
 - 世界尺寸和高度范围；
-- Sample Resolution；
+- 每个方向包含端点的采样数；
 - 位深，8 位高度容易形成台阶；
-- 边界是否能与相邻 Tile 无缝拼接；
+- 相邻地块是否各存一份共享边；
 - DCC 与引擎对高度、轴向和单位的解释。
 
-规则网格可按 Chunk 或 Quadtree 管理。远处使用更低采样密度，边界通过 Stitching、Skirt 或约束相邻层级差来避免裂缝。
+规则网格可以分块，也可以用四叉树组织。远景减少采样后，先看粗细两块共用的边。限制相邻层级差能减少接缝的种类，还需要让两边真正落在同一条折线上。
 
 ## 采样位置与世界法线
 
 ### 高度编码与采样对齐
 
-一个包含N_x×N_z个端点样本的网格、水平尺寸L_x×L_z米，样本间距为 `dx=L_x/(N_x-1)`、`dz=L_z/(N_z-1)`，两个样本数至少为2。第(i,j)个顶点为 `(origin.x+i*dx, baseHeight+h[i,j]*heightRange, origin.z+j*dz)`。heightRange以米计，输入h在[0,1]，按线性数据读取。对于b位UNORM高度，量化步长约为 `heightRange/(2^b-1)`；例如在高度范围 100 m 的地形上，8 位量化步长约 0.392 m，16 位则细化到约 1.53 mm。
+地块沿 X 轴长 $L_x$ 米，首尾都放样本，$N_x$ 个样本之间就只有 $N_x-1$ 段。沿 Z 轴同理。对水平尺寸为 $L_x\times L_z$ 米的网格，两轴样本数都至少为 2，间距分别为 `dx=L_x/(N_x-1)` 和 `dz=L_z/(N_z-1)`。
 
-在样本之间可用[[06_纹理技术/纹理采样与过滤]]的双线性模型求值。几何端点与纹素中心的映射需要一致：网格UV=i/(N-1)，对应高度纹素中心的UV为 `(i+0.5)/N`；导入接口若已完成转换，应使用其约定。
+按线性数据读取 $[0,1]$ 内的高度 `h[i,j]`，乘以米为单位的 `heightRange`，再加基准高度。第 $(i,j)$ 个顶点的位置为
+
+`(origin.x+i*dx, baseHeight+h[i,j]*heightRange, origin.z+j*dz)`。
+
+高度图能分辨多小的起伏？$b$ 位 UNORM 的量化步长约为 `heightRange/(2^b-1)`。高度范围为 100 m 时，8 位的步长约为 0.392 m，16 位约为 1.53 mm。
+
+在样本之间可用[[06_纹理技术/纹理采样与过滤|纹理采样与过滤]]的双线性模型求值。几何端点与纹素中心的映射需要一致：网格UV=i/(N-1)，对应高度纹素中心的UV为 `(i+0.5)/N`；导入接口若已完成转换，应使用其约定。
 
 将采样高度解码成米后，内部点用中心差分：
 
@@ -32,10 +48,11 @@ $$h_x=\frac{h_{i+1,j}-h_{i-1,j}}{2dx},\quad h_z=\frac{h_{i,j+1}-h_{i,j-1}}{2dz},
 
 相邻Tile共享边高度必须一致，边界法线还需要邻Tile的一圈高度；只对各块自身Clamp会得到不同的边缘导数。缺邻居时采用明确的单边差分或粗层回退，待邻块到达后更新接缝法线。
 
-下面是一段 HLSL 最小参考实现，输入网格参数坐标 `gridUV`（`[0,1]`）、高度图尺寸 `texSize`（纹素数）、世界采样间距 `spacingWS`（米）与高度跨度 `heightRange`（米），先对齐到纹素中心再以中心差分求世界空间法线：
+`gridUV` 走到 0 或 1 时，采样点应落在首末纹素中心。以下用 `texSize` 做对齐，用以米为单位的 `heightRange` 和 `spacingWS` 求坡度。
+
+*对齐纹素中心并以中心差分求地形世界法线（HLSL 示例）*
 
 ```hlsl
-// @title: 对齐纹素中心并以中心差分求地形世界法线 | HLSL 最小参考实现
 float3 EvaluateHeightfieldNormalWS(
     Texture2D<float> heightTex,
     SamplerState linearClampSampler,
@@ -76,10 +93,11 @@ Skirt则沿块边缘向下延伸一圈几何，遮住裂口。它没有让两份
 | 裙边 (Skirt) | 沿块边缘向下延伸一圈遮挡面片 | 实现简单，兼容跨 Tile 流送缺块 | 侧视、洞口或阴影中可能露边，需将裙长纳入 Bounds |
 | 共享边细分因子 | 仅凭共享边两端点计算 Hull 边因子与统一 mip | 连续调节网格密度，支持 Fractional 过渡 | 两侧求值顺序、UV 与高度 mip 必须完全一致 |
 
-下面是一段 C++ 机制片段，输入细块边界顶点网格索引 `(ix, iz)`（范围 `[0, patchQuads]`）、四邻块粗层级位掩码 `coarserMask`（相邻层级差限制为 1）及本地高度采样数组（单位：米），先对处于粗邻块边界上的奇数中点执行线性插值约束以消除 T 形裂缝：
+设相邻块最多差一级，`coarserMask` 标出较粗的邻块。沿共享边检查 `(ix, iz)`，偶数位置已有对应点，奇数位置改用两侧高度的平均值。这里的 `patchQuads` 是每边格数，取偶数，高度单位为米。
+
+*约束细块边界奇数中点高度以消除 T 形裂缝（C++ 片段）*
 
 ```cpp
-// @title: 约束细块边界奇数中点高度以消除 T 形裂缝 | C++ 机制片段
 struct TerrainChunkSeamDesc
 {
     int     patchQuads;       // 每边偶数网格段数，如 16 或 32
@@ -99,10 +117,11 @@ float EvaluateSeamConstrainedHeight(const TerrainChunkSeamDesc& desc, const floa
 }
 ```
 
-边界中点对齐后，若分块同时启用了向下延伸的裙边几何（输入原始极值 `rawMinY`、`rawMaxY` 与裙边深度 `skirtDepthMeters`，单位：米），还须将裙边深度计入块纵向包围盒，防止视角倾斜或落入阴影时裙边被提前剔除：
+裙边也会投下阴影。把最低点向下扩展 `skirtDepthMeters` 米，避免斜视时提前剔除。
+
+*将地形裙边深度计入块纵向包围盒 Bounds（C++ 片段）*
 
 ```cpp
-// @title: 将地形裙边深度计入块纵向包围盒 Bounds | C++ 机制片段
 struct ChunkVerticalBounds
 {
     float minY;
@@ -133,10 +152,11 @@ GPU Tessellation 可以让每个地形 Patch 根据屏幕贡献生成不同密�
 
 ### 共享边细分因子约束
 
-下面是一段 HLSL 机制片段，输入四边形 Patch 共享边两端点 `p0WS`、`p1WS`（米）、相机世界位置 `cameraPosWS`（米）、投影缩放系数 `projScaleY`（`viewportHeight / (2 * tan(fovY / 2))`）及目标三角形像素边长 `targetTriPixels`，仅凭边两端点对称求取边细分因子，使相邻 Patch 共享边因子严格一致：
+两块地形从相反方向读同一条边，交换 `p0WS` 与 `p1WS` 后结果应相同。以下用边长与中点到相机的距离估算投影长度，`projScaleY = viewportHeight / (2 * tan(fovY / 2))`。斜向长边可改为投影两端点后量像素距离，先处理穿过近平面的情况。
+
+*仅凭共享边两端点对称求解地形边细分因子（HLSL 片段）*
 
 ```hlsl
-// @title: 仅凭共享边两端点对称求解地形边细分因子 | HLSL 机制片段
 struct TerrainTessFactors
 {
     float edge[4]   : SV_TessFactor;
@@ -157,8 +177,9 @@ float ComputeSharedEdgeFactor(
 
 将上述对称边因子函数依次应用到四边形 Patch 的四个角点 `cpWS[4]`（米），并以对边平均因子作为内部横纵向细分因子 `inside[2]`：
 
+*汇总地形 Patch 四边与内部细分因子（HLSL 片段）*
+
 ```hlsl
-// @title: 汇总地形 Patch 四边与内部细分因子 | HLSL 机制片段
 TerrainTessFactors EvaluateTerrainPatchFactors(
     float3 cpWS[4], float3 cameraPosWS,
     float projScaleY, float targetTriPixels, float maxTessFactor)
@@ -184,14 +205,15 @@ $$
 w_i' = \frac{w_i}{\sum_j w_j}
 $$
 
-若制作端没有先做互斥与归一化，引擎归一化会改变预期覆盖关系。雪、草、碎石等有优先级时，可先让下层减去上层遮罩，再统一归一化。
+先区分权重的含义。独立覆盖遮罩可以按优先级分配剩余面积，已归一的混合权重则按比例读取。输入草、岩、雪 `(0.6,0.5,0.4)`，按雪优先、岩其次分配得到 `(0.1,0.5,0.4)`，直接归一得到 `(0.4,1/3,4/15)`。前者保留雪的绝对覆盖，后者保留三者比例。全零时显式选定底层。网格跨 UV 岛的落笔、补边和回读见 [[08_几何与网格/网格表面权重绘制与接缝验证|网格表面权重绘制与接缝验证]]。
 
 每层同时采样 Base Color、Normal、Mask 会很快增加纹理读取。Triplanar 能缓解陡坡 UV 拉伸，但每层会从单方向采样变为三个方向。大地形通常需要按距离减少层数、烘焙远景颜色或使用 Virtual Texture。
 
-下面是一段 HLSL 最小参考实现，输入四通道非负原始 Splat 遮罩 `rawSplat`（通道 `w` 优先级最高、`x` 为底层）与世界空间单位法线 `normalWS`，先按优先级顺序扣除上层覆盖并处理零权重回退，再计算陡坡 Triplanar 三向混合权重：
+假设上层覆盖一半，下一层遮罩也为一半，后者只能占剩余面积的一半，即总面积的四分之一。以下从 `rawSplat.w` 向底层 `x` 分配覆盖，再用世界单位法线计算陡坡在三个投影方向上的混合比例。
+
+*按优先级归一化 Splat 遮罩并求 Triplanar 权重（HLSL 示例）*
 
 ```hlsl
-// @title: 按优先级归一化 Splat 遮罩并求 Triplanar 权重 | HLSL 最小参考实现
 void EvaluateTerrainSplatAndTriplanar(
     float4 rawSplat, float3 normalWS, float triplanarSharpness,
     out float4 outLayerWeights, out float3 outTriWeights)
@@ -217,7 +239,7 @@ void EvaluateTerrainSplatAndTriplanar(
 
 ## Houdini HeightField 流程
 
-下面的流程图展示了从程序化生成到运行时地形装配的七步流水线，请重点关注步骤 4 的遮罩归一化与步骤 5 导出的邻域高度如何支撑步骤 7 接缝求解。
+在 Houdini 里先对连续地表做侵蚀和分层，再切块。若各块独立计算，水流到边界就失去了下游高度，事后复制一列高度也修不好河道。
 
 ```mermaid
 flowchart TD
@@ -228,9 +250,7 @@ flowchart TD
     Export --> Runtime["6. 运行时地形装配\nChunk / Quadtree + 碰撞与植被"]
     Runtime --> Seam["7. 边界与着色求解\n中心差分法线 + 接缝处理 + Splat / VT 混合"]
 ```
-*Fig. 01 · 流程图：Houdini HeightField 从噪声生成、侵蚀迭代、遮罩归一化、分 Tile 导出到运行时接缝法线求解的处理流程。*
-
-一条可维护的地形流程可以是：
+*图 1 · 切块前生成地形和材质，导入后再检查共享边。*
 
 1. 用噪声和形状节点生成基础 Height；
 2. 用 Erode 生成 Flow、Water、Debris、Sediment 等层；
@@ -242,12 +262,13 @@ flowchart TD
 
 Erode 可能依赖时间迭代。只保存最终 Height 图片无法恢复中间侵蚀层，因此 `.hip`、参数、随机种子和导出 manifest 都属于可复现资产。
 
-## 材质权重求值
+## 把高度和材质还原到同一个地表点
 
-机制伪代码输入[0,1]高度与非负层权重，输出约定世界长度的地表位置和材质混合。
+把同一世界位置分别送入碰撞查询与地表着色器。下面用线性高度和非负权重还原顶点位置及该点的材质。
+
+*解码地形高度并归一化材质混合权重（伪代码）*
 
 ```text
-# @title: 解码地形高度并归一化材质混合权重 | 机制伪代码
 y = baseHeight + sampleHeight(uv) * heightRange
 weights = max(layerWeights, 0)
 if sum(weights) == 0: weights = fallbackLayer
@@ -256,25 +277,27 @@ baseColor = sum(weights[i] * linearBaseColor[i])
 normal = normalize(sum(weights[i] * normalInSameSpace[i]))
 ```
 
-此混合假定颜色已在线性空间，法线位于同一空间且加权和非零。零法线和需要稳定备用方向；粗糙度等BRDF参数的线性混合属于纹理近似做法，与物理上分别求值再叠加两个BRDF存在差异。fallbackLayer应为有效的一热权重。
+颜色先转到线性空间，法线先转到同一坐标系。加权法线接近零时可回退到几何法线。`fallbackLayer` 只把默认层设为 1。直接插值粗糙度比较省，遇到湿岩与干土交界的高光异常，可对照两层分别着色再混合的结果。
 
-## 验证方法
+## 沿共享边定位裂缝、亮线和色差
 
 相邻Tile边界逐点比较高度、材质权重与法线。测试最低高度精度、斜坡三向采样与缺块回退，显示层权重和检查零权重区域。硬件细分因子机制引用Tessellation与位移。
 
-CPU参考`height_normal`使用不同世界间距复算解析斜坡，见 [reference.py](../examples/revision_06_08/reference.py)，运行 `python -B 知识库/examples/revision_06_08/test_reference.py`。未执行Houdini生成、Tile导出、引擎地形或GPU细分；这些状态为尚未验证。
+CPU参考`height_normal`使用不同世界间距复算解析斜坡，见 [reference.py](../examples/revision_06_08/reference.py)，运行 `python -B 知识库/examples/revision_06_08/test_reference.py`。可以先用它排除间距换算错误，再拿导入后的地块检查采样对齐和细分。
 
 ## 相关主题
 
-- [[08_几何与网格/Tessellation与位移]]
-- [[06_纹理技术/Virtual Texture]]
-- [[08_几何与网格/LOD选择]]
-- [[15_资产与工具管线/程序化资产生成]]
-- [[08_几何与网格/植被包裹法线]]
-- [[15_资产与工具管线/WFC]]
+**按问题选读**　[[08_几何与网格/地形转网格与移动端对照实验|在移动设备上比较地形与网格]] · [[08_几何与网格/网格表面权重绘制与接缝验证|跨 UV 接缝绘制表面权重]]　·　[[00_知识库说明/知识地图#地形与材质绘制|专题自测]]
+
+- [[08_几何与网格/Tessellation与位移|曲面细分与位移]]
+- [[06_纹理技术/Virtual Texture|Virtual Texture]]
+- [[08_几何与网格/LOD选择|LOD选择]]
+- [[15_资产与工具管线/程序化资产生成|程序化资产生成]]
+- [[08_几何与网格/植被包裹法线|植被包裹法线]]
+- [[15_资产与工具管线/WFC|WFC]]
 
 ## 参考资料
 
-- [SideFX，Heightfields and terrains](https://www.sidefx.com/docs/houdini/heightfields/index.html)：2026-10-22核读Houdini22.0的Overview与Limitations，高度层及二维表示限制。
+- [SideFX，Heightfields and terrains](https://www.sidefx.com/docs/houdini/heightfields/index.html)：Houdini22.0的Overview与Limitations，高度层及二维表示限制。
 - [Microsoft，Tessellation Stages](https://learn.microsoft.com/en-us/windows/win32/direct3d11/direct3d-11-advanced-stages-tessellation)：固定参数域生成与Domain求值。
 - 世界采样间距、量化步长与高度梯度法线由本文公式推导，CPU解析斜坡提供独立检查。

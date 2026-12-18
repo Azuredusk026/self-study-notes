@@ -2417,10 +2417,10 @@
       ]
     },
     {
-      "concept": "场景补偿的版本承接",
-      "path": "知识库/17_AIGC与Agent管线/场景补偿的版本承接.md",
+      "concept": "场景编辑的逆序撤销",
+      "path": "知识库/17_AIGC与Agent管线/场景编辑的逆序撤销.md",
       "article_type": "ARTICLE",
-      "primary_question": "取消场景操作如何按局部字段和持久回执承接版本？",
+      "primary_question": "如何根据已完成的场景编辑逆序撤销，并逐步核对对象版本和父子关系",
       "source_sections": [
         [
           "知识库/17_AIGC与Agent管线/Agent资产管线.md",
@@ -2431,13 +2431,31 @@
             "父子关系与跨对象版本"
           ]
         ]
-      ]
+      ],
+      "historical_version": "历史版本 · 230 页登记 @ f677d275768d",
+      "historical_record": {
+        "concept": "场景补偿的版本承接",
+        "path": "知识库/17_AIGC与Agent管线/场景补偿的版本承接.md",
+        "article_type": "ARTICLE",
+        "primary_question": "取消场景操作如何按局部字段和持久回执承接版本？",
+        "source_sections": [
+          [
+            "知识库/17_AIGC与Agent管线/Agent资产管线.md",
+            [
+              "补偿与版本恢复",
+              "补偿坐标与父变换",
+              "连续移动的补偿承接",
+              "父子关系与跨对象版本"
+            ]
+          ]
+        ]
+      }
     },
     {
-      "concept": "补偿隔离与冲突接管",
-      "path": "知识库/17_AIGC与Agent管线/补偿隔离与冲突接管.md",
+      "concept": "场景撤销中的冲突处理",
+      "path": "知识库/17_AIGC与Agent管线/场景撤销中的冲突处理.md",
       "article_type": "ARTICLE",
-      "primary_question": "补偿中间态如何隔离，冲突与残留如何接管？",
+      "primary_question": "场景撤销时如何隔离中间状态，并在人工修改引发冲突后安全继续",
       "source_sections": [
         [
           "知识库/17_AIGC与Agent管线/Agent资产管线.md",
@@ -2446,7 +2464,23 @@
             "冲突决议与续行"
           ]
         ]
-      ]
+      ],
+      "historical_version": "历史版本 · 230 页登记 @ f677d275768d",
+      "historical_record": {
+        "concept": "补偿隔离与冲突接管",
+        "path": "知识库/17_AIGC与Agent管线/补偿隔离与冲突接管.md",
+        "article_type": "ARTICLE",
+        "primary_question": "补偿中间态如何隔离，冲突与残留如何接管？",
+        "source_sections": [
+          [
+            "知识库/17_AIGC与Agent管线/Agent资产管线.md",
+            [
+              "补偿中间状态与最终门禁",
+              "冲突决议与续行"
+            ]
+          ]
+        ]
+      }
     },
     {
       "concept": "决策输入与动作交接",
@@ -2619,10 +2653,10 @@
       ]
     },
     {
-      "concept": "线程受限资源的关闭",
-      "path": "知识库/16_编程与数据结构/线程受限资源的关闭.md",
+      "concept": "在指定线程释放资源",
+      "path": "知识库/16_编程与数据结构/在指定线程释放资源.md",
       "article_type": "ARTICLE",
-      "primary_question": "宿主怎样在指定线程完成异步撤销、窗口销毁和接口释放，并确认每个步骤的结果？",
+      "primary_question": "如何在指定线程依次撤销订阅、销毁窗口和释放接口，并确认各步结果",
       "source_sections": [
         [
           "知识库/16_编程与数据结构/C++工程边界.md",
@@ -2632,7 +2666,24 @@
             "窗口与接口收尾"
           ]
         ]
-      ]
+      ],
+      "historical_version": "历史版本 · 230 页登记 @ f677d275768d",
+      "historical_record": {
+        "concept": "线程受限资源的关闭",
+        "path": "知识库/16_编程与数据结构/线程受限资源的关闭.md",
+        "article_type": "ARTICLE",
+        "primary_question": "宿主怎样在指定线程完成异步撤销、窗口销毁和接口释放，并确认每个步骤的结果？",
+        "source_sections": [
+          [
+            "知识库/16_编程与数据结构/C++工程边界.md",
+            [
+              "清理线程与关闭派发",
+              "异步撤销的结果对账",
+              "窗口与接口收尾"
+            ]
+          ]
+        ]
+      }
     },
     {
       "concept": "编辑手势与撤销",
@@ -2656,10 +2707,10 @@
       ]
     },
     {
-      "concept": "批处理条件发布",
-      "path": "知识库/15_资产与工具管线/批处理条件发布.md",
+      "concept": "批处理发布与失败恢复",
+      "path": "知识库/15_资产与工具管线/批处理发布与失败恢复.md",
       "article_type": "ARTICLE",
-      "primary_question": "如何使批处理在取消与崩溃后依据版本和回执安全继续",
+      "primary_question": "批处理如何检查发布前提，并在取消或崩溃后依据版本与回执恢复",
       "source_sections": [
         [
           "知识库/15_资产与工具管线/编辑器工具的事务与批处理.md",
@@ -2671,7 +2722,26 @@
             "工具版本与数据契约"
           ]
         ]
-      ]
+      ],
+      "historical_version": "历史版本 · 230 页登记 @ f677d275768d",
+      "historical_record": {
+        "concept": "批处理条件发布",
+        "path": "知识库/15_资产与工具管线/批处理条件发布.md",
+        "article_type": "ARTICLE",
+        "primary_question": "如何使批处理在取消与崩溃后依据版本和回执安全继续",
+        "source_sections": [
+          [
+            "知识库/15_资产与工具管线/编辑器工具的事务与批处理.md",
+            [
+              "批处理与失败恢复",
+              "计划预览与稳定执行",
+              "条件发布与检查点恢复",
+              "进度、取消与错误恢复",
+              "工具版本与数据契约"
+            ]
+          ]
+        ]
+      }
     },
     {
       "concept": "跨资源编辑恢复",
@@ -2875,10 +2945,10 @@
       ]
     },
     {
-      "concept": "帧分配器的构造与退休",
-      "path": "知识库/16_编程与数据结构/帧分配器的构造与退休.md",
+      "concept": "帧分配器的对象生命周期",
+      "path": "知识库/16_编程与数据结构/帧分配器的对象生命周期.md",
       "article_type": "ARTICLE",
-      "primary_question": "如何登记帧内对象并在CPU和GPU消费者退出后按依赖析构",
+      "primary_question": "如何登记帧内对象的构造和析构依赖，并在 CPU 与 GPU 使用结束后复用帧槽",
       "source_sections": [
         [
           "知识库/16_编程与数据结构/内存布局与分配.md",
@@ -2889,7 +2959,24 @@
           ]
         ]
       ],
-      "remaining_review": "references/remaining-review-2026-10-24.md"
+      "historical_version": "历史版本 · 230 页登记 @ f677d275768d",
+      "historical_record": {
+        "concept": "帧分配器的构造与退休",
+        "path": "知识库/16_编程与数据结构/帧分配器的构造与退休.md",
+        "article_type": "ARTICLE",
+        "primary_question": "如何登记帧内对象并在CPU和GPU消费者退出后按依赖析构",
+        "source_sections": [
+          [
+            "知识库/16_编程与数据结构/内存布局与分配.md",
+            [
+              "构造登记与提交次序",
+              "析构依赖与变更检查",
+              "异步批次与复用"
+            ]
+          ]
+        ],
+        "remaining_review": "references/remaining-review-2026-10-24.md"
+      }
     },
     {
       "concept": "描边方向烘焙",
@@ -2981,7 +3068,93 @@
       "concept": "C++模板与转发",
       "article_type": "DEEP_DIVE",
       "source_sections": []
+    },
+    {
+      "concept": "传送门渲染",
+      "path": "知识库/01_数学与采样/传送门渲染.md",
+      "article_type": "ARTICLE",
+      "primary_question": "如何变换观察点并构造离轴投影，让门内景物在移动和穿越时保持正确视差",
+      "source_sections": []
+    },
+    {
+      "concept": "地形转网格与移动端对照实验",
+      "path": "知识库/08_几何与网格/地形转网格与移动端对照实验.md",
+      "article_type": "CASE_STUDY",
+      "primary_question": "如何根据地表形状选择高度场或网格，并在移动端分离几何、材质和碰撞成本",
+      "source_sections": []
+    },
+    {
+      "concept": "网格表面权重绘制与接缝验证",
+      "path": "知识库/08_几何与网格/网格表面权重绘制与接缝验证.md",
+      "article_type": "ARTICLE",
+      "primary_question": "如何让世界空间笔刷跨 UV 岛写入表面权重，并定位穿透和接缝",
+      "source_sections": []
+    },
+    {
+      "concept": "植被交互场与草叶弯曲",
+      "path": "知识库/09_动画系统/植被交互场与草叶弯曲.md",
+      "article_type": "ARTICLE",
+      "primary_question": "如何将踩压和落地余波写入方向场，并让草叶从根到尖弯曲",
+      "source_sections": []
+    },
+    {
+      "concept": "植被速度场与实例形变",
+      "path": "知识库/09_动画系统/植被速度场与实例形变.md",
+      "article_type": "ARTICLE",
+      "primary_question": "如何让植被速度场跨帧传播，并按实例、草叶或顶点采样来驱动形变",
+      "source_sections": []
+    },
+    {
+      "concept": "草地渲染",
+      "path": "知识库/09_动画系统/草地渲染.md",
+      "article_type": "ARTICLE",
+      "primary_question": "如何让草地从近处草叶过渡到远坡时保持覆盖、颜色和风动连续",
+      "source_sections": []
+    },
+    {
+      "concept": "相机周围的空气粒子",
+      "path": "知识库/10_VFX与模拟/相机周围的空气粒子.md",
+      "article_type": "ARTICLE",
+      "primary_question": "如何在相机附近复用粒子轨迹，并让镜头移动时的尘埃保持世界空间视差",
+      "source_sections": []
+    },
+    {
+      "concept": "距离场云与透明云片",
+      "path": "知识库/10_VFX与模拟/距离场云与透明云片.md",
+      "article_type": "ARTICLE",
+      "primary_question": "如何用距离场找到云面并估计明暗，再合成远处的透明云片",
+      "source_sections": []
+    },
+    {
+      "concept": "雾渲染",
+      "path": "知识库/10_VFX与模拟/雾渲染.md",
+      "article_type": "ARTICLE",
+      "primary_question": "如何根据距离、高度和光照遮挡选择雾模型，并合成远景薄雾与近处水汽",
+      "source_sections": []
+    },
+    {
+      "concept": "卡通渲染",
+      "path": "知识库/11_NPR与风格化渲染/卡通渲染.md",
+      "article_type": "ARTICLE",
+      "primary_question": "如何把受光、投影和材质响应组织成稳定的角色明暗色块",
+      "source_sections": []
+    },
+    {
+      "concept": "延迟光照的主光与附加光拆分",
+      "path": "知识库/13_渲染架构/延迟光照的主光与附加光拆分.md",
+      "article_type": "ARTICLE",
+      "primary_question": "延迟光照何时应按材质拆分主光和附加光绘制，如何避免空提交",
+      "source_sections": []
+    },
+    {
+      "concept": "待机热点与跨线程归因",
+      "path": "知识库/14_性能分析与优化/待机热点与跨线程归因.md",
+      "article_type": "CASE_STUDY",
+      "primary_question": "如何从待机帧调用树中分离等待和实际执行，并判断哪些任务推迟了线程汇合",
+      "source_sections": []
     }
   ],
-  "policy": "完整机制在唯一专篇或明确主归属章节维护，导读只连接关系"
+  "policy": "完整机制在唯一专篇或明确主归属章节维护，导读只连接关系",
+  "historical_version": "历史版本 · 230 页登记 @ f677d275768d",
+  "source_sections_scope": "source_sections 保存拆分时的来源路径和章节名。"
 }

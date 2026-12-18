@@ -1,146 +1,56 @@
 # Alpha表示
 
-透明边缘出现黑线，常是RGB填充、预乘方式和Blend State不一致。Alpha可以是覆盖，也可以是项目数据，首先要确定含义。Straight与Premultiplied保存颜色的方式不同，过滤与合成必须沿同一表示。
+*[[00_知识库说明/知识地图#可见性和透明合成|可见性和透明合成专题]]　·　入门读 [[02_GPU与光栅化管线/可见性与合成|可见性与合成]]*
 
-## 覆盖与合成
+红色图标在原尺寸下轮廓干净，缩小后却多了一圈黑边。放大检查边缘，采样结果是 `(0.5, 0, 0, 0.5)`。这份红色已经按一半覆盖率打过折了吗？如果已经乘过，混合时再乘一次就只剩 0.25。**相同的 RGBA 数字，按两种方式理解，会画出两种边缘。**
 
-### Alpha通道语义
+## 先弄清第四个通道存了什么
 
-sRGB 格式的非线性转换通常只作用于 RGB，Alpha 保持线性数值。Alpha 可能代表：
+图标的 Alpha 常用来表示像素被图形覆盖的比例。半透明材质也会用它表示不透明度。底色贴图的第四个通道还可能装着光滑度或其他遮罩。先对照资产导出选项、导入器和着色器，文件扩展名无法给出这些信息。
 
-- Coverage/Opacity；
-- Mask；
-- Smoothness；
-- 其他项目数据。
+sRGB 视图通常只转换 RGB，Alpha 保持原来的数值。因此底色和线性遮罩可以共用一张纹理。以下以普通、不发光的图标为例，用 $C$ 表示线性颜色，$\alpha$ 表示覆盖率。
 
-因此一张 Base Color 的 RGB 可以按 sRGB 解码，Alpha 仍作为线性 Mask 使用。
+## 沿着一条红色边缘算两遍
 
-Alpha的语义由资产元数据、导入器与Shader共同约定，文件扩展名不能充分说明它表示覆盖率还是材质参数。
+取相邻两个纹素，一个是不透明红 `(1,0,0,1)`，另一个是透明黑 `(0,0,0,0)`。在正中间采样，各占一半。预期有半个像素被红色覆盖，叠在黑底上的红色贡献应为 0.5。
 
-### 线性混合
+| 从纹素到黑底 | 非预乘（Straight Alpha） | 预乘（Premultiplied Alpha） |
+|---|---|---|
+| 纹素里的 RGB 表示什么 | 表面本身的颜色 $C$ | 已按覆盖率计算的贡献 $C_p=\alpha C$ |
+| 这个例子的插值结果 | 红 0.5，覆盖 0.5 | 红 0.5，覆盖 0.5 |
+| 混合时源 RGB 因子 | `SRC_ALPHA` | `ONE` |
+| 最终红色贡献 | $0.5×0.5=0.25$，出现暗边 | $0.5×1=0.5$，符合预期 |
 
-如果 RGB 仍在 sRGB 编码空间就做混合，中间颜色会偏暗。正确过程是先解码 RGB 到 Linear，在线性 Render Target 上混合，最终显示时再编码。
+两列的目标 RGB 因子都用 `ONE_MINUS_SRC_ALPHA`。目标 Alpha 若也要累计覆盖率，源和目标的 Alpha 因子分别用 `ONE` 与 `ONE_MINUS_SRC_ALPHA`，得到 $\alpha_o=\alpha_s+(1-\alpha_s)\alpha_d$。完整的 Over 方程、透明排序与 OIT 见 [[02_GPU与光栅化管线/透明合成|透明合成]]。
 
-硬件对 sRGB Render Target 可以在写入时自动编码，对 sRGB Texture 可以在采样时自动解码。是否发生转换完全由资源格式和 View 决定，与 Shader 变量名无关。
+### 为什么采样后再乘已经晚了
 
-以下 C++ 参考实现展示线性合成管线中预乘 UI 的资源视图与 Blend State 配置结构体，显式由格式枚举决定硬件 sRGB 编解码行为：
+每个纹素应按自己的覆盖率贡献颜色。设过滤权重为 $w_i$，先预乘再过滤得到 $\sum_i w_i\alpha_i C_i$。先把颜色和覆盖率各自平均，再在片元着色器里相乘，得到 $(\sum_i w_i\alpha_i)(\sum_i w_i C_i)$。两式一般不相等。
 
-```cpp
-// @title: 配置线性合成管线的预乘混合状态与 sRGB 视图格式 | C++ 最小参考实现
-enum class BlendFactor : uint8_t { One, SrcAlpha, InvSrcAlpha };
-enum class PixelFormat : uint8_t { R8G8B8A8_UNORM, R8G8B8A8_UNORM_SRGB, R16G16B16A16_FLOAT };
+在红色图标的例子里，第二种算法把透明黑也混进了红色。若把透明区填成邻近红色，这一条边可以改善。遇到多种颜色相接或继续缩小生成多级纹理时，填充色很难同时照顾所有邻居。预乘把每个纹素应贡献的颜色保留到了过滤之前。
 
-struct AlphaPipelineConfig {
-    PixelFormat srvFormat; // 采样视图格式：决定硬件是否自动解码 RGB
-    PixelFormat rtvFormat; // 渲染目标格式：决定混合与写出是否走线性/sRGB 编码
-    BlendFactor srcColor;
-    BlendFactor dstColor;
-    BlendFactor srcAlpha;
-    BlendFactor dstAlpha;
-};
+## 把预乘放进资产制作阶段
 
-AlphaPipelineConfig MakePremultipliedSrgbUIConfig() {
-    return {
-        PixelFormat::R8G8B8A8_UNORM_SRGB, // 采样端硬件把 sRGB RGB 解码至线性，Alpha 保持线性
-        PixelFormat::R8G8B8A8_UNORM_SRGB, // 目标端硬件读解、线性混合后再编码回 sRGB
-        BlendFactor::One,
-        BlendFactor::InvSrcAlpha,
-        BlendFactor::One,
-        BlendFactor::InvSrcAlpha          // 输出覆盖率 alpha_o = alpha_s + (1 - alpha_s) * alpha_d
-    };
-}
-```
+从非预乘的 sRGB 原图生成纹理时，先按照 [[07_颜色与后处理/颜色空间|颜色空间]] 解码 RGB，再乘线性 Alpha。各层缩略图（Mip）都以线性预乘值参与过滤。如果文件采用 sRGB 存储，只在写入各层时编码 RGB。
 
-### 两种颜色表示
-
-完整混合方程与排序见 [[02_GPU与光栅化管线/透明合成]]。本页关注制作与过滤，防止RGB与覆盖数据采用不一致的表示。
-
-#### Straight Alpha
-
-非预乘表示保存颜色 $C$ 和覆盖率 $\alpha$。合成到不透明背景时，源贡献为 $\alpha C$，常用RGB混合因子为 `SRC_ALPHA` 与 `ONE_MINUS_SRC_ALPHA`。
-
-透明像素中的RGB也会参与过滤。相邻两个纹素是红色不透明 `(1,0,0,1)` 和黑色透明 `(0,0,0,0)`，各取一半后得到 `(0.5,0,0,0.5)`；再按非预乘规则覆盖黑背景，红色贡献只有0.25。有效覆盖实际是一半红色，期望贡献应为0.5，因此出现黑边。
-
-#### Premultiplied Alpha
-
-预乘表示保存 $C_p=\alpha C$ 和 $\alpha$。对上例先预乘再过滤，结果同样为 `(0.5,0,0,0.5)`，但合成的RGB源因子为 `ONE`，贡献因此是0.5。RGB目的因子仍为 `ONE_MINUS_SRC_ALPHA`；若目标Alpha也代表覆盖，Alpha因子应单独使用 `ONE` 与 `ONE_MINUS_SRC_ALPHA`，得到 $\alpha_o=\alpha_s+(1-\alpha_s)\alpha_d$。
-
-过滤需要计算 $\sum_iw_i\alpha_iC_i$，而采样后再预乘得到的是 $(\sum_iw_i\alpha_i)(\sum_iw_iC_i)$，两者一般不相等。因此预乘应发生在纹素过滤和mip生成之前，不能仅靠片元着色器最后乘一次Alpha修复资源黑边。
-
-源图片若是sRGB非预乘颜色，制作顺序为解码RGB、在线性空间预乘、按需要编码存储，再生成遵守同一表示的mip。运行时sRGB视图解码后得到线性预乘值。Alpha始终保持自己的线性覆盖数值。生成下一层mip时，对线性预乘RGB和Alpha分别按同一核加权平均，再把该层RGB编码为sRGB保存；不能直接平均文件中已编码的RGB。这样低分辨率纹素保留的是原始覆盖贡献的加权平均，保持各层级预乘语义一致。
+*资产从 sRGB 非预乘到线性预乘的转换公式（伪代码）*
 
 ```text
-// @title: 资产从 sRGB 非预乘到线性预乘的转换公式 | 管线伪代码
 linearRGB = DecodeSRGB(sourceRGB)
 premultipliedRGB = linearRGB * alpha
-storedRGB = EncodeSRGB(premultipliedRGB)  // 仅当目标文件使用sRGB编码
+storedRGB = EncodeSRGB(premultipliedRGB)  // 仅在目标使用 sRGB 编码时执行
 ```
 
-这是资产转换伪代码，逐通道转换函数见 [[07_颜色与后处理/颜色空间]]。普通非发光覆盖素材在Alpha为0时预乘RGB为0；若项目允许零Alpha携带非零RGB来表示加法发光，需单独定义这种混合语义。恢复非预乘颜色需要除以Alpha，Alpha为0时不能恢复已丢失的颜色，应采用指定填充值。
+下面的转换函数直接接收原图的编码值。若读取接口已自动解码，跳过 `SrgbToLinear`，否则红色中间值会被压暗两次。
 
-以下 Python 参考实现以线性预乘 RGBA 纹素块（通道值位于 $[0,1]$）为输入，展示 2×2 等权核的线性预乘 Mip 下采样与 sRGB 编码输出：
-
-```python
-# @title: 线性预乘 2x2 Mip 下采样与 sRGB 编码 | Python 最小参考实现
-def encode_srgb_channel(c: float) -> float:
-    c = max(0.0, min(1.0, c))
-    return 12.92 * c if c <= 0.0031308 else 1.055 * (c ** (1.0 / 2.4)) - 0.055
-
-def downsample_premul_2x2(
-    texels_linear_premul: list[tuple[float, float, float, float]],
-    encode_rgb_srgb: bool = True,
-) -> tuple[float, float, float, float]:
-    # 对线性预乘 RGB 与线性 Alpha 使用同一 2x2 等权核平均
-    inv_n = 1.0 / len(texels_linear_premul)
-    r = sum(t[0] for t in texels_linear_premul) * inv_n
-    g = sum(t[1] for t in texels_linear_premul) * inv_n
-    b = sum(t[2] for t in texels_linear_premul) * inv_n
-    a = sum(t[3] for t in texels_linear_premul) * inv_n
-    if encode_rgb_srgb:
-        r, g, b = encode_srgb_channel(r), encode_srgb_channel(g), encode_srgb_channel(b)
-    return (r, g, b, a)
-```
-
-若管线需要从预乘颜色 `cp` 恢复非预乘 RGB，必须在 `alpha` 趋近零时返回预设填充色 `fill_rgb`，防止除零溢出：
-
-```python
-# @title: 零 Alpha 保护的安全反预乘恢复 | Python 最小参考实现
-def safe_unpremultiply(
-    cp: tuple[float, float, float],
-    alpha: float,
-    fill_rgb: tuple[float, float, float] = (0.0, 0.0, 0.0),
-    eps: float = 1e-6,
-) -> tuple[float, float, float]:
-    if alpha <= eps:
-        return fill_rgb  # Alpha 趋近零时返回指定填充色，防止除零溢出
-    return (cp[0] / alpha, cp[1] / alpha, cp[2] / alpha)
-```
-
-下表对照了非预乘与预乘两种表示在存储、混合状态、过滤、调色及发光语义上的核心差异：
-
-| 对比维度 | Straight Alpha（非预乘） | Premultiplied Alpha（预乘） | 工程排查要点 |
-|---|---|---|---|
-| 纹素存储内容 | 原始颜色 $C$ 与线性覆盖率 $\alpha$ | 已乘覆盖率的颜色 $C_p = \alpha C$ 与线性 $\alpha$ | 核对资产导出配置与纹理采样视图约定 |
-| 常用 Blend 因子 | `SRC_ALPHA`, `ONE_MINUS_SRC_ALPHA` | `ONE`, `ONE_MINUS_SRC_ALPHA`（RGB 与 Alpha 同用） | 预乘纹理错配 `SRC_ALPHA` 会二次乘 $\alpha$ 致暗边 |
-| 过滤与 Mip 生成 | 零 Alpha 像素 RGB 参与插值，易混出黑边 | 在线性空间先预乘再按同核过滤，保持覆盖准确 | 预乘必须早于纹素过滤与 Mip 下采样执行 |
-| 运行时调色（Tint） | `outRGB = C * tintRGB`，`outA = a * tintA` | `outRGB = Cp * tintRGB * tintA`，`outA = a * tintA` | 漏乘 `tintA` 会使图标淡出时边缘残留亮边 |
-| 零 Alpha 加法发光 | 覆盖率为 0 时输出贡献恒为 0 | 允许 $(C_p>0, \alpha=0)$ 统一表达加法发光与半透 | 需在管线规范中显式声明是否启用零 Alpha 发光 |
-
-### UI颜色链路
-
-以普通SDR界面叠在已完成色调映射的场景上为例，图标资产先按前文在线性空间预乘，再以sRGB编码保存RGB和线性Alpha。导入后纹理使用sRGB采样视图，片元得到线性预乘RGB。顶点颜色若由UI接口以sRGB数值给出，先按该接口约定转为线性调色值；乘Alpha的次数也要与接口是否已经预乘一致。
-
-设图标采样结果为`(Cp,a)`，线性调色颜色为`tintRGB`，调色透明度为`tintA`。输出`(Cp*tintRGB*tintA, a*tintA)`，RGB和Alpha混合都使用源ONE、目的ONE_MINUS_SRC_ALPHA。比如半覆盖红图标采样为`Cp=(0.5,0,0),a=0.5`，再取`tintA=0.5`，源贡献变为红0.25、覆盖0.25；只缩Alpha却保留红0.5会让淡出时边缘仍过亮。
-
-以下 HLSL 机制片段给出 IEC 61966-2-1 sRGB 解码至线性预乘的转换公式（输入非预乘 sRGB 四元向量 `srcSrgbStraight`，输出线性预乘 RGBA）：
+*IEC 61966-2-1 sRGB 解码与线性空间预乘转换（HLSL 片段）*
 
 ```hlsl
-// @title: IEC 61966-2-1 sRGB 解码与线性空间预乘转换 | HLSL 机制片段
 float3 SrgbToLinear(float3 srgb)
 {
     float3 lo = srgb / 12.92;
     float3 hi = pow(max((srgb + 0.055) / 1.055, 0.0), 2.4);
-    return lerp(lo, hi, step(0.04045, srgb)); // 分段阈值 0.04045 对齐 IEC 61966-2-1
+    return lerp(lo, hi, step(0.04045, srgb));
 }
 
 float4 ConvertStraightSrgbToLinearPremul(float4 srcSrgbStraight)
@@ -151,10 +61,78 @@ float4 ConvertStraightSrgbToLinearPremul(float4 srcSrgbStraight)
 }
 ```
 
-当 UI 纹理以 sRGB 视图采样得到线性预乘结果后，片元调色阶段须同步将线性调色透明度 `tintLinear.a` 乘入 RGB 与 Alpha 通道（输入 `tintLinear` 为线性空间调色 RGBA，配合 `Blend(ONE, ONE_MINUS_SRC_ALPHA)`）：
+### 缩小图标时保留覆盖贡献
+
+一个 2×2 块里若有两个不透明红和两个透明黑，下一层应保存线性预乘红 0.5、Alpha 0.5。写进 sRGB 纹理后，红色码值约为 0.735，Alpha 仍为 0.5。看到文件中红色大于 Alpha，要先解码再判断是否预乘正确。
+
+下例接收四个线性预乘 RGBA 纹素，各通道在 $[0,1]$ 内。连续生成多层时可用 `encode_rgb_srgb=False` 保留线性结果供下一次过滤。
+
+*线性预乘 2x2 Mip 下采样与 sRGB 编码（Python 示例）*
+
+```python
+def encode_srgb_channel(c: float) -> float:
+    c = max(0.0, min(1.0, c))
+    return 12.92 * c if c <= 0.0031308 else 1.055 * (c ** (1.0 / 2.4)) - 0.055
+
+def downsample_premul_2x2(
+    texels_linear_premul: list[tuple[float, float, float, float]],
+    encode_rgb_srgb: bool = True,
+) -> tuple[float, float, float, float]:
+    inv_n = 1.0 / len(texels_linear_premul)
+    r = sum(t[0] for t in texels_linear_premul) * inv_n
+    g = sum(t[1] for t in texels_linear_premul) * inv_n
+    b = sum(t[2] for t in texels_linear_premul) * inv_n
+    a = sum(t[3] for t in texels_linear_premul) * inv_n
+    if encode_rgb_srgb:
+        r, g, b = encode_srgb_channel(r), encode_srgb_channel(g), encode_srgb_channel(b)
+    return (r, g, b, a)
+```
+
+### 哪些颜色无法从预乘值恢复
+
+在 $\alpha>0$ 时可以用 $C_p/\alpha$ 还原表面颜色。覆盖率越小，量化误差放大得越明显。覆盖率为零时，任何原色预乘后都成了黑色，只能按约定填色。
+
+*零 Alpha 保护的安全反预乘恢复（Python 示例）*
+
+```python
+def safe_unpremultiply(
+    cp: tuple[float, float, float],
+    alpha: float,
+    fill_rgb: tuple[float, float, float] = (0.0, 0.0, 0.0),
+    eps: float = 1e-6,
+) -> tuple[float, float, float]:
+    if alpha <= eps:
+        return fill_rgb
+    return (cp[0] / alpha, cp[1] / alpha, cp[2] / alpha)
+```
+
+有些特效约定用零 Alpha 和非零 RGB 表达额外发光。源因子 `ONE` 会把这份光直接加到背景上。对这类素材执行上面的反预乘会丢掉发光项，导入时应单独标明。
+
+## 图标淡出时，颜色也要跟着变
+
+屏幕 UI 要保持固定色值，可以等场景完成色调映射，再在显示参照的线性颜色上混合。若场景已写入 sRGB 纹理，读取时先解码。世界空间的发光招牌往往需要随曝光变化，可以更早合入场景 HDR。两种位置的区别见 [[07_颜色与后处理/后处理链|后处理链]]。
+
+```mermaid
+flowchart TD
+    Src["非预乘 sRGB 原图"] --> Decode["解码 RGB，保留 Alpha"]
+    Decode --> Premul["线性预乘 Cp = C × alpha"]
+    Premul --> Mip["各层 Mip 同核过滤 Cp 与 Alpha"]
+    Mip --> Store["逐层编码 RGB，保存线性 Alpha"]
+    Store --> Sample["sRGB 视图采样得到线性预乘颜色"]
+    Sample --> Tint["调色与淡出同时更新 RGB 和 Alpha"]
+    Scene["色调映射后的线性场景颜色"] --> Blend["线性混合 ONE 与 ONE_MINUS_SRC_ALPHA"]
+    Tint --> Blend
+    Blend --> Out["sRGB 目标视图编码输出"]
+```
+*图 1　普通 SDR 图标从制作到显示。预乘发生在生成 Mip 之前，运行时的淡出只乘新增的透明度系数。*
+
+### 片元输出要和混合因子配对
+
+设纹理返回 `(Cp,a)`，界面传入非预乘的线性调色值 `(tintRGB,tintA)`。半覆盖红图标的 `Cp=(0.5,0,0)`，`a=0.5`。淡出到 `tintA=0.5` 时，红色贡献和覆盖率都应降到 0.25。若只减 Alpha，图标会在淡出时留下亮边。
+
+*sRGB 视图采样后的线性预乘 UI 片元调色（HLSL 片段）*
 
 ```hlsl
-// @title: sRGB 视图采样后的线性预乘 UI 片元调色 | HLSL 机制片段
 float4 ShadePremultipliedUI(
     Texture2D<float4> uiTex,
     SamplerState linearClamp,
@@ -162,45 +140,63 @@ float4 ShadePremultipliedUI(
     float4 tintLinear)
 {
     float4 texPremul = uiTex.Sample(linearClamp, uv);
-    // RGB 与 Alpha 同步乘 tintLinear.a，配合 Blend(ONE, ONE_MINUS_SRC_ALPHA)
     float3 outRGB = texPremul.rgb * tintLinear.rgb * tintLinear.a;
     float  outA   = texPremul.a * tintLinear.a;
     return float4(outRGB, outA);
 }
 ```
 
-场景色调映射先得到显示参照的线性颜色，UI在这份颜色上混合，最终经sRGB目标视图编码一次供显示。若场景结果已经存成sRGB纹理，读取时使用sRGB视图还原线性值；若直接把已编码值与UI线性值混合，界面边缘会变暗。Shader手工编码后又写入sRGB目标，则会重复编码。UI若放在色调映射前，就成为场景HDR的一部分，曝光与曲线会改变其亮度；需要这种效果的世界空间界面使用场景单位，固定色值的屏幕界面采用上述后合成路径。HDR显示另按项目的显示参照亮度与输出变换约定组织，不能把SDR编码值直接当作HDR辐亮度。
+界面若提供 sRGB 顶点颜色，先将 RGB 转成线性值。若调色 RGB 已预乘调色 Alpha，就省去上式中的第二次缩放。非预乘纹理搭配 `SRC_ALPHA` 时，源 RGB 只需输出 `C*tintRGB`，由混合阶段乘上 `a*tintA`。
 
-排查时依次查看源文件的表示、导入纹理视图、片元输出、目标编码和Blend State。下面的流程图把每次RGB解码、预乘、混合与编码标在链路上，请沿着数据流核对黑边究竟来自过滤前的数据、调色阶段的漏乘，还是输出转换重复。
+### 采样视图和目标视图各管哪一步
 
-```mermaid
-flowchart TD
-    Src["源图片\nsRGB RGB + 线性 Alpha"] --> Decode1["RGB 解码至线性空间\nAlpha 保持线性"]
-    Decode1 --> Premul["线性空间预乘\nCp = linearRGB * alpha"]
-    Premul --> Mip["线性预乘 Mip 生成\nRGB 与 Alpha 同核加权平均"]
-    Mip --> Store["纹理存储\nsRGB 编码 RGB + 线性 Alpha"]
-    Store --> Sample["运行时 sRGB 视图采样\n自动解码为线性预乘 (Cp, a)"]
-    Sample --> Tint["片元线性调色\n(Cp * tintRGB * tintA, a * tintA)"]
-    Scene["场景 Tone Mapping 后\n显示参照线性颜色"] --> Blend["线性 Render Target 混合\nSrc: ONE, Dst: ONE_MINUS_SRC_ALPHA"]
-    Tint --> Blend
-    Blend --> Out["sRGB 目标视图单次编码输出"]
+下面的 C++ 配置假设图形 API 支持 sRGB 目标解码、线性混合和写回编码。采样视图把存储颜色还原为线性贡献，目标视图在混合后编码。着色器手动再编码会使结果偏亮。
+
+*配置线性合成管线的预乘混合状态与 sRGB 视图格式（C++ 示例）*
+
+```cpp
+enum class BlendFactor : uint8_t { One, SrcAlpha, InvSrcAlpha };
+enum class PixelFormat : uint8_t { R8G8B8A8_UNORM, R8G8B8A8_UNORM_SRGB, R16G16B16A16_FLOAT };
+
+struct AlphaPipelineConfig {
+    PixelFormat srvFormat;
+    PixelFormat rtvFormat;
+    BlendFactor srcColor;
+    BlendFactor dstColor;
+    BlendFactor srcAlpha;
+    BlendFactor dstAlpha;
+};
+
+AlphaPipelineConfig MakePremultipliedSrgbUIConfig() {
+    return {
+        PixelFormat::R8G8B8A8_UNORM_SRGB,
+        PixelFormat::R8G8B8A8_UNORM_SRGB,
+        BlendFactor::One,
+        BlendFactor::InvSrcAlpha,
+        BlendFactor::One,
+        BlendFactor::InvSrcAlpha
+    };
+}
 ```
-*Fig. 01 · 流程图：UI 图标从 sRGB 源资产解码、线性预乘与 Mip 过滤到运行时线性混合及单次 sRGB 输出的完整数据链路。*
+
+HDR 显示还需要约定 UI 白色对应的亮度、目标原色和输出变换。直接把 SDR 编码值交给 HDR 混合会改变界面的亮度关系。
 
 ## 验证方法
 
-用有色边缘和零Alpha像素比较过滤，再检查Shader输出与blend因子。预乘在线性RGB进行，RGB编码与Alpha数值转换分开。透明层排序与OIT由透明合成说明。
+- **只在缩小时发黑**　分别查看原图和第一层 Mip 解码后的 RGB 与 Alpha。[test_post.py](../examples/revision/test_post.py) 可复算红色和透明两纹素的过滤贡献。
+- **原尺寸也有黑边**　检查片元是否已经输出预乘值，混合单元是否又用了一次 `SRC_ALPHA`。在黑底和白底上各画一次，分开看源项和背景保留量。
+- **淡出仍有亮边**　把调色 Alpha 从 1 降到 0，确认普通图标的预乘 RGB 也降到 0。
 
-[test_post.py](../examples/revision/test_post.py) 用上述红色/透明两纹素检查先预乘再过滤的贡献。混合方程已核对，GPU混合状态和实际纹理导入尚未运行。
+雾层还会用 A 保存透射率。若 A 为 0.8，背景应保留 80%。误把它当覆盖率套用 `ONE_MINUS_SRC_ALPHA`，背景只剩 20%。两层雾如何依次衰减背景见 [[10_VFX与模拟/雾渲染#先确定颜色顺序|远雾与水汽的合成顺序]]。
 
 ## 相关主题
 
-- [[02_GPU与光栅化管线/透明合成]]
-- [[25_UI与文本/文字渲染]]
-- [[07_颜色与后处理/颜色空间]]
-- [[07_颜色与后处理/HDR与曝光]]
+**接着读**　[[02_GPU与光栅化管线/透明合成|透明合成]]　·　[[00_知识库说明/知识地图#可见性和透明合成|回到专题自测]]
+
+- [[25_UI与文本/文字渲染|文字渲染]] 讨论字形边缘的覆盖。
+- [[07_颜色与后处理/HDR与曝光|HDR 与曝光]] 说明世界空间界面的亮度为何随场景变化。
 
 ## 参考资料
 
-- [[02_GPU与光栅化管线/透明合成]]：Over合成、RGB与Alpha因子及对应接口资料。
-- [W3C CSS Color 4：Interpolation with premultiplied alpha](https://www.w3.org/TR/css-color-4/#interpolation-alpha)，预乘后插值的规则。
+- [[02_GPU与光栅化管线/透明合成|透明合成]] 收录 Over 合成、RGB 与 Alpha 混合因子及接口资料。
+- [W3C CSS Color 4 的预乘插值规则](https://www.w3.org/TR/css-color-4/#interpolation-alpha) 可对照过滤前预乘的计算。

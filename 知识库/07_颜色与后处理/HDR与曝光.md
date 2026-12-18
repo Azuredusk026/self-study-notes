@@ -1,39 +1,37 @@
 # HDR与曝光
 
-灯光强度提高，最终画面却不一定更亮，因为自动曝光会改变整体缩放。HDR先保存超过显示白色的场景值，曝光决定它们进入显示曲线的位置；预曝光还要让历史颜色处于可比较尺度。
+*[[00_知识库说明/知识地图#曝光、颜色与后处理|曝光、颜色与后处理专题]]　·　入门读 [[07_颜色与后处理/后处理链|后处理链]]*
 
-## 场景亮度
+镜头从隧道里转向出口，最初白得看不清路，过一会儿路面纹理逐渐显出来。把镜头转回车内，仪表盘又要等一会儿才亮起来。光源可以一直不变，变化的是相机给整幅画面用了多大的曝光倍率。
 
-### HDR Buffer
+沿着出口处同一块路面看，可以分清三个问题。**HDR 缓冲**能否同时保留路面和车内的亮度差？**曝光**把这两处亮度送到显示曲线的哪一段？引擎若用**预曝光**调整存储范围，如何让同一块路面在不同帧里仍能比较？
 
-场景线性光照可能远大于显示白色 1.0。HDR Render Target 使用浮点或高动态范围格式保存这些值，例如 `R11G11B10_FLOAT`、`RGBA16F`。前者没有Alpha且只表示非负值；后者可保存负值，适合部分滤波或色域变换的中间结果。
+## 先固定曝光，观察场景里有多少光
 
-格式选择影响：
+用 $C$ 表示场景线性颜色，$e$ 表示正的显示曝光倍率。送入 [[07_颜色与后处理/Tone Mapping|Tone Mapping]] 的颜色为 $eC$。保持 $e$ 不变，把灯光贡献从 4 加到 8，这部分输入也翻倍。开启自动曝光后，若相机恰好把 $e$ 减半，曲线收到的数值就与原来相同。
 
-- 动态范围和精度；
-- Alpha 是否存在；
-- Blend/UAV 支持；
-- 带宽和内存；
-- 移动端 Tile/Attachment 成本。
+场景线性值可以远大于 1。若缓冲提前把 4 和 8 都截成 1，后来再降低曝光也分不出它们。高动态范围（HDR）缓冲让这份差别保留到显示映射时。即便最后输出到普通 SDR 屏幕，也能从中获益。
 
-### Exposure
+| 常用格式 | 每像素存储 | 适用条件 |
+|---|---|---|
+| `R11G11B10_FLOAT` | 32 位，无 Alpha，只表示非负值 | 场景颜色或 Bloom 金字塔不需保留负值，带宽紧张 |
+| `RGBA16F` | 64 位，有 Alpha，可表示负值 | 负权滤波、色域变换或合成还需这些分量 |
 
-曝光把场景亮度缩放到适合显示和 Tone Mapping 的范围：
+按相同像素数计算，后者的原始存储量是前者的两倍。实际耗时还取决于压缩、缓存、混合与无序访问视图（UAV）支持。移动端还要看分块渲染的附件占用。
+
+### 摄影参数怎样换成乘数
+
+摄影式控制常用光圈值 $N$、以秒计的快门时间 $t$ 和感光度 $ISO$ 算出曝光值
 
 $$
-C_{exposed}=C_{scene}\cdot exposure
+EV_{100}=\log_2\left(\frac{N^2}{t}\frac{100}{ISO}\right).
 $$
 
-摄影式工作流常用 $EV_{100}=\log_2(N^2/t\cdot100/ISO)$，其中 $N$ 是光圈值，$t$ 是以秒计的曝光时间。把EV换成Shader倍率还涉及测光标定，不能把EV数值直接当乘数。曝光倍率翻倍相当于增加一档输入光能。
+在下面采用的标定下，曝光倍率 $e=1/(K\,2^{EV_{100}})$，$K$ 为正的标定常数。光圈值和感光度固定时，快门时间翻倍，$EV_{100}$ 降一档，曝光倍率上升一档。着色器乘的是 $e$。快门还会改变运动轨迹的长度，见 [[07_颜色与后处理/景深与运动模糊|景深与运动模糊]]。
 
-Auto Exposure 通常从亮度直方图或平均对数亮度估计目标，再按不同明暗适应速度平滑变化。直方图需要排除极端高亮和黑边，否则结果会被少数像素拉走。
-
-以下 HLSL 机制片段给出摄影式曝光参数（光圈值 `N`、秒级快门 `t`、感光度 `ISO`）到线性倍率的换算，以及线性 sRGB 颜色到对数亮度直方图桶索引的边界映射：
+*EV100 换算曝光倍率（HLSL 片段）*
 
 ```hlsl
-// @title: EV100 换算曝光倍率与对数亮度直方图桶映射 | HLSL 机制片段
-static const float3 kRec709Luma = float3(0.2126, 0.7152, 0.0722);
-
 float ComputeEV100(float apertureFNumber, float shutterSeconds, float iso)
 {
     float ev = (apertureFNumber * apertureFNumber) / max(shutterSeconds, 1e-6);
@@ -42,44 +40,68 @@ float ComputeEV100(float apertureFNumber, float shutterSeconds, float iso)
 
 float ExposureFromEV100(float ev100, float calibrationConst)
 {
-    // calibrationConst 对应传感器标定系数（如 SBS 约定下常取 1.2）
+    // 传感器饱和度标定的一种约定取 1.2
     return 1.0 / max(calibrationConst * exp2(ev100), 1e-6);
 }
+```
+
+## 自动曝光怎样选出目标亮度
+
+### 先判断哪些像素代表主体
+
+隧道里有大块暗墙和几盏极亮的灯。若把所有像素的线性亮度直接平均，小片灯芯也能显著拉高平均值，让路面变暗。一个常见做法是按对数亮度统计，让相同档数的变化占据相同的间距。
+
+在线性 sRGB 中，亮度 $Y=0.2126R+0.7152G+0.0722B$。其他工作原色要换用对应的 Y 系数，推导见 [[07_颜色与后处理/颜色空间|颜色空间]]。给有效像素分配非负权重 $w_i$，用加权几何均值 $\bar Y$ 估计场景亮度，再把它映到目标中灰 $k$。
+
+$$
+\bar Y=\exp\left(\frac{\sum_i w_i\ln\max(Y_i,\epsilon)}{\sum_i w_i}\right),\qquad e_{target}=k/\bar Y.
+$$
+
+取四个等权亮度 `[0.01, 0.1, 1, 100]`，中灰取 0.18。全部参与时几何均值约为 0.56234，目标倍率约为 0.3201。若去掉最高和最低各一个样本，只剩 0.1 和 1，均值约为 0.31623，目标倍率升到 0.5692。同一幅图，仅改变参与测光的区域，路面就能亮不少。
+
+### 用直方图限制极端值
+
+实际画面可按对数亮度分桶，累计像素数量或权重，再挑选指定百分位内的部分参与测光。黑边可以遮罩掉，极暗像素也可以单独归桶。百分位落在桶内时还要约定如何分配权重，前面的四像素排序只演示筛选的影响。
+
+下面的函数接收还原后的线性场景颜色，要求 `binCount >= 2`，对数亮度范围为正。以 5 桶为例，0 号桶留给极暗值，余下 4 桶等宽。归一化位置 0.75 和 1 都落在 4 号桶。若分桶时只乘 3，末桶就只能接到钳制为 1 的值。
+
+*对数亮度直方图桶映射（HLSL 片段）*
+
+```hlsl
+static const float3 kRec709Luma = float3(0.2126, 0.7152, 0.0722);
 
 uint LuminanceToHistogramBin(
     float3 sceneLinearRGB, float minLog2Lum, float invLog2LumRange, uint binCount)
 {
     float lum = dot(max(sceneLinearRGB, 0.0), kRec709Luma);
     if (lum < 1e-5)
-        return 0u; // 极暗像素单独归入 0 号桶，便于测光阶段剔除黑边
+        return 0u;
     float norm = saturate((log2(lum) - minLog2Lum) * invLog2LumRange);
-    return min(uint(norm * float(binCount - 2u) + 1.0), binCount - 1u);
+    return 1u + min(uint(norm * float(binCount - 1u)), binCount - 2u);
 }
 ```
 
-### 测光与时间适应
+### 从目标倍率逐渐走到当前倍率
 
-以下是明确的简化测光模型。在线性sRGB原色下，亮度 $Y=0.2126R+0.7152G+0.0722B$；换工作原色时需要对应的亮度系数。对有效像素使用权重 $w_i$，计算
+从隧道转向出口时，测光目标可以在一帧内突变。若每帧直接套用新目标，灯光掠过画面时整幅图都会闪。用 $x=\log_2 e$ 表示曝光所在的档位，按经过的秒数 $\Delta t$ 和时间常数 $\tau$ 平滑变化。
 
 $$
-\bar Y=\exp\left(\frac{\sum_iw_i\ln\max(Y_i,\epsilon)}{\sum_iw_i}\right),\qquad
-e_{target}=k/\bar Y.
+a=1-\exp(-\Delta t/\tau),\qquad x_t=(1-a)x_{t-1}+a x_{target},\qquad e_t=2^{x_t}.
 $$
 
-$k$ 是目标中灰，例如本模型取0.18。直方图方案先限制亮度范围和参与统计的百分位，再估计目标；空有效集合保持上一曝光，全黑画面以最小亮度和最大曝光限制避免发散。若输入已预曝光，统计前需除以对应倍率，或者把目标一致地换算到该尺度。
+从倍率 1 走向 4，取 $a=0.5$。档位从 0 走到 1，还原后倍率是 2。直接平均两个倍率会得到 2.5。按档位平滑时，同样的时间可以消去同样比例的档位差。明暗适应可用不同的正时间常数。
 
-在对数曝光 $x=\log_2 e$ 上采用 $a=1-e^{-\Delta t/\tau}$、$x_t=(1-a)x_{t-1}+a x_{target}$，再取 $e_t=2^{x_t}$。$\Delta t$ 与 $\tau$ 使用秒，明适应和暗适应可选择不同的正时间常数。这个模型按经过的时间响应，固定目标时两个半步与一个整步相等；每帧使用固定混合系数则会随帧率改变速度。
+下例的 `weightedLogLumSum` 累加自然对数，`weightSum` 累加对应权重。配置满足 `0 < minExposure <= maxExposure`。没有有效像素时保持上次曝光，极暗场景由最小亮度和最大曝光共同限制。
 
-以下 HLSL 机制片段以对数亮度加权和 `weightedLogLumSum`、有效权重和 `weightSum`、上一帧线性曝光 `prevExposure` 及秒级步长 `deltaTime` 为输入，执行明暗分设时间常数的对数域平滑适应与极值边界保护：
+*对数域自动曝光适应与极值钳制（HLSL 片段）*
 
 ```hlsl
-// @title: 对数域帧率无关自动曝光适应与极值钳制 | HLSL 机制片段
 struct AutoExposureConfig {
-    float middleGrey;  // 目标中灰系数 k（如 0.18）
-    float minExposure; // 防止高亮画面发散的曝光下限
-    float maxExposure; // 防止全黑画面发散的曝光上限
-    float tauBright;   // 明适应时间常数（秒，正值）
-    float tauDark;     // 暗适应时间常数（秒，正值）
+    float middleGrey;
+    float minExposure;
+    float maxExposure;
+    float tauBright;
+    float tauDark;
 };
 float AdaptExposureLog2(
     float prevExposure, float weightedLogLumSum, float weightSum,
@@ -87,7 +109,7 @@ float AdaptExposureLog2(
 {
     float safePrev = clamp(prevExposure, cfg.minExposure, cfg.maxExposure);
     if (weightSum <= 1e-6 || !isfinite(weightedLogLumSum))
-        return safePrev; // 有效像素集合为空时保持上一帧曝光
+        return safePrev;
 
     float avgLum = exp(weightedLogLumSum / weightSum);
     float targetExp = clamp(cfg.middleGrey / max(avgLum, 1e-5), cfg.minExposure, cfg.maxExposure);
@@ -99,72 +121,114 @@ float AdaptExposureLog2(
 }
 ```
 
-### Pre-Exposure
+## 预曝光为何需要两次不同的换算
 
-预曝光把场景颜色乘以管线定义的曝光缩放，让HDR值保持在更适合存储的范围。不同引擎参数可能以曝光值或其倒数表达，核对目标代码和前后解码再确定乘除方向。后处理和历史 Buffer 需要理解这个缩放，否则不同帧的值不能直接比较。
+极亮的场景值可能逼近低精度浮点格式的上限。引擎可以在写入 HDR 缓冲之前乘一个正倍率 $p_t$，让常见亮度落在更容易存储的范围内。此时缓冲里是 $S_t=p_t C_t$。测光若要统计场景亮度，读取后先除以 $p_t$。
 
-以四个等权线性亮度`[0.01,0.1,1,100]`演示测光。全体对数均值为`(0.01*0.1*1*100)^(1/4)≈0.56234`，目标中灰0.18得到倍率约0.3201。教学策略若剔除最低与最高各一个样本，只剩0.1和1，几何均值约0.31623，目标倍率约0.5692。真实直方图的百分位涉及桶内分配，这个排序例只解释极端值怎样改变统计。
+以亮度始终为 20 的路面为例，上一帧用 $p_{t-1}=0.5$ 存成 10，这一帧用 $p_t=2$ 存成 40。直接混合历史会凭空制造亮度变化。先问清要把它换到哪一步用的尺度，乘除方向就很明确。
 
-目标倍率变大意味着场景被提亮。在对数曝光上，从当前倍率1向目标4适应，若本步权重a=0.5，先混合log2倍率0与2，得到1，再指数还原成2；直接在线性倍率混合则为2.5，两者具有不同的响应定义。
-
-## 历史曝光换算
-
-下面的流程图描绘了场景线性颜色在预曝光存储、自动测光、历史对齐与显示曝光换算之间的数据流，请重点观察预曝光倍率 $p_t$ 与显示曝光 $e_t$ 在各节点间的比值换算关系。
+| 用途 | 换算 | 路面的数值 |
+|---|---|---|
+| 时域重建要比较同一位置的两帧 | 历史颜色乘 $p_t/p_{t-1}$ | $10×2/0.5=40$，与当前缓冲一致 |
+| 色调映射要用本帧显示曝光 $e_t$ | 当前存储颜色乘 $e_t/p_t$ | 取 $e_t=0.25$ 得 $40×0.25/2=5$，等于 $20×0.25$ |
 
 ```mermaid
-flowchart LR
-    Scene["场景真实线性光照 Ct"] --> PreExp["乘以当前预曝光倍率 pt\n存入 HDR Buffer St = pt * Ct"]
-    PreExp --> Meter["还原场景亮度并测光\n(对数均值或百分位直方图)"]
-    Meter --> Adapt["对数域时间适应\nxt = (1-a)*x(t-1) + a*x_target\net = 2^xt"]
-    PrevHist["前帧历史缓冲\nH(t-1) = p(t-1) * C(t-1)"] --> Rescale["历史尺度对齐\nH_aligned = H(t-1) * (pt / p(t-1))"]
-    PreExp --> Post["时域重建 / Bloom 等 HDR 后处理"]
-    Rescale --> Post
-    Post --> DispScale["换算至显示曝光尺度\nC_disp = St * (et / pt)"]
-    Adapt --> DispScale
-    DispScale --> TM["送入 Tone Mapping 曲线"]
+flowchart TD
+    Scene["场景线性颜色 C"] --> Store["乘预曝光倍率 p 存储"]
+    Store --> Meter["除以 p 还原亮度并测光"]
+    Meter --> Adapt["时间适应得到显示曝光 e"]
+    History["上一帧历史颜色"] --> Align["重投影后乘当前与原存储倍率之比"]
+    Store --> Post["时域重建与 HDR 滤波"]
+    Align --> Post
+    Post --> Display["乘 e / p"]
+    Adapt --> Display
+    Display --> TM["色调映射"]
 ```
-*Fig. 01 · 流程图：场景线性光照经预曝光缓冲、对数域时间适应、历史尺度重投影对齐到显示曝光换算的完整链路。*
+*图 1　历史换算让两帧可以比较，显示曝光换算让曲线收到预期亮度。图中滤波结果沿用当前存储倍率。*
 
-令当前场景真实线性颜色为 $C_t$，写入缓冲的正预曝光倍率为 $p_t$，则 $S_t=p_tC_t$。前帧历史为 $H_{t-1}=p_{t-1}C_{t-1}$，重投影后换到当前存储尺度时应乘 $p_t/p_{t-1}$。显示曲线所需的倍率为 $e_t$，当前存储值只需再乘 $e_t/p_t$。以下 HLSL 机制片段以预曝光存储的线性颜色 `history` / `storedScene` 与正的线性曝光倍率 `previousScale`、`currentScale`、`displayExposure` 为输入，输出对齐到当前缓冲尺度或显示曝光尺度的线性颜色：
+*跨帧历史预曝光尺度对齐与显示曝光换算（HLSL 片段）*
 
 ```hlsl
-// @title: 跨帧历史预曝光尺度对齐与显示曝光换算 | HLSL 机制片段
 float3 HistoryInCurrentScale(float3 history, float previousScale, float currentScale)
 {
-    return history * (currentScale / previousScale); // 换算到当前缓冲预曝光尺度
+    return history * (currentScale / previousScale);
 }
 float3 ExposureForDisplay(float3 storedScene, float currentScale, float displayExposure)
 {
-    return storedScene * (displayExposure / currentScale); // 换算到显示曲线所需曝光尺度
+    return storedScene * (displayExposure / currentScale);
 }
 ```
 
-函数是HLSL机制片段，调用前验证三个倍率有限且大于零，无效历史直接拒绝。若 $C=20$、$p_{t-1}=0.5$，历史保存10；当前 $p_t=2$ 时应换成40。若当前显示曝光为0.25，进入显示曲线的值为 $40\times0.25/2=5$，与直接算 $20\times0.25$ 一致。
+调用前确认各倍率有限且大于零，无法确认原存储倍率的历史应丢弃。Unreal 5.6 文档描述了用上帧曝光预先缩放本帧场景颜色的做法。这里的 $p_t$ 指当前缓冲实际使用的乘数，来源可以是上一帧的测光结果。遇到存倒数的接口，要从写入公式核对方向。
 
-Unreal 5.6官方文档描述在写入场景颜色前应用前帧曝光。上面的 $p_t$ 表示当前缓冲实际采用的倍率，其来源可为上一帧曝光估计，不能仅凭变量含“current”或“previous”推断乘除方向。
+## 降低测光频率后怎样保持画面稳定
+
+### 先把亮度归约到一个像素
+
+以三次绘制为例，先从 HDR 场景取 64×64 个样本，再归约到 8×8，最后写到一张持久的 1×1 纹理并结合上次曝光做适应。中间每块都要传递对数亮度加权和、权重和，才能保留各块实际参与的样本数。
+
+一个块只有 1 个亮度为 1 的样本，另一个块有 3 个亮度为 16 的样本。正确的几何均值是 $2^{(0+3×4)/4}=8$。把两个块的对数均值等权合并再还原，只能得到 4。
+
+### 跳过测光时保持最新的纹理
+
+假设每台相机独立保存 A、B 两张曝光纹理，A 刚写入倍率 2，B 仍是上个周期的 1。若只跳过绘制却每帧交换读写槽，下游会读到 1、2、1、2。即使相机完全静止，画面也会隔帧跳一档。
+
+| 相机状态 | 本帧给 Bloom 和最终调色使用的曝光 |
+|---|---|
+| 固定曝光或固定值预览 | 立即使用指定值，回到自动时重新初始化 |
+| 首帧、切镜或历史失效 | 立即测光，以钳制后的目标初始化，空样本用安全初值 |
+| 到期更新 | 读最近有效的 A，写 B，后续读取 B，下一次更新交换角色 |
+| 两次更新之间 | 继续读取最新纹理，省去三次绘制和两张临时目标 |
+
+图构建时将同一版本交给各个使用者。多帧在途时，写入前还要等旧读者结束，双缓冲本身无法保证同步。资源依赖见 [[13_渲染架构/Render Graph|Render Graph]]。
+
+### 经过八帧就补八帧的时间
+
+令 $s=1/(\tau\ln 2)$，用以 2 为底的指数表示剩余档位误差。当目标和速率固定时，多步适应的结果只取决于总秒数。
+
+$$
+\prod_i 2^{-s\Delta t_i}=2^{-s\sum_i\Delta t_i}.
+$$
+
+等帧长下可以把速率乘间隔 $N$ 传给单步着色器。直接把混合权重 $a$ 乘 $N$ 会改变这条曲线。下面用 60 Hz、$s=3$、目标从 0 档跳到 2 档比较第八帧的结果。
+
+```python
+from math import isclose
+
+def adapt(x, target, speed, seconds):
+    return target + (x - target) * 2 ** (-speed * seconds)
+
+x = 0.0
+for _ in range(8):
+    x = adapt(x, 2, 3, 1 / 60)
+held = adapt(0, 2, 3, 8 / 60)
+assert isclose(x, held) and isclose(held, 0.48428343, abs_tol=1e-8)
+assert isclose(held, adapt(0, 2, 24, 1 / 60))
+```
+
+两种做法在第八帧都到约 0.484 档，但低频方案的前七帧仍显示 0 档。若闪光只发生在第 2 至 4 帧，测光可能完全错过。想让过渡连续，可以低频更新目标，每帧向缓存目标适应。
+
+间歇渲染的相机要按自己的上次更新时间计算秒差。第 5 帧首次更新、第 8 帧再次更新，只过了 3 帧。只在奇数帧渲染的相机甚至永远遇不到全局帧号为 8 的倍数。可按相机记录下次截止时间，暂停恢复时限制步长或重置，逐帧调试时将调度和补偿间隔一起设为 1。
+
+### 能节省多少工作
+
+间隔取 2、4、8 帧，稳定运行时分别跳过 50%、75%、87.5% 的测光。上面三次绘制的方案每 8 帧更新一次，一个周期少 21 次绘制、14 次临时目标请求和 $7×4096=28672$ 次首轮 HDR 采样。下游合成仍逐帧执行，资源池请求数也不能直接折算成显存分配次数。
+
+假设每次测光独占 0.16 ms，跳过成本忽略，平均每帧节省 $0.16×7/8=0.14$ ms。这是按假设估算的上限，实际收益需要计时。
 
 ## 验证方法
 
-下表归纳了常用 HDR 缓冲格式与曝光换算环节的数值能力及排查要点：
+1. 锁定显示曝光，改变灯光强度并还原预曝光，检查场景亮度比例。单独改变 $p$ 时，送入曲线的值应保持不变。
+2. 开启自动曝光，记录直方图、目标倍率和实际倍率。分别从亮处转向暗处、从暗处转向亮处，核对适应速度。
+3. 连续捕获至少一个测光周期，核对 1×1 纹理的写入和读取。若整体曝光稳定但光晕跳变，按 [[07_颜色与后处理/Bloom|Bloom]] 检查阈值所在的亮度尺度。
 
-| 缓冲格式 / 换算环节 | 数值特性与表达式 | 典型适用环节 | 工程边界与排查要点 |
-|---|---|---|---|
-| `R11G11B10_FLOAT` | 32 bit 无符号浮点，无 Alpha，仅支持非负值 | 常规场景颜色与带宽敏感的 Bloom 金字塔 | 负值会被截断为 0，广色域变换或负权滤波可能失真 |
-| `RGBA16F` | 64 bit 半精度浮点，带 Alpha，支持负值 | 保留负值或 Alpha 语义的滤波、色域变换与 UI 合成 | 显存与带宽翻倍，移动端需权衡 Tile Attachment 成本 |
-| 历史缓冲尺度对齐 | $H_{aligned} = H_{t-1} \cdot (p_t / p_{t-1})$ | TAA、动态 GI 与跨帧重投影后处理 | 核对乘除方向，前帧倍率为零、无效或切换相机时拒绝历史 |
-| 显示曲线曝光换算 | $C_{disp} = S_t \cdot (e_t / p_t)$ | Tone Mapping 前置缩放及 Bloom 阈值同步 | 预曝光下测光与 Bloom 阈值需保持统一尺度，避免命名误判方向 |
+[test_post.py](../examples/revision/test_post.py) 可复算时间步长不变性、历史倍率换算和非法参数拒绝。GPU 纹理切换和实际带宽需在目标平台验证。
 
-固定曝光检查线性灯光比例，再开自动曝光观察直方图、目标与适应曲线。切换相机或曝光时核对历史缩放，前帧系数为零或无效时拒绝历史。格式动态范围和GPU支持按平台核对。
+---
 
-[test_post.py](../examples/revision/test_post.py) 检查时间步长不变性、预曝光比例和零值/非有限倍率拒绝，正文换算函数通过DXC编译。实际测光直方图、引擎历史缓冲和GPU格式支持尚未运行。
-
-## 相关主题
-
-- [[07_颜色与后处理/颜色空间]]
-- [[07_颜色与后处理/Tone Mapping]]
-- [[07_颜色与后处理/Alpha表示]]
+**接着读**　[[07_颜色与后处理/Tone Mapping|色调映射]]　·　[[00_知识库说明/知识地图#曝光、颜色与后处理|回到专题自测]]
 
 ## 参考资料
 
-- [Epic：Auto Exposure，Unreal 5.6](https://dev.epicgames.com/documentation/en-us/unreal-engine/auto-exposure-in-unreal-engine?application_version=5.6)，Histogram/Basic与Pre-Exposure段。
-- [W3C：线性sRGB到XYZ转换](https://www.w3.org/TR/css-color-4/#color-conversion-code)，亮度为XYZ中的Y分量。
+- [Epic 的 Unreal 5.6 自动曝光文档](https://dev.epicgames.com/documentation/en-us/unreal-engine/auto-exposure-in-unreal-engine?application_version=5.6) 介绍 Histogram、Basic 和 Pre-Exposure。
+- [W3C 的线性 sRGB 到 XYZ 转换](https://www.w3.org/TR/css-color-4/#color-conversion-code) 给出亮度 Y 对应的矩阵系数。

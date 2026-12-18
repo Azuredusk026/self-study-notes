@@ -1,6 +1,20 @@
 # 网格数据与GPU访问
 
-网格由拓扑连接、顶点属性和索引数据共同组成。DCC 里的一个“点”进入引擎后，可能因为 UV 缝、硬边或材质边界拆成多个 GPU 顶点。
+*[[00_知识库说明/知识地图#网格与远景细节|专题与自测 · 网格与远景细节]]*
+
+一个立方体只有 8 个角。给六个面各指定一条法线，同一角就有三种朝向。常见单索引网格需要 24 条顶点记录，12 个三角形使用 36 个索引。导入后点数变多时，先选一个角看属性，就能知道哪些记录可以合并。
+
+## 从导出模型到远处的地形
+
+把立方体压扁当成铺路石，沿着顶面中线刻一道槽。先只在法线贴图上画槽，转动灯光，能看到一明一暗两条窄边。把镜头降到路面高度，让槽口对着天空，石头上沿依旧笔直。要让槽口透出天空，顶面和端面都得有顶点沿槽口下移。
+
+试着只取顶面做实验。沿宽度排左边、中线、右边三列，每列前后各一点。原来的两个三角形变成四个，若顶面属性连续，顶点记录从 4 条增到 6 条，索引从 6 个增到 12 个。把中线两点压低 4 cm，得到一条 V 形槽。若槽底两侧要保留不同法线，中线两点各要多存一份，索引数仍是 12。此时只按位置合并，槽底的硬边就会消失。
+
+几块石头可以直接建模。若整条路都要靠近才看清刻痕，[[08_几何与网格/Tessellation与位移|曲面细分与位移]] 可以先在近处补点，再采高度图。只补点时看线框，槽底依然平坦。只给原来的四个角采高度，四角又都读不到中间的凹槽。
+
+把镜头拉远，用平顶替换带槽的顶面。若槽深方向平行屏幕竖轴，垂直视场角 90°，画面高 1080 像素，10 m 深处槽口少掉约 `0.04×540/10=2.16` 像素，30 m 处只差 0.72 像素。[[08_几何与网格/LOD选择|LOD选择]] 用这类偏差决定何时换模型。整条街共用两份模型时，[[26_GPU驱动与虚拟几何/GPU-Driven Rendering|GPU 驱动渲染]] 再把每块可见的石头分给对应的绘制批次。
+
+地形可以从 [[08_几何与网格/Heightfield地形|高度场地形]] 的一排高度样本开始。把山坡导成模型后，[[08_几何与网格/网格表面权重绘制与接缝验证|网格表面权重绘制与接缝验证]] 解决跨缝铺路，[[08_几何与网格/地形转网格与移动端对照实验|地形转网格与移动端对照实验]] 比较近景材质、远景纹理和碰撞成本。
 
 ## Point、Vertex 与 Primitive
 
@@ -13,7 +27,7 @@
 
 GPU Vertex Buffer 通常没有 Houdini 这种分层。导出器要把所需属性摊平成顶点记录。在传统单索引顶点输入中，同一位置对应的法线、切线、UV或颜色不同，就需要不同顶点记录。Vertex Pulling可分别索引属性，属于另一种数据布局。当材质边界仅划分独立 Draw 且边界两侧顶点属性相同时，这些顶点仍可共享同一份顶点记录。
 
-因此引擎导入后的 Vertex Count 通常高于 DCC 显示的点数。检查资源预算时应直接以导入后的 Vertex Count 为准，避免仅参考建模软件里的面数。下面的流程图追踪了 DCC 分层几何从面角展开到 GPU 内存托管的处理过程，请重点关注顶点布局分流与环形缓冲同步两个工程决策点。
+按每条 20 B、每个索引 2 B 估算，上面的立方体占 `24×20+36×2=552 B`。误用 8 个位置来算只得到 232 B。这里还没计入缓冲对齐及其他属性流。
 
 ```mermaid
 flowchart LR
@@ -23,17 +37,18 @@ flowchart LR
     Layout -->|"Depth / Shadow / 动态位置"| Split["分离布局\n按流独立读取与更新"]
     Inter --> Order["索引与重排\n16/32 位索引 + 缓存/Overdraw 权衡"]
     Split --> Order
-    Order --> Upload["GPU Buffer 托管\n静态只读或飞行帧环形区 + Fence"]
-    Upload --> Contract["场景契约校验\nBounds、Submesh、Socket 与碰撞体"]
+    Order --> Upload["上传缓冲，按帧分配写入区间"]
+    Upload --> Contract["检查包围盒、子网格、挂点与碰撞体"]
 ```
-*Fig. 01 · 流程图：DCC 几何展开为交错或分离顶点布局、索引重排及 GPU Buffer 托管与契约校验过程。*
+*图 1 · 导出阶段决定哪些顶点可以共用，绘制阶段决定读取哪些属性。*
 
 ### 面角属性展开
 
 导出器按图元的每个面角读取最终属性，构造完整键 `(position, normal, tangent, uv, color, skin...)`。哈希表中已有相同键时复用索引，否则追加顶点记录。只以位置作为键会把UV缝和硬边错误焊接；对浮点使用容差合并则可能改变遮罩、蒙皮或边界，应先定义允许误差再量化。下面伪代码输入已完成空间转换与编码的三角形面角属性序列 `triangleCorners`，输出去重后的顶点列表 `vertices` 与索引列表 `indices`：
 
+*按完整编码属性键展开并去重面角顶点（伪代码）*
+
 ```text
-# @title: 按完整编码属性键展开并去重面角顶点 | 机制伪代码
 vertices = []; indices = []; lookup = {}
 for corner in triangleCorners:
     key = 完整的已转换、已编码顶点属性
@@ -70,8 +85,9 @@ Vertex Buffer 以固定步长保存 Position、Normal、Tangent、UV、Color、B
 
 下面的交错结构把位置、压缩法线和半精度 UV 放在一个 20 字节记录中。Input Layout 的偏移应分别为 0、12、16：
 
+*定义 20 字节交错顶点结构与编译期偏移断言（C++ 片段）*
+
 ```cpp
-// @title: 定义 20 字节交错顶点结构与编译期偏移断言 | C++ 机制片段
 struct VertexGPU
 {
     float position[3];
@@ -96,10 +112,11 @@ static_assert(sizeof(VertexGPU) == 20);
 - `glCopyBufferSubData` 在 GPU Buffer 之间复制，避免把数据读回 CPU；
 - 重新提交整个存储可以让驱动分配新后备区，避免等待仍在使用旧数据的 Draw。
 
-下面的环形写入只说明范围与同步契约。`writeOffset` 指向当前帧拥有的区间，写入字节数不能跨过分配边界：
+环形缓冲写满后需要回到开头。`writeOffset` 必须落在 GPU 已用完的区间内，整段写入都不能越界。
+
+*使用显式异步标志向环形缓冲写入动态顶点（C++ OpenGL 片段）*
 
 ```cpp
-// @title: 使用显式异步标志向环形缓冲写入动态顶点 | C++ OpenGL 机制片段
 void* dst = glMapBufferRange(
     GL_ARRAY_BUFFER, writeOffset, byteCount,
     GL_MAP_WRITE_BIT |
@@ -113,21 +130,23 @@ if (glUnmapBuffer(GL_ARRAY_BUFFER) == GL_FALSE) {
 }
 ```
 
-`GL_MAP_UNSYNCHRONIZED_BIT` 表示应用保证这段存储不被 GPU 使用；它不会替应用解决冲突。安全做法是为飞行帧划分独立区间，并用 Fence 确认区间可以复用。在采用隐式同步的更新路径中，映射长时间等待可能来自CPU申请的区域仍被GPU占用；本片段请求不做这项同步，重叠使用时可能直接损坏结果，不能用“没有等待”证明安全。使用模式提示描述预期访问，真正的分配位置和重命名策略由实现决定，不能仅凭 `STATIC` 或 `DYNAMIC` 推断性能。
+`GL_MAP_UNSYNCHRONIZED_BIT` 表示应用保证这段存储不被 GPU 使用；它不会替应用解决冲突。安全做法是为仍在处理的帧划分独立区间，并用 Fence 确认区间可以复用。在采用隐式同步的更新路径中，映射长时间等待可能来自CPU申请的区域仍被GPU占用；本片段请求不做这项同步，重叠使用时可能直接损坏结果，不能用“没有等待”证明安全。使用模式提示描述预期访问，真正的分配位置和重命名策略由实现决定，不能仅凭 `STATIC` 或 `DYNAMIC` 推断性能。
 
 | Buffer 更新与访问路径 | 适用数据特征 | 同步与冲突控制 | 主要代价与注意事项 |
 |---|---|---|---|
 | 静态初始化只读 | 创建后长期保持只读的静态网格 | 无需每帧同步 | 无法原地局部修改 |
 | `glBufferSubData` | 少量、偏移稳定的子区间更新 | 驱动隐式同步，必要时内部等待或拷贝 | 目标区仍被 GPU 读取时易引发管线停顿 |
-| `glMapBufferRange` (环形 + `UNSYNCHRONIZED`) | 每帧批量动态顶点或实例写入 | 应用划分飞行帧独立区间并用 Fence 回收 | 越界或重叠在用区会直接破坏数据，需校验映射与解映射结果 |
+| `glMapBufferRange` (环形 + `UNSYNCHRONIZED`) | 每帧批量动态顶点或实例写入 | 应用划分仍在处理的帧独立区间并用 Fence 回收 | 越界或重叠在用区会直接破坏数据，需校验映射与解映射结果 |
 | `glCopyBufferSubData` | GPU 侧跨缓冲整理或数据搬运 | 保持在设备端队列内完成同步 | 省去 CPU 回读开销，需管理源与目标缓冲区的访问屏障 |
 | 整块重提交 (Orphaning) | 整块高频替换的流式数据 | 驱动可分配新后备区解耦在用 Draw | 重命名策略与内存峰值依赖具体驱动实现 |
 
-## Post-transform Vertex Cache
+## 调整三角形顺序能省多少次顶点计算
 
 GPU 处理一个索引后，会短暂缓存 Vertex Shader 输出。如果后续三角形很快再次引用这个索引，就能复用结果。
 
-三角形重排保留拓扑，却会影响缓存命中。对透明混合、Primitive ID或原子副作用敏感的路径，还必须保留相应语义。网格优化工具会重排三角形和顶点，使空间相邻的三角形在索引序列中也尽量相邻。常见观察指标是ACMR，即每个三角形的新顶点变换次数。用容量3的LRU教学缓存处理索引[0,1,2,2,1,3]时有4次未命中、2个三角形，ACMR=2。真实GPU的复用机制与容量由硬件决定，软件LRU只能比较局部性，不能冒充计数器。
+容量为 3 的最近最少使用缓存（LRU）处理 `[0,1,2,2,1,3]` 时，前 3 次访问未命中，随后命中 2 次，最后的 3 再次未命中。平均每个三角形的未命中次数（ACMR）是 `4/2=2`。若共享边两侧的 UV 不同，索引变成 `[0,1,2,4,5,3]`，ACMR 就是 3。再怎么排序也找不回复用机会。
+
+重排只对可以共享的记录有效。先确认绘制顺序不会改变透明混合、图元编号或原子操作的结果，再用相同容量比较局部性。真实 GPU 的复用方式随硬件变化，实际调用数可用管线统计核对。
 
 顶点缓存优化与像素 Overdraw 的目标可能冲突：
 
@@ -137,10 +156,11 @@ GPU 处理一个索引后，会短暂缓存 Vertex Shader 输出。如果后续�
 
 应按实际瓶颈选择，不存在对所有 Pass 都最优的唯一顺序。
 
-下面是一段 C++ 最小参考实现，输入固定缓存容量 `cacheSize`（槽位数）与当前顶点索引 `idx`，维护 LRU 槽位队列并返回是否发生缓存未命中：
+每读一个索引 `idx`，把它移到最近使用的位置。若缓存已满，淘汰最久没用的记录。
+
+*更新固定容量 LRU 顶点缓存并返回是否未命中（C++ 示例）*
 
 ```cpp
-// @title: 更新固定容量 LRU 顶点缓存并返回是否未命中 | C++ 最小参考实现
 struct VertexCacheStats
 {
     uint32_t misses = 0;
@@ -157,10 +177,11 @@ bool AccessLruSlot(std::vector<uint32_t>& lru, size_t cacheSize, uint32_t idx)
 }
 ```
 
-确定单个顶点索引的缓存命中与淘汰规则后，遍历整份 32 位三角形索引列表 `indices` 累加未命中次数，并除以三角形总数得到 ACMR，用于横向比较不同索引重排策略的局部性：
+遍历 32 位索引列表 `indices`，把未命中总数除以三角形数，就能比较不同排序的 ACMR。
+
+*统计索引序列的 Post-transform 缓存未命中与 ACMR（C++ 示例）*
 
 ```cpp
-// @title: 统计索引序列的 Post-transform 缓存未命中与 ACMR | C++ 最小参考实现
 VertexCacheStats EvaluateLruPostTransformAcmr(
     const std::vector<uint32_t>& indices, size_t cacheSize)
 {
@@ -203,10 +224,11 @@ $$
 
 每次折叠更新邻接面和边候选，并拒绝面翻转、退化、非流形或被保护边界破坏。优先队列中的旧候选需要版本验证，不能在邻域变化后直接复用旧误差。
 
-下面是一段 C++ 机制片段，输入对称 4×4 二次误差矩阵的 10 个上三角系数 `q[10]`（按行存储 `q00..q03, q11..q13, q22..q23, q33`，长度单位平方），先检测左上 3×3 矩阵行列式，在可逆时直接求解线性系统 `Ax = -b`：
+对称矩阵只需保存上三角的 10 项，按行存为 `q00..q03, q11..q13, q22..q23, q33`。先检查左上角的 3×3 矩阵，在可逆时解 `Ax = -b`。
+
+*求值对称二次误差并在 3x3 可逆时解算最优折叠点（C++ 片段）*
 
 ```cpp
-// @title: 求值对称二次误差并在 3x3 可逆时解算最优折叠点 | C++ 机制片段
 struct Vec3 { float x, y, z; };
 
 float EvalQuadric(const float q[10], Vec3 p)
@@ -232,8 +254,9 @@ bool TrySolveLinearQem(const float q[10], Vec3& outOpt)
 
 当左上 3×3 矩阵行列式接近零（例如平坦面或单向折边缺少某一轴向约束）时，转而比较边端点 `v0`、`v1` 与中点的二次误差，返回最小误差位置与对应非负误差 `outError`：
 
+*带奇异矩阵回退的 QEM 边折叠最优位置选择器（C++ 片段）*
+
 ```cpp
-// @title: 带奇异矩阵回退的 QEM 边折叠最优位置选择器 | C++ 机制片段
 Vec3 SolveQemCollapsePosition(const float q[10], Vec3 v0, Vec3 v1, float& outError)
 {
     Vec3 opt{};
@@ -274,7 +297,7 @@ Baking 本质是从低模表面沿 Cage 或投射方向查找高模表面，再�
 - 切线空间设置与引擎不一致；
 - 镜像 UV 的切线手性处理错误。
 
-## 渲染数据与场景查询的契约
+## 模型看得见，为什么拾取不到
 
 Bounds 是剔除、LOD、流送和空间查询的基础。静态网格通常可以离线计算紧致 AABB；蒙皮、顶点位移和 GPU 程序化动画若超出导入时 Bounds，物体会在仍可见时被错误剔除。
 
@@ -291,7 +314,7 @@ Bounds 是剔除、LOD、流送和空间查询的基础。静态网格通常可�
 
 渲染数据能画对以后，还要检查它与碰撞、挂点怎样对应。Pivot 决定放置基准，Bounds 决定剔除，Socket 提供挂接变换。它们一旦使用了不同单位或空间，画面可能正常，挂接和查询却会偏移。因此导入器要把这些数据一起转换，再用一个带挂点和碰撞体的简单资产核对。
 
-### 程序化输入的属性契约
+### Houdini 导出时保留哪些属性
 
 Houdini节点网络以几何与属性构成可重复的数据流。可交付的HDA应明确：
 
@@ -303,7 +326,7 @@ Houdini节点网络以几何与属性构成可重复的数据流。可交付的H
 
 尽量用 Group、Attribute 和参数表达选择，避免依赖一次手工 Edit 的硬编码点号。拓扑变化后，点号会改变，后续节点就可能选错对象。
 
-## 检查方法
+## 从导入器追到一次绘制
 
 - 在引擎导入器查看实际 Vertex/Index Count、Submesh 和 Index Format。
 - 用 Frame Debugger 或 RenderDoc 检查绑定的 Buffer、Stride 和 Vertex Input。
@@ -311,18 +334,20 @@ Houdini节点网络以几何与属性构成可重复的数据流。可交付的H
 - 对比简化前后的面数之余，还应检查剪影、法线、UV、蒙皮和碰撞。
 - 用固定摄像机捕获不同 LOD，做差分图和 GPU 时间对照。
 
-CPU参考`flatten_corners`、`cache_misses`和`quadric_error`分别检查UV缝拆分、LRU计数与平面平方误差，见 [reference.py](../examples/revision_06_08/reference.py)，运行 `python -B 知识库/examples/revision_06_08/test_reference.py`。这些模型未执行网格简化器、C++布局编译、OpenGL映射或GPU捕获。
+CPU参考`flatten_corners`、`cache_misses`和`quadric_error`分别检查UV缝拆分、LRU计数与平面平方误差，见 [reference.py](../examples/revision_06_08/reference.py)，运行 `python -B 知识库/examples/revision_06_08/test_reference.py`。显存布局和同步问题还要结合实际绘制检查。
 
 ## 相关主题
 
-- [[04_光照模型与PBR/法线贴图]]、[[04_光照模型与PBR/IBL]]、[[04_光照模型与PBR/Cubemap环境采样]]
-- [[13_渲染架构/Draw Call与合批]]
-- [[14_性能分析与优化/帧瓶颈诊断]]
-- [[15_资产与工具管线/资产构建与发布]]
+**接着读**　[[08_几何与网格/LOD选择|选择细节层级]]　·　[[00_知识库说明/知识地图#网格与远景细节|回到专题自测]]
+
+- [[04_光照模型与PBR/法线贴图|法线贴图]]、[[04_光照模型与PBR/IBL|IBL]]、[[04_光照模型与PBR/Cubemap环境采样|Cubemap环境采样]]
+- [[13_渲染架构/Draw Call与合批|Draw Call与合批]]
+- [[14_性能分析与优化/帧瓶颈诊断|帧瓶颈诊断]]
+- [[15_资产与工具管线/资产构建与发布|资产构建与发布]]
 
 ## 参考资料
 
-- [SideFX，Geometry attributes](https://www.sidefx.com/docs/houdini/model/attributes.html)：2026-10-22核读Houdini22.0的Geometry components和Attribute precedence。
-- [Garland与Heckbert，Surface Simplification Using Quadric Error Metrics](https://www.cs.cmu.edu/~garland/Papers/quadrics.pdf)：2026-10-22核读1997论文第4节、公式(1)及奇异矩阵回退；本文两平面反例独立复算。
+- [SideFX，Geometry attributes](https://www.sidefx.com/docs/houdini/model/attributes.html)：Houdini22.0的Geometry components和Attribute precedence。
+- [Garland与Heckbert，Surface Simplification Using Quadric Error Metrics](https://www.cs.cmu.edu/~garland/Papers/quadrics.pdf)：1997论文第4节、公式(1)及奇异矩阵回退；本文两平面反例独立复算。
 - [Khronos glMapBufferRange](https://github.com/KhronosGroup/OpenGL-Refpages/blob/main/gl4/glMapBufferRange.xml)：写入、Invalidate与Unsynchronized的调用约束；应用负责避免重叠GPU使用。
 - [MikkTSpace源代码](https://github.com/mmikk/MikkTSpace)：切线空间生成实现入口，具体导出器应固定采用版本。
