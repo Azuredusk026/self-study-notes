@@ -2,9 +2,16 @@
 
 *[[00_知识库说明/知识地图#着色器与绘制状态|着色器与绘制状态专题]]　·　入门读 [[03_Shader编程/Shader接口与数据流|着色器接口与数据流]]*
 
-用 `glBufferSubData` 改了三个顶点的位置，调用没有报错，三角形却留在原地。上传时改的是哪块缓冲？绘制时又从哪块缓冲取顶点？在 OpenGL 里，这两个问题要看不同的状态。
+用 `glBufferSubData` 改了三个顶点的位置，调用没有报错，三角形却留在原地。上传时改的是哪块缓冲？绘制时又从哪块缓冲取顶点？在 OpenGL 里，这两个问题要看不同的状态——上传看的是当前上下文里那个全局的 `GL_ARRAY_BUFFER` 绑定点，绘制看的是当前 VAO 里被 `glVertexAttribPointer` 当时记下来的那条引用。两者可能指向完全不同的缓冲对象，而 API 不会有任何抱怨。
 
-缓冲对象保存字节，绑定点让命令找到对象。**顶点数组对象**（VAO）还会记下每个顶点属性从哪里取数。先把这三者分清，切换对象时就能推断下一次绘制会读到什么。
+缓冲对象保存字节，绑定点让命令找到对象。**顶点数组对象**（VAO，Vertex Array Object）还会记下每个顶点属性从哪里取数。先把这三者分清，切换对象时就能推断下一次绘制会读到什么。本文的约定是：所有偏移与步长以字节为单位；示例在 OpenGL 3.3 核心上下文下运行，容器对象（VAO、FBO）不可跨共享上下文共享，缓冲对象的数据可以共享但绑定点属于各上下文自己；像素坐标以左下角为原点，与 OpenGL 的窗口坐标一致。
+
+从"为什么改了数据却看不见"这一个现象出发，下面依据的观察点是：
+
+1. **`glBufferSubData` 明明写进去了，三角形却在原地**：`GL_ARRAY_BUFFER` 是上下文级全局绑定，而属性 0 的取数来源在 VAO 里，这两条线索分开走。
+2. **同样的数据、不同的 VAO**：索引缓冲为什么与位置属性归属同一容器，切换 VAO 会同时换掉索引和顶点两个来源。
+3. **`glDrawElements` 最后一个参数到底是不是"起点"**：它其实是字节偏移，填 2 而不是 6 会读出 `[1,2,2]`，三角形面积归零。
+4. **为什么 API 不报错**：合法的状态组合不会触发错误回调，只能主动把程序、帧缓冲、VAO、缓冲与属性绑定点逐项抓下来比对。
 
 ## OpenGL 状态机与对象
 
@@ -17,6 +24,7 @@ OpenGL 上下文保存当前程序、Vertex Array、Framebuffer、纹理单元�
 在 OpenGL 3.3 核心上下文中，`positions` 保存三个紧密排列的 `float3`，共 36 字节。调用 `glVertexAttribPointer` 时，VAO 将当时绑定的缓冲与属性 0 关联起来。
 
 ```cpp
+// @title: VAO 捕获属性缓冲 | 改绑 otherBuffer 后属性 0 仍读 positions
 // vao、positions、otherBuffer 已创建；positions 含紧密排列的 float3 (stride = 12 字节)
 glBindVertexArray(vao);
 glBindBuffer(GL_ARRAY_BUFFER, positions);
@@ -61,7 +69,7 @@ flowchart LR
 
 拿 [[02_GPU与光栅化管线/渲染帧流程|8 × 8 的三角形]] 做一次区分。让顶点着色器给输入位置补上 $w=1$，关掉深度测试，把片元颜色固定成白色。原缓冲里的第三个点在左上角，新缓冲只把它降到左边中点。选左下为原点的像素中心 $(0.5,6.5)$，它只被旧三角形覆盖。
 
-每次先清成黑色。仅切换当前数组缓冲，画完那里仍白。保持新缓冲绑定，在同一 VAO 上重新指定位置属性的指针，再画才变黑。这样只需检查一个像素，就能区分“更新了缓冲内容”和“改变了顶点来源”。若这一步已经符合预期，再恢复矩阵与纹理。
+每次先清成黑色。仅切换当前数组缓冲，画完那里仍白。保持新缓冲绑定，在同一 VAO 上重新指定位置属性的指针，再画才变黑。这样只需检查一个像素，就能区分"更新了缓冲内容"和"改变了顶点来源"。若这一步已经符合预期，再恢复矩阵与纹理。
 
 再给同一个 VAO 绑定索引缓冲。`glDrawElements` 的最后一个参数在这里表示**字节偏移**，从索引缓冲开头量到第一个待读的索引。假设缓冲按 `GL_UNSIGNED_SHORT` 存着 `[0,1,2,2,1,0]`，要单独画后三项，起点就要越过 $3×2=6$ 字节。
 
@@ -72,6 +80,7 @@ flowchart LR
 要复现开头的问题，先记录程序、帧缓冲和当前缓冲绑定，再单独记录属性 0 引用的缓冲与步长。
 
 ```cpp
+// @title: 绘制前状态快照结构 | 全局绑定点与 VAO 内部槽位分开记
 struct DrawBindingSnapshot {
     GLint program = 0;
     GLint drawFbo = 0;
@@ -88,6 +97,7 @@ struct DrawBindingSnapshot {
 在核心上下文里，先确认有 VAO 绑定，再查询它的属性。若 `GL_ARRAY_BUFFER_BINDING` 与属性 0 的缓冲不同，就能解释为什么上传没有改变这次绘制。
 
 ```cpp
+// @title: 抓取当前绘制绑定 | 先查当前 VAO，再查其属性槽
 DrawBindingSnapshot CaptureDrawBindingState(GLuint attribIndex) {
     DrawBindingSnapshot s{};
     glGetIntegerv(GL_CURRENT_PROGRAM, &s.program);
@@ -110,6 +120,7 @@ DrawBindingSnapshot CaptureDrawBindingState(GLuint attribIndex) {
 使用 GLFW 创建并激活上下文、加载函数入口后，可以查询实际版本。核心版本达到 4.3 或提供 `GL_KHR_debug` 时，注册回调能帮助发现非法状态。合法地更新了另一块缓冲通常不会触发错误，仍要看上面的绑定值。
 
 ```cpp
+// @title: 查询版本并注册调试回调 | 合法但错误的状态组合不会被报出来
 GLint major = 0, minor = 0;
 glGetIntegerv(GL_MAJOR_VERSION, &major);
 glGetIntegerv(GL_MINOR_VERSION, &minor);
@@ -140,3 +151,5 @@ if (hasDebugOutput) {
 - [OpenGL 4.6 Core规范](https://registry.khronos.org/OpenGL/specs/gl/glspec46.core.pdf)
 - [Khronos glVertexAttribPointer规范源文件](https://github.com/KhronosGroup/OpenGL-Refpages/blob/main/gl4/glVertexAttribPointer.xml)
 - [Khronos glDebugMessageCallback](https://registry.khronos.org/OpenGL-Refpages/gl4/html/glDebugMessageCallback.xhtml)
+- [Fabian Giesen: A trip through the Graphics Pipeline](https://fgiesen.wordpress.com/2011/07/09/a-trip-through-the-graphics-pipeline-2011-index/) 从驱动与硬件角度说明顶点拉取器如何使用这些状态。
+- [从零开始软光栅04.在MVP之后 | 裁剪、三角形光栅化与深度测试](https://zhuanlan.zhihu.com/p/574019773) 对照理解顶点来源确定后，属性如何进入裁剪与光栅化。

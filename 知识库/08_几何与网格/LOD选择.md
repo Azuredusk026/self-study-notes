@@ -2,7 +2,15 @@
 
 *[[00_知识库说明/知识地图#网格与远景细节|网格与远景细节专题]]　·　入门读 [[08_几何与网格/网格数据与GPU访问|网格数据与 GPU 访问]]*
 
-一座 20 m 高的楼和一根 2 m 高的路灯离镜头一样远。灯杆已经细到几个像素，楼顶缺一截仍然看得出来。选择**细节层级**（LOD）时先估算能看见多大的误差，再决定何时切换、切到哪份已加载的模型。
+城市里成百上千栋楼、路灯、行道树同时进入视野，全部按最高精度画是不可能的：几何、材质、骨骼动画、阴影每一项预算都会被撑破。**细节层级**（LOD）就是这套预算的分配器——把每份资产按屏幕贡献分成若干精度，让远处的物体自动降到便宜的版本。难的是"什么时候切"：切早了画面跳变，切晚了白花钱。一座 20 m 高的楼和一根 2 m 高的路灯离镜头一样远。灯杆已经细到几个像素，楼顶缺一截仍然看得出来。选择**细节层级**（LOD）时先估算能看见多大的误差，再决定何时切换、切到哪份已加载的模型。
+
+先把比较前提写清：所有距离、误差以米计，视口高度以像素计，垂直视场角 `θ` 以弧度计；屏幕占比与分辨率的换算只用输出高度 `H`；指数计算口径统一为引擎惯用的"包围体近似屏幕高度占比 `screenFraction`"。顺着从"该切到哪一级"到"资源还没到怎么办"这条主线，会依次出现五个问题：
+
+1. **同样是 10 m 外的两个物体，为什么楼比灯更晚降级**：只看世界距离会同时忽略物体尺寸和 FOV。
+2. **简化误差 0.04 m 时，多远才能换低模**：把米制误差投影成屏幕像素误差，反推切换距离。
+3. **镜头在阈值附近来回挪，模型一秒跳十次**：硬切换只画一级，靠滞回给进入和退出设不同阈值。
+4. **切换时轮廓突然对不上、两层叠在一起发亮**：交叉淡化要两层共用同一份屏幕噪声。
+5. **细模型迟到一帧，之后长期低一级显示**：把"希望画的层级"和"实际画的层级"分开存。
 
 ## 以屏幕占比决定 LOD
 
@@ -25,6 +33,7 @@ h是近似平行于屏幕竖轴的世界高度，z是正的视空间轴向深度
 *定义 LOD 投影指标并判定近平面强制高模条件（C++ 示例）*
 
 ```cpp
+// @title: LOD 投影指标 | 相机进球或跨近平面时强制最高细节
 struct LodProjectionMetrics
 {
     float screenFraction;   // 包围体近似屏幕高度占比
@@ -49,6 +58,7 @@ bool ComputeAxialDepthOrForceHighLod(
 *按视空间轴向深度计算屏幕占比与像素简化误差（C++ 示例）*
 
 ```cpp
+// @title: 屏幕占比与像素误差 | 两式共用同一分母，便于反推切换距离
 LodProjectionMetrics EvaluateLodScreenMetrics(
     const float centerWS[3], float radiusMeters, float meshErrorMeters,
     const float camPosWS[3], const float camForwardWS[3],
@@ -71,6 +81,8 @@ LodProjectionMetrics EvaluateLodScreenMetrics(
 
 ## 降一级可以省掉哪些工作
 
+距离算清楚了，还要知道"降级"具体能省什么。LOD 不只是减面，它是一揽子预算调整。
+
 LOD 策略同时覆盖几何、材质、动画与着色多项预算：
 
 - 减少轮廓影响较小的边和内部结构；
@@ -83,6 +95,8 @@ LOD 策略同时覆盖几何、材质、动画与着色多项预算：
 植被远景应优先保留主干和树冠轮廓。可按枝干层级裁减末级小枝，再与整体简化比较轮廓和时域稳定性；随机删面容易引入不规则闪烁，时域稳定性较差。裁叶后可略微放大保留叶簇，补偿视觉密度。
 
 ## 镜头在阈值附近来回移动怎么办
+
+知道该降哪些工作了，剩下的就是"什么时候真的切"。最朴素的实现是一过阈值立刻换模型，问题是镜头会在阈值附近来回。
 
 硬切换只画一级。镜头靠近时若屋檐突然跳了一下，需要处理两级的轮廓差。
 
@@ -101,6 +115,7 @@ LOD 策略同时覆盖几何、材质、动画与着色多项预算：
 *用统一屏幕梯度噪声执行 LOD 互补 Dither 裁剪（HLSL 片段）*
 
 ```hlsl
+// @title: 互补 Dither 裁剪 | 新旧两级共用同一噪声，等号归新层
 float InterleavedGradientNoise01(float2 pixelPos)
 {
     float3 magic = float3(0.06711056, 0.00583715, 52.9829189);
@@ -137,6 +152,8 @@ void ClipLodDitherCrossFade(float2 pixelPos, float fadeProgress, bool isIncoming
 
 ## 几何与材质细节同步
 
+过渡本身平滑了，材质细节如果没跟着降，画面仍会互相打架。
+
 几何变少时，材质细节也应随之预过滤。否则远距离会出现：
 
 - 高频 Normal Map 闪烁；
@@ -159,6 +176,8 @@ void ClipLodDitherCrossFade(float2 pixelPos, float fadeProgress, bool isIncoming
 同一 LOD 方案在 1080p 手机、4K PC 和 VR 双眼中产生的屏幕误差不同。最终阈值应纳入平台质量档配置，由引擎按目标设备动态读取，脱离单一 DCC 导出预设的硬编码。
 
 ## 带滞回的 LOD 选择
+
+预算配好，最后落到状态机。这里最容易留下"看不见但一直存在"的错误：状态写回了临时结果。
 
 可以分别记录期望层级、当前显示层级和正在加载的层级。前者反复变化时查阈值，只有显示滞后时查流送。
 
@@ -187,6 +206,7 @@ flowchart TD
 *带滞回阈值与瞬移跨级步进的 LOD 选择（C++ 示例）*
 
 ```cpp
+// @title: 滞回选择 + 跨级步进 | 两个 while 覆盖双向边界与瞬移
 int SelectLod(float screenFraction, int currentLod,
               Span<float> enterLower, float hysteresis)
 {
@@ -228,6 +248,13 @@ drawn = next(level for level in range(wanted, 3) if level in resident)
 
 CPU参考`select_lod`覆盖滞回双向边界与跨多级跳变，见 [reference.py](../examples/revision_06_08/reference.py)，运行 `python -B 知识库/examples/revision_06_08/test_reference.py`。实际切换时还要观察加载延迟和双层绘制的耗时。
 
+---
+
+**试一试**　镜头停在一个物体的阈值附近轻微晃动，画面里轮廓一直闪。先动哪两个参数？
+
+> [!question]- 展开看推理
+> 先查是否缺少滞回：给进入和退出设不同阈值，把两者的差当作抖动带宽。若已有滞回仍在闪，再查阈值是否贴得太近、过渡区间是否把两层同时画出，并记录每秒切换次数。
+
 ## 相关主题
 
 **按问题选读**　[[08_几何与网格/Tessellation与位移|近处增加真实起伏]] · [[26_GPU驱动与虚拟几何/GPU-Driven Rendering|大量实例和虚拟几何]]　·　[[00_知识库说明/知识地图#网格与远景细节|专题自测]]
@@ -242,4 +269,6 @@ CPU参考`select_lod`覆盖滞回双向边界与跨多级跳变，见 [reference
 ## 参考资料
 
 - [Unity 6.0，LOD Group](https://docs.unity3d.com/6000.0/Documentation/Manual/class-LODGroup.html)：LOD Group selection bar与Transitioning between LOD levels，屏幕高度比例和双层绘制。
+- [UE5渲染技术简介：Nanite篇](https://zhuanlan.zhihu.com/p/382687738)：虚拟化几何下的屏幕误差与细节选择，与离散 LOD 对照阅读。
+- [Unity实现移动平台超大地形RVT](https://zhuanlan.zhihu.com/p/300731406)：大场景按距离分级加载与阈值配置实践。
 - 本文投影比例由透视投影推导，滞回模型由CPU边界例验证；简化误差来源见[[08_几何与网格/网格数据与GPU访问|网格数据与GPU访问]]。

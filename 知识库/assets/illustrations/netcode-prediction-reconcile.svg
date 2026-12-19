@@ -1,0 +1,42 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 356" width="960" height="356" role="img" aria-labelledby="fg5">
+<title id="fg5">客户端预测权威快照重放与显示层指数平滑纠偏对比</title>
+<defs>
+  <marker id="nArrB" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#2c5b78"/></marker>
+  <marker id="nArrR" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#9e4736"/></marker>
+</defs>
+<rect width="960" height="356" fill="#fbf9f4"/>
+<g font-family="Microsoft YaHei, PingFang SC, Noto Sans CJK SC, sans-serif">
+<text x="252" y="36" text-anchor="middle" fill="#1c1c1c" font-size="15.5" font-weight="600">权威和解（Reconciliation）：回退至确认点并重放未确认输入</text>
+<text x="720" y="36" text-anchor="middle" fill="#1c1c1c" font-size="15.5" font-weight="600">误差消除：逻辑坐标瞬时归位 vs 表现层偏移平滑衰减</text>
+<rect x="28" y="54" width="448" height="254" fill="#f4f0e6" stroke="#bfb8a8" stroke-width="1.2" rx="5"/>
+<line x1="68" y1="112" x2="442" y2="112" stroke="#2c5b78" stroke-width="2" marker-end="url(#nArrB)"/>
+<line x1="68" y1="214" x2="442" y2="214" stroke="#9e4736" stroke-width="2" marker-end="url(#nArrR)"/>
+<text x="68" y="96" fill="#2c5b78" font-size="12" font-weight="600">客户端本地预测时间轴</text>
+<text x="68" y="238" fill="#9e4736" font-size="12" font-weight="600">服务端权威模拟时间轴</text>
+<circle cx="104" cy="112" r="4.8" fill="#2c5b78"/><text x="104" y="130" text-anchor="middle" fill="#2c5b78" font-size="11">#16</text>
+<circle cx="176" cy="112" r="4.8" fill="#2c5b78"/><text x="176" y="130" text-anchor="middle" fill="#2c5b78" font-size="11">#17</text>
+<circle cx="248" cy="112" r="4.8" fill="#2c5b78"/><text x="248" y="130" text-anchor="middle" fill="#2c5b78" font-size="11">#18</text>
+<line x1="104" y1="116" x2="188" y2="210" stroke="#7d7669" stroke-width="1.2" stroke-dasharray="3 2" marker-end="url(#nArrR)"/>
+<circle cx="192" cy="214" r="5.2" fill="#9e4736"/>
+<text x="192" y="256" text-anchor="middle" fill="#9e4736" font-size="11" font-weight="600">权威确认 ack=16 (8 m)</text>
+<line x1="196" y1="209" x2="312" y2="118" stroke="#9e4736" stroke-width="1.8" marker-end="url(#nArrR)"/>
+<circle cx="316" cy="112" r="5.8" fill="#b9964d" stroke="#1c1c1c" stroke-width="1.3"/>
+<rect x="256" y="142" width="198" height="48" rx="4" fill="#fbf9f4" stroke="#2c5b78" stroke-width="1.3"/>
+<text x="355" y="160" text-anchor="middle" fill="#2c5b78" font-size="11" font-weight="600">收到 ack=16：逻辑状态回载 8 m</text>
+<text x="355" y="178" text-anchor="middle" fill="#1c1c1c" font-size="11">同帧按序重放未确认 #17 → #18</text>
+<text x="252" y="288" text-anchor="middle" fill="#5b564d" font-size="11.5">逐条重跑 Simulate 保住中途撞 10m 墙再退回 9m 的非线性碰撞</text>
+<text x="252" y="334" text-anchor="middle" fill="#5b564d" font-size="12.5">重放只改本地预测状态，绝不向网络重发新的射击事件</text>
+<rect x="500" y="54" width="432" height="254" fill="#f4f0e6" stroke="#bfb8a8" stroke-width="1.2" rx="5"/>
+<line x1="544" y1="262" x2="896" y2="262" stroke="#766f63" stroke-width="1.3"/>
+<line x1="544" y1="262" x2="544" y2="86" stroke="#766f63" stroke-width="1.3"/>
+<text x="894" y="280" text-anchor="end" fill="#5b564d" font-size="11">渲染帧时间 t</text>
+<text x="536" y="96" text-anchor="end" fill="#5b564d" font-size="11">位置 X</text>
+<line x1="668" y1="86" x2="668" y2="262" stroke="#9e4736" stroke-width="1.3" stroke-dasharray="4 3"/>
+<text x="668" y="80" text-anchor="middle" fill="#9e4736" font-size="11" font-weight="600">快照纠偏时刻</text>
+<polyline points="556,222 668,166 668,116 878,94" fill="none" stroke="#9e4736" stroke-width="2.2" stroke-dasharray="5 3"/>
+<text x="912" y="128" text-anchor="end" fill="#9e4736" font-size="11.5" font-weight="600">逻辑位置（立即跳正，保后续物理）</text>
+<path d="M 556 222 L 668 166 C 708 136, 764 108, 878 94" fill="none" stroke="#2c5b78" stroke-width="3"/>
+<text x="912" y="182" text-anchor="end" fill="#2c5b78" font-size="11.5" font-weight="600">显示位置 = 逻辑位置 + 衰减偏移</text>
+<text x="912" y="200" text-anchor="end" fill="#5b564d" font-size="11">offset *= pow(0.5, dt / halfLife)</text>
+<text x="716" y="334" text-anchor="middle" fill="#5b564d" font-size="12.5">若超出大距离传送阈值则直接归零偏移，避免角色穿墙滑行</text>
+</g></svg>

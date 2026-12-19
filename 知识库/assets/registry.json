@@ -221,6 +221,176 @@
       "caption": "两侧视锥均由参考投影矩阵反投影绘出。右图将近裁剪面贴合到 B 门平面，门后障碍物落在 z_c < 0 一侧被硬件直接裁剪。",
       "reusable": true,
       "verification_status": "由 examples/portal/reference.py 斜视锥矩阵反投影生成；非引擎实机截图"
+    },
+    {
+      "asset_id": "spatial-mvp-frustum",
+      "kind": "deterministic-diagram",
+      "local_path": "illustrations/spatial-mvp-frustum.svg",
+      "sha256": "89a0a8ac04a016a69267485795424ce66330064fddfb9032ef8633e12d7f39b7",
+      "author": "本知识库",
+      "source_url": null,
+      "license": "本仓库自制资产，未单独声明许可证",
+      "publication_status": "adopted",
+      "article_usage": [
+        "01_数学与采样/空间变换"
+      ],
+      "section_usage": "观察矩阵与透视投影",
+      "caption": "左图展示观察变换将倾斜相机连同世界布景搬回标准原点的逆向转置关系，右图对比齐次空间 z_c = 0 近面裁剪与除法后比例。",
+      "reusable": true,
+      "verification_status": "由 examples/batch1_foundations/reference.py 几何计算生成；非引擎实机截图"
+    },
+    {
+      "asset_id": "rotation-slerp-gimbal",
+      "kind": "deterministic-diagram",
+      "local_path": "illustrations/rotation-slerp-gimbal.svg",
+      "sha256": "6d57862bf112950d46dbd90232e517f3f6b2d657d6e21618430b06e5d180b882",
+      "author": "本知识库",
+      "source_url": null,
+      "license": "本仓库自制资产，未单独声明许可证",
+      "publication_status": "adopted",
+      "article_usage": [
+        "01_数学与采样/旋转表示与插值"
+      ],
+      "section_usage": "单位四元数与球面插值",
+      "caption": "左图展示俯仰角 90° 时外环偏航与内环滚转共轴锁死；右图对比四元数未对齐符号时的反向长弧，以及 Slerp 等弧步长与 Nlerp 弦投影。",
+      "reusable": true,
+      "verification_status": "由 examples/batch1_foundations/reference.py 几何计算生成；非引擎实机截图"
+    },
+    {
+      "asset_id": "frame-pipeline-timeline",
+      "kind": "deterministic-diagram",
+      "local_path": "illustrations/frame-pipeline-timeline.svg",
+      "sha256": "3c45524016876a2bd9de51d7ff88036b247b01afab7f44899ddee318c10e2e83",
+      "author": "本知识库",
+      "source_url": null,
+      "license": "本仓库自制资产，未单独声明许可证",
+      "publication_status": "adopted",
+      "article_usage": [
+        "02_GPU与光栅化管线/渲染帧流程"
+      ],
+      "section_usage": "从按下鼠标到像素发光的四棒流水线",
+      "caption": "左图展示帧 N 与 N+1 在四级泳道上的并行吞吐与单次鼠标输入约 25 ms 的端到端延迟；右图展示 8×8 微型视口上的覆盖与深度覆写。",
+      "reusable": true,
+      "verification_status": "由 examples/batch1_foundations/reference.py 确定性生成；非硬件实测截图"
+    },
+    {
+      "asset_id": "raster-perspective-quad",
+      "kind": "cpu-reference-result",
+      "local_path": "illustrations/raster-perspective-quad.svg",
+      "sha256": "8e62bcae45195a968025313ef2b13d0cbf50d569d4319924baaf2c4f3306db17",
+      "author": "本知识库",
+      "source_url": null,
+      "license": "本仓库自制资产，未单独声明许可证",
+      "publication_status": "adopted",
+      "article_usage": [
+        "02_GPU与光栅化管线/光栅化与属性插值"
+      ],
+      "section_usage": "透视校正插值",
+      "caption": "左图为 Top-Left 共享斜边归属与 2×2 Pixel Quad 辅助线程示意；中、右两图由软光栅参考函数逐像素计算，对比屏幕线性插值的对角弯折与透视校正结果。",
+      "reusable": true,
+      "verification_status": "由 examples/batch1_foundations/reference.py 软光栅逐像素计算生成；非GPU截图"
+    },
+    {
+      "asset_id": "visibility-msaa-earlyz",
+      "kind": "deterministic-diagram",
+      "local_path": "illustrations/visibility-msaa-earlyz.svg",
+      "sha256": "e29686c8ceb5a4af730e5b6c9ae6f07d57f28dca760743dab2a44cd97d436906",
+      "author": "本知识库",
+      "source_url": null,
+      "license": "本仓库自制资产，未单独声明许可证",
+      "publication_status": "adopted",
+      "article_usage": [
+        "02_GPU与光栅化管线/光栅化可见性"
+      ],
+      "section_usage": "多重采样：像素中心着色一次，子样本各自测深度",
+      "caption": "左图展示 4× MSAA 矮墙边缘像素内单次着色、4 个子样本独立深度/模板测试与 Resolve 灰度合成；右图对比 Early-Z 快速剔除与 Late-Z 回退路径。",
+      "reusable": true,
+      "verification_status": "由 examples/batch1_foundations/reference.py 确定性生成；非GPU捕获截图"
+    },
+    {
+      "asset_id": "brdf-ggx-lobes",
+      "kind": "deterministic-diagram",
+      "local_path": "illustrations/brdf-ggx-lobes.svg",
+      "sha256": "c3ce47a4f027a501978cc54af74297056f887807eb53e1e9b3cb6e94a80a7c11",
+      "author": "本知识库",
+      "source_url": null,
+      "license": "本仓库自制资产，未单独声明许可证",
+      "publication_status": "adopted",
+      "article_usage": [
+        "04_光照模型与PBR/BRDF与微表面模型"
+      ],
+      "section_usage": "表面反射模型",
+      "caption": "左图按真实 GGX 公式绘出不同粗糙度的长尾法线分布与 Blinn-Phong 对比；右图展示 V 型凹槽掩蔽与二次反弹逃逸光。",
+      "reusable": true,
+      "verification_status": "由 examples/flagship_diagrams/reference.py 曲线采样生成；非引擎截图"
+    },
+    {
+      "asset_id": "shadow-acne-pcss",
+      "kind": "deterministic-diagram",
+      "local_path": "illustrations/shadow-acne-pcss.svg",
+      "sha256": "c8c4858c2056d002a4eafa9400137ac1701a56bfc84a1f9852260cd9844b4b81",
+      "author": "本知识库",
+      "source_url": null,
+      "license": "本仓库自制资产，未单独声明许可证",
+      "publication_status": "adopted",
+      "article_usage": [
+        "05_光照阴影与GI/Shadow Map"
+      ],
+      "section_usage": "Shadow Map 流程",
+      "caption": "左图对比离散深度阶梯导致的斜面自阴影条纹与过度偏置造成的柱脚脱节；右图展示 PCSS 相似三角形半影宽度关系。",
+      "reusable": true,
+      "verification_status": "由 examples/flagship_diagrams/reference.py 几何计算生成；非引擎截图"
+    },
+    {
+      "asset_id": "taa-neighborhood-clamp",
+      "kind": "deterministic-diagram",
+      "local_path": "illustrations/taa-neighborhood-clamp.svg",
+      "sha256": "bdb82460bff8ea69d7ba724e7dde714fb535dbac23667290e39fb55d1c7dd115",
+      "author": "本知识库",
+      "source_url": null,
+      "license": "本仓库自制资产，未单独声明许可证",
+      "publication_status": "adopted",
+      "article_usage": [
+        "02_GPU与光栅化管线/时域历史校验"
+      ],
+      "section_usage": "历史校验",
+      "caption": "左图展示新露出的草地反投命中上一帧角色衣服触发深度拒绝；右图对比邻域颜色盒独立 Clamp 撞角与向盒心 Clip 截断。",
+      "reusable": true,
+      "verification_status": "由 examples/flagship_diagrams/reference.py 几何计算生成；非引擎截图"
+    },
+    {
+      "asset_id": "rendergraph-lifetime-aliasing",
+      "kind": "deterministic-diagram",
+      "local_path": "illustrations/rendergraph-lifetime-aliasing.svg",
+      "sha256": "5b5d97e5408642da98d37ccddf44c6a2c3af8a2b97352e1ffb7159f20c85c432",
+      "author": "本知识库",
+      "source_url": null,
+      "license": "本仓库自制资产，未单独声明许可证",
+      "publication_status": "adopted",
+      "article_usage": [
+        "13_渲染架构/Render Graph"
+      ],
+      "section_usage": "声明与执行",
+      "caption": "编译后在拓扑执行序号上统计逻辑资源闭区间寿命，不相交区间共享同一块物理内存堆。",
+      "reusable": true,
+      "verification_status": "由 examples/flagship_diagrams/reference.py 确定性生成；非捕获截图"
+    },
+    {
+      "asset_id": "netcode-prediction-reconcile",
+      "kind": "deterministic-diagram",
+      "local_path": "illustrations/netcode-prediction-reconcile.svg",
+      "sha256": "0a828d3e0b201ef71b1bff320756073a12bc9d482d2e267238584399091ebc6c",
+      "author": "本知识库",
+      "source_url": null,
+      "license": "本仓库自制资产，未单独声明许可证",
+      "publication_status": "adopted",
+      "article_usage": [
+        "21_游戏网络/客户端预测"
+      ],
+      "section_usage": "输入步与状态边界",
+      "caption": "左图展示收到权威快照后回载确认点并按序重放未确认输入；右图对比逻辑坐标瞬时归位与显示偏移指数平滑衰减。",
+      "reusable": true,
+      "verification_status": "由 examples/flagship_diagrams/reference.py 确定性生成；非实测截图"
     }
   ],
   "source_candidates": [

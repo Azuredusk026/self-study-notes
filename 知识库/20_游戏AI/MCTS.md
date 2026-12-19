@@ -2,15 +2,17 @@
 
 *[[00_知识库说明/知识地图#游戏 AI 如何选择行动|游戏 AI 如何选择行动专题]]　·　入门读 [[20_游戏AI/游戏AI决策模型|游戏 AI 决策模型]]*
 
-**蒙特卡洛树搜索**（MCTS）用有限次试局估计动作的价值。对手也会尽力获胜，因此选择分支时要分清当前轮到谁。
+棋牌和回合制对局里，AI 常常要在没有全局评估函数的前提下决定下一步怎么走。**蒙特卡洛树搜索**（MCTS）的答案是只做有限次**试局**（rollout / simulation），把每局的胜负统计回写进树，再用探索与利用的权衡决定下一次试局往哪钻。听起来简单，实际第一个坑却是视角：对手也会尽力获胜，如果搜索在对手回合依然挑对先手最有利的分支，AI 就会高估那些“只靠对手失误才赢”的走法，然后被真人玩家一眼看穿。
 
-例如桌上有 4 颗石子，双方轮流拿走 1 颗或 2 颗，拿走最后一颗的人获胜。先手若拿 2 颗，对手可以一次拿完。
+全文统一约定：收益始终存成**根玩家**（root player）视角，获胜为 +1、失败为 −1；节点保存剩余石子数、下一位行动者、父边动作、访问次数 $N$ 与累计收益 $W$；搜索在独立状态副本上运行，与真实游戏世界隔离；每轮迭代依次做选择、扩展、模拟、回传四步，且只有拿到完整终局收益才允许回传。示例取自一个可以穷举的取石游戏：桌上有 4 颗石子，双方轮流拿走 1 颗或 2 颗，拿走最后一颗的人获胜。
 
-先手拿 1 颗就会留下 3 颗。无论对手拿几颗，先手下一轮都能拿完。这个可以穷举的例子也提供了检查搜索结果的依据。
+把这局 4 颗石子的搜索跑下来，会依次解释五个问题：
 
-MCTS把已尝试的状态留在树中，每轮从根出发，选择已有分支、扩展一个新动作、模拟到终局，再把收益写回路径。下面始终把收益存成根玩家获胜为+1、失败为−1。例子是确定性、完全信息、双人零和游戏。
-
-石子游戏可以穷举，正好用来检查搜索有没有站错一方。若树在对手回合也挑对先手最有利的分支，就会高估那些只在对手失误时才赢的走法。
+1. **为什么先手拿 2 颗就输**：对手一次拿走剩下的 2 颗，而先手拿 1 颗留下 3 颗，无论对手怎么拿都能收尾。
+2. **两种开局的第一次试局为什么都只算一次样本**：随机模拟提供的是当下模拟策略下的一次统计样本，而非最优对弈结论。
+3. **探索系数 C 到底值多少**：累计收益一动没动，为什么把 C 从 0.9 调到 1 就换了分支。
+4. **对手回合该写 +1 还是 −1**：符号写错就变成合作式搜索，回传时逐层翻转 W 又会把收益翻两次。
+5. **必须落子时该按什么选**：UCT 用来分配下一次试局，能不能直接拿来落子。
 
 ## 状态与动作
 
@@ -27,6 +29,7 @@ MCTS把已尝试的状态留在树中，每轮从根出发，选择已有分支�
 *定义取石游戏的合法动作、终局收益和节点统计（Python 片段）*
 
 ```python
+# @title: 取石游戏与节点 | 终局收益取下一行动者符号的负值
 from dataclasses import dataclass, field
 
 def legal_actions(stones: int) -> tuple[int, ...]:
@@ -109,6 +112,7 @@ flowchart LR
 *记录选择路径并回传对局结果（伪代码）*
 
 ```text
+// @title: 单轮迭代流程 | 选择 → 扩展 → 模拟 → 回传
 // 路径包含起始节点。
 从根开始，将根加入路径
 只要当前节点非终局：
@@ -126,6 +130,7 @@ value = 终局中下一行动者符号的负值
 *按 UCT 选择分支并暂存一次扩展（Python 片段）*
 
 ```python
+# @title: UCT 选择与暂存扩展 | 新节点先挂起，拿到收益才挂树
 import math
 
 def select_uct(node, c: float = math.sqrt(2.0)):
@@ -152,6 +157,7 @@ def run_mcts_iteration(root, rng, is_cancelled) -> bool:
 *在模拟完成后挂接新节点并回传收益（Python 片段）*
 
 ```python
+# @title: 模拟与回传 | 取消丢弃暂存节点，成功才沿路径累加
     while stones > 0:
         if is_cancelled():
             return False  # 中途取消丢弃暂存节点，防止留下 N=0 子节点
@@ -230,6 +236,7 @@ UCT用于分配下一次试局，所以很少访问的动作可能获得较大�
 *按访问次数选动作并定义子树收益换向（Python 片段）*
 
 ```python
+# @title: 收益换向与落子选择 | W 与行动者符号一同翻转
 def flip_subtree_perspective(node: Node) -> None:
     stack = [node]
     while stack:
@@ -252,6 +259,7 @@ def choose_final_action(root: Node) -> int | None:
 *核对真实局面并以匹配的子节点为新根（Python 片段）*
 
 ```python
+# @title: 提交与切根 | 版本一致才落子，再以匹配子节点为新根
 def commit_and_reroot(root: Node, search_ver: int, world, flip_perspective: bool):
     if world.version != search_ver:
         return None, None  # 版本已推进，直接丢弃过期搜索结果
@@ -288,3 +296,4 @@ def commit_and_reroot(root: Node, search_ver: int, world, flip_perspective: bool
 
 - [Browne等，MCTS综述](https://repository.essex.ac.uk/4117/)，树搜索、随机模拟与变体的文献入口。这里的石子示例和代码为独立教学实现。
 - [Kocsis与Szepesvári，Bandit Based Monte-Carlo Planning](https://www.cs.utexas.edu/~shivaram/readings/b2hd-KocsisSzepesvari2006.html)，UCT原论文入口。
+- [Sutton与Barto，Reinforcement Learning](http://incompleteideas.net/book/the-book-2nd.html)，决策过程价值与自举目标的标准教材入口，可与本页的试局估计对照。

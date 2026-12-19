@@ -4,9 +4,20 @@
 
 把金属球磨粗，高光变宽、峰值降低。球面上最亮的一点暗了，整颗球反射的光也少了吗？
 
-先把观察范围缩到一个表面点。**双向反射分布函数**（BRDF）描述光从一个方向照来时，有多少会反射到指定方向。要知道总共反射多少，还得把各方向的贡献加起来。用这两个尺度看同一个 GGX 模型，就能区分高光展宽和单次散射丢失的能量。
+这个问题恰好戳中了**双向反射分布函数**（Bidirectional Reflectance Distribution Function，BRDF）最容易混淆的两层含义：单方向的响应，和整个半球的积分。传统 Blinn-Phong 用指数 $p$ 硬凑高光形状，参数不对应任何物理量，能量还要事后归一化；一旦美术把高光调宽，整颗球的亮度就跟着一起掉。微表面模型（microfacet model）通过把粗糙表面看成无数微小镜面，让展宽与能量各由不同项负责，代价是每个方向上的响应都要经得起**能量守恒**（energy conservation）检验。
+
+先约定全文的符号与量纲。$\omega_i$、$\omega_o$ 分别是入射与出射方向，$\mathbf{N}$ 为宏观表面法线，$\mathbf{V}=-\omega_o$ 指向相机，$\mathbf{L}=-\omega_i$ 指向光源，$\mathbf{H}=(\mathbf{L}+\mathbf{V})/\lVert\mathbf{L}+\mathbf{V}\rVert$ 为半向量，$\mu$ 一般指代某个方向与法线的点积。线性颜色空间、单位向量、弧度制立体角贯穿全文。粗糙度约定为 $\alpha=roughness^2$，镜面反射率 $F_0$ 由金属度和线性 Base Color 共同决定，$\mathbf{N}\cdot\mathbf{L}$ 与 $\mathbf{N}\cdot\mathbf{V}$ 在调用前已保证大于零。
+
+下面四个环节就是把这颗球从“看着像”推到“量得准”的过程：
+
+1. **单个方向看得见多少，和整个半球总共有多少是两件事**：为什么高光中心读数减半，半球积分却几乎不动？分区累加表就是最直接的证据。
+2. **$D$、$G$、$F$ 和那个 $4(\mathbf{N}\cdot\mathbf{L})(\mathbf{N}\cdot\mathbf{V})$ 各自从哪来**：微表面法线分布、遮蔽与阴影、界面反射，以及立体角雅可比，谁都不能省。
+3. **可分离 Smith 与高度相关 Smith 差多少**：一对掠射方向上，前者给 $G=1/9$，后者给 $1/5$，高光亮度相差 1.8 倍。
+4. **粗糙表面为什么在白色环境下偏暗**：单次散射丢掉的微面间二次反弹能量怎么估？白炉积分 $E=1-\ln 2\approx0.30685$ 就是一把标尺。
 
 ## 反射积分
+
+先摆出这套体系的地基：辐射度量的单位，以及把入射光和出射光联系起来的积分式。后面所有项都挂在这个式子上下文中。
 
 ### 辐射量与单位
 
@@ -34,7 +45,13 @@ $$
 
 实时渲染很少直接求完整积分。点光源、方向光等离散光源把部分积分变成少量求和；IBL、Lightmap、Probe 和光追则用不同方式近似剩余部分。
 
+辐射度量和渲染方程把“反射多少”定义清楚了，接下来要选一个具体的 $f_r$ 形态。从最朴素的经验模型起步，能看清哪些参数是人为凑出来的。
+
 ## 表面反射模型
+
+![GGX法线分布长尾展宽与微表面几何掩蔽及二次反弹能量示意](../assets/illustrations/brdf-ggx-lobes.svg)
+
+*图 1　左图按真实 GGX 公式绘出不同粗糙度的长尾法线分布与 Blinn-Phong 对比；右图展示 V 型凹槽掩蔽与二次反弹逃逸光。*
 
 ### Lambert Diffuse
 
@@ -64,6 +81,8 @@ $$
 $$
 
 指数 $p$ 越大，高光越集中。它们便宜直观，但参数不直接对应稳定的物理材质，能量也需要额外归一化。
+
+正因为它不满足物理约束，一旦把这类模型接进 PBR 管线，第一个暴露的问题就是能量账对不上。下面把这几条硬约束逐条列出来。
 
 ## 物理约束
 
@@ -156,6 +175,8 @@ $$
 
 高度相关 Smith 用同一微面所处的高度联系两个方向的可见性。写成 $\Lambda(\mu)=1/G_1(\mu)-1$，联合项为 $G=1/(1+\Lambda_V+\Lambda_L)$。这里两个 $\Lambda$ 都是 2，结果为 $1/5$，其余各项相同时高光亮度变为原来的 1.8 倍。若把视线移到正上方，$\Lambda_V=0$，两式都只剩光线方向的 $G_1$。正视球心很难看出这处差别。
 
+下表把这一节的三个函数和它们各自的归一化职责归到一处，方便对照代码逐项排查。
+
 | BRDF 组成项 | 物理语义 | 常见实时形式 | 能量约束与调试关注点 |
 | :--- | :--- | :--- | :--- |
 | 法线分布 $D(\mathbf H)$ | 半角方向附近的微表面面积密度 | GGX / Trowbridge-Reitz（$\alpha=\text{roughness}^2$） | 满足 $\int D(\mathbf H)(\mathbf N\cdot\mathbf H)d\omega_H=1$；设 $\alpha$ 下限防镜面奇点 |
@@ -171,6 +192,7 @@ $$
 *计算 GGX 分布、可分离 Smith 遮蔽与 Schlick 菲涅尔项（HLSL 片段）*
 
 ```hlsl
+// @title: GGX 分布 + Smith G1 + Schlick 菲涅尔 | 三项微表面 BRDF 基元
 static const float PI = 3.14159265359;
 
 float DistributionGGX(float NoH, float alpha)
@@ -199,6 +221,7 @@ float3 FresnelSchlick(float VoH, float3 F0)
 *组合微表面镜面项与 Lambert 漫反射直接光响应（HLSL 片段）*
 
 ```hlsl
+// @title: 组合镜面与 Lambert 漫反射 | 把 NoL 折进分母，避免先除再乘
 float3 EvaluateDirectResponse(
     float3 N, float3 V, float3 L,
     float3 baseColor, float metallic, float roughness, float3 F0)
@@ -228,6 +251,8 @@ float3 EvaluateDirectResponse(
 
 这个方向点值仅反映单个入射-出射方向对的响应，材料总反射率须由白炉积分遍历整个半球得出。正面点值正确而白炉偏差很大时，应优先检查角度变化、测度和样本权重，避免强行把单点响应缩放到 1。
 
+代码跑通只说明单方向对了。要让它跨引擎可用，还得把参数映射和丢失的能量一并交代清楚，这是下一节的两件事。
+
 ## 参数与能量
 
 ### 粗糙度映射
@@ -247,6 +272,7 @@ float3 EvaluateDirectResponse(
 *解码 PBR 材质输入并计算粗糙度平方 alpha 与 F0（HLSL 片段）*
 
 ```hlsl
+// @title: 解码材质输入 | 粗糙度平方映射 alpha 与金属度插值 F0
 struct MaterialInputs {
     float3 baseColor;       // 线性空间反照率 [0, 1]
     float  metallic;        // 金属度 [0, 1]
@@ -283,6 +309,7 @@ BrdfSurfaceParams BuildBrdfSurface(MaterialInputs src, bool isSmoothnessInput) {
 *基于定向反照率 LUT 计算镜面多次散射能量补偿（HLSL 片段）*
 
 ```hlsl
+// @title: 镜面多次散射能量补偿 | 用定向反照率 LUT 补回微面间二次反弹
 // dfg.xy 为 BRDF LUT 在 (NoV, perceptualRoughness) 处的 (A, B) 积分系数
 float3 ApplyMultiScatterCompensation(
     float3 singleScatterSpec,
@@ -322,11 +349,19 @@ $$
 
 用 `python -B 知识库/examples/revision/test_lighting.py` 运行[数值检查](../examples/revision/test_lighting.py)。若白炉积分偏离解析值，先查余弦项或分母是否重复计入。测试还检查 NDF 的投影面积归一化、交换光线与视线后的互易性，以及背面是否返回零。
 
+**试一试**　白炉测试里把光源换成完全均匀的白光，粗糙度拉到最大，一颗不吸收任何光线的白球为什么只读到 0.30685，而不是 1？
+
+> [!question]- 展开看推理
+> 单次散射的微表面模型只算了一次界面反射：一束光打进微面间的凹凸，被另一块微面挡住（Masking/Shadowing）之后就当作丢失，不再计算它反弹出去的那部分。粗糙度越大，遮蔽项 $G$ 压低得越狠，这部分损失越明显，因此白炉积分 $E=\int_0^1 \mu/(1+\mu)\,d\mu=1-\ln 2$ 会稳定地低于 1。
+>
+> 排查时按顺序确认三件事：入射余弦有没有重复乘、分母 $4(\mathbf{N}\cdot\mathbf{V})$ 有没有被漏掉或除两次、样本权重是否用了 $D(\mathbf{H})(\mathbf{N}\cdot\mathbf{H})$ 的正确测度。若三项都没问题而结果仍低于 1，那是模型近似本身的缺口，应该交由 Kulla–Conty 一类多次散射补偿，而不是把单点响应强行缩放到 1。
+
 取 $N=V$，绕法线旋转入射方向不会改变结果。先积掉方位角，剩下的一维积分就可以用中点法复现。
 
 *验证 GGX 与可分离 Smith 模型的垂直入射白炉数值积分（Python 参考实现）*
 
 ```python
+# @title: 垂直入射白炉积分 | 轴对称消去方位角后的一维中点法
 import math
 
 def smith_g1(mu: float, alpha: float) -> float:
@@ -370,4 +405,7 @@ def white_furnace_normal_view(alpha: float, steps: int = 2048) -> float:
 - Bruce Walter et al., *Microfacet Models for Refraction through Rough Surfaces*.
 - Brian Karis, *Real Shading in Unreal Engine 4*.
 - [Google Filament：Specular BRDF、Energy loss in specular reflectance](https://google.github.io/filament/main/filament.html#materialsystem/specularbrdf)，核对 GGX、Smith、Schlick 与白炉定义。
+- [Google Filament：Physically Based Rendering Guide](https://google.github.io/filament/Filament.html)，微表面各组成项与多次散射补偿的完整推导。
+- [Filament 引擎的 PBR 实现（知乎专栏）](https://zhuanlan.zhihu.com/p/411393008)，中文视角下的 GGX/Smith 落地细节与数值下限处理。
+- [Brian Karis：Real Shading in Unreal Engine 4（SIGGRAPH 2013）](https://blog.selfshadow.com/publications/s2013-shading-course/)，Unreal 实时 BRDF 的系数标定原文。
 - LearnOpenGL, `src/6.pbr/1.1.lighting` and `1.2.lighting_textured`.

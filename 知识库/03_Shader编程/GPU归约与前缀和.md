@@ -2,9 +2,18 @@
 
 *[[00_知识库说明/知识地图#GPU 并行计算|GPU 并行计算专题]]　·　入门读 [[03_Shader编程/Compute Shader|计算着色器]]*
 
-一排七盏路灯，只有第 1、3、4、6、7 盏出现在镜头里。GPU 已经给每盏灯写下 0 或 1。绘制时需要两个结果，一共画几盏，以及每盏可见的灯该写进列表的哪个位置。
+一排七盏路灯，只有第 1、3、4、6、7 盏出现在镜头里。GPU 已经给每盏灯写下 0 或 1。绘制时需要两个结果，一共画几盏，以及每盏可见的灯该写进列表的哪个位置。前者是一次求和，后者是一次累加——这两个看似最基础的运算，恰好是 GPU 上最能体现"并行不等于并行完成"的地方：加法本身可结合，所以可以折半变树；但"每项之前的总和"在语义上依赖全局顺序，直接并行反而互相踩。
 
-**归约**把多个值合成一个结果。七个标记相加得到 5，适合填写间接绘制的实例数。**前缀和**为每一项保留累计值。第六盏灯之前有三盏可见，所以它写到从零开始的第 3 号位置。即使线程完成的顺序不同，列表也能保留原来的灯光顺序。
+**归约**（Reduction）把多个值合成一个结果。七个标记相加得到 5，适合填写间接绘制的实例数。**前缀和**（Prefix Sum / Scan）为每一项保留累计值。第六盏灯之前有三盏可见，所以它写到从零开始的第 3 号位置。即使线程完成的顺序不同，列表也能保留原来的灯光顺序。
+
+本文的约定是：组内读取的元素按"一维平坦编号"处理，`SV_GroupIndex` 即组内编号，`SV_GroupID.x` 即组编号；越界线程不读取输入但**仍参与上扫与下扫的全部同步**；求和结果的宽度按 `uint` 估计，"排他"指只统计当前位置之前的值，"包含"则计入自身；每组恰好处理 GroupSize 项（代码中为 64，算例中为 4）。
+
+顺着"组内—跨组—回加"这三步，全文依次拆解这四个容易写错的地方：
+
+1. **组内折半的每一轮都要屏障**：`offset` 从 32 减到 1 的六轮里，下一轮读的是别人刚写的值，漏一次同步就会出现时好时坏的脏数。
+2. **越界线程补什么值**：求和补 0 是对的，求最小却会把正数数组的最小值变成 0，所以要看算法而不是照抄。
+3. **右组两盏灯局部结果不变、起点却从 3 移到 2**：局部偏移必须加组基址，否则第二组会覆盖第一组写在第 0、1 位的输出。
+4. **组和本身能不能直接当基址**：把组和 `[3,2]` 当起点会从 3 和 2 开始写，正确做法是先对组和做一次排他扫描得到 `[0,3]`。
 
 | 并行原语 | 输出语义 | 越界线程使用的值 | 跨组协作与同步方式 | 典型图形学场景 |
 | :--- | :--- | :--- | :--- | :--- |
@@ -18,6 +27,7 @@
 每组线程各读一个值，再两两合并。64 项先缩成 32 项，接着是 16、8、4、2、1。把加法换成最小值和最大值，就能求出这一组的取值范围。下面用 `float2` 保存两端。
 
 ```hlsl
+// @title: 组内极值归约 | 树形折半 6 轮，每轮之后都必须同步
 groupshared float s_Min[64];
 groupshared float s_Max[64];
 
@@ -52,6 +62,7 @@ if (idx == 0) _TileResults[groupIndex] = float2(s_Min[0], s_Max[0]);
 假设每组归约 64 项，4097 项会依次缩成 65、2、1 项。下面让两块中间缓冲交替充当输入和输出。输入和中间结果采用相同的记录布局。
 
 ```cpp
+// @title: 多轮 Dispatch 归约 | ping/pong 交替，UAV 屏障隔开每轮
 GpuBuffer* DispatchMultiPassReduction(
     CommandList& cmd, ComputePipeline& reducePso,
     GpuBuffer& initialInput, GpuBuffer& pingBuf, GpuBuffer& pongBuf,
@@ -83,7 +94,7 @@ GpuBuffer* DispatchMultiPassReduction(
 **排他前缀和**只统计当前位置之前的值。可见标记限定为 0 或 1 时，每个保留项只写一次。若标记换成每项要生成的三角形数量，前缀和给出的就是一整段输出的起点。
 
 ```text
-
+# @title: 压紧的串行语义 | offset[i] 为前面累计，compacted 保序写入
 // 输入 0/1 标记数组 flag[0..count-1]，输出偏移 offset 与压紧数组 compacted
 running = 0
 for i in 0..count-1:
@@ -99,11 +110,12 @@ for i in 0..count-1:
 
 ### 组内上扫与下扫
 
-排他扫描需要每个叶子之前的总量。先向上累加得到各子树的和，再从根传递“本子树之前已有多少”。左子树继承父节点偏移，右子树再加左子树的和。以四项 $[1,0,1,1]$ 为例，上扫根为3；根偏移置0后，下扫得到 $[0,1,1,2]$。
+排他扫描需要每个叶子之前的总量。先向上累加得到各子树的和，再从根传递"本子树之前已有多少"。左子树继承父节点偏移，右子树再加左子树的和。以四项 $[1,0,1,1]$ 为例，上扫根为3；根偏移置0后，下扫得到 $[0,1,1,2]$。
 
 下面让 64 个线程各处理一项。尾部不足 64 项时填零，所有线程仍参加上扫和下扫。计数总和要能装进一个 `uint`。
 
 ```hlsl
+// @title: 组内上扫 + 下扫排他扫描 | 64 线程，越界补 0 并参与全部屏障
 StructuredBuffer<uint> ScanInput : register(t0);
 RWStructuredBuffer<uint> LocalOffsets : register(u0);
 RWStructuredBuffer<uint> GroupTotals : register(u1);
@@ -167,6 +179,7 @@ flowchart LR
 最后把组的起点加回局部偏移，得到全局位置。对于有效标记，只需写入对应的原始索引。
 
 ```hlsl
+// @title: 回加组基址并压紧 | 末组首线程写出全局保留总数
 StructuredBuffer<uint> Flags : register(t0);
 StructuredBuffer<uint> LocalOffsets : register(t1);
 StructuredBuffer<uint> GroupBase : register(t2);
@@ -205,10 +218,15 @@ void CompactWithGroupBase(uint3 gid : SV_GroupID, uint lane : SV_GroupIndex)
 - [[26_GPU驱动与虚拟几何/GPU-Driven Rendering|GPU-Driven Rendering]]
 - [[03_Shader编程/GPU异步回读|GPU异步回读]]
 
+**试一试**　组和是 `[3,2]`，第二组的局部偏移 `[0,0,1,2]` 已经算对了，为什么第二组输出仍然会写到第 0、1 位？
+
+> [!question]- 展开看推理
+> 因为局部偏移缺少跨组起点。必须先对组和做排他扫描得到基址 `[0,3]`，再回加 `GlobalOffset = Local + GroupBase`。若把组和本身当基址，会从 3 和 2 开始写；若完全不回加，第二组会覆盖第一组写在第 0、1 位的结果。
+
 ## 参考资料
 
 - [Harris、Sengupta与Owens，GPU Gems 3第39章](https://developer.nvidia.com/gpugems/gpugems3/part-vi-gpu-computing/chapter-39-parallel-prefix-sum-scan-cuda)
 - [Microsoft GroupMemoryBarrierWithGroupSync](https://learn.microsoft.com/en-us/windows/win32/direct3dhlsl/groupmemorybarrierwithgroupsync)，组内一致到达约束。
 - [compile_shader.py](../examples/revision/compile_shader.py)：正文计算入口编译与常量布局检查。
-
 - [计算示例](../examples/revision/shader_models.py)和[对应数例](../examples/revision/test_shader.py)
+- [在Compute Shader上手搓一个Reduce算子](https://zhuanlan.zhihu.com/p/1886373627806605933) 与 [ComputeShader任务调度算法：前缀和与二分搜索](https://zhuanlan.zhihu.com/p/1994516780211802863) 给出可运行的分块扫描实现与调度细节。

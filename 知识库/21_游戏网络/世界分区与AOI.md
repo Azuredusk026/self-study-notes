@@ -2,11 +2,19 @@
 
 *[[00_知识库说明/知识地图#多人游戏通信|多人游戏通信专题]]　·　入门读 [[21_游戏网络/对局服务器架构|对局服务器架构]]*
 
-玩家跨区时，附近实体可能继续可见，处理输入的服务器却发生了变化。**兴趣区域**（AOI）决定谁能看到实体，**世界分区**决定谁能更新它。
+玩家跨区时，附近实体可能继续可见，处理输入的服务器却发生了变化。**兴趣区域**（AOI）决定谁能看到实体，**世界分区**决定谁能更新它。开放世界里几千个实体同时在跑，服务器不可能把每个都同步给每个玩家；但如果只是简单地“看不见就不发”，玩家走到分区边界就会看到对面的人凭空消失，跨区时还会出现同一名玩家被两台服务器各扣一次血。
+
+全文统一约定：空间位置单位为米，网格边长写成 `cellSize`，**网格**（grid）负责缩小候选范围，距离阈值以半径记；迁移链路上用 `epoch` 表示权威代次、`m` 表示一次迁移的 ID、`lastInput` 表示连续执行的最大输入序号，**控制序号**（control seq）用于观察者会话内的生成与移除消息。
 
 假设实体 42 从 A 区迁到 B 区。冻结时 A 已处理到输入 100，网关又收到 101 和 102。B 接管后只需顺序处理这 2 条输入，A 的迟到写入必须被拒绝。
 
-假如玩家依然看得见实体 42，就可以沿用画面里的对象。若实体曾离开视野又重新进入，客户端要区分两次生成。这个编号只管显示。服务端另用写入代次区分 A 区和 B 区的提交权限，跨区时两种编号可以独立变化。
+假如玩家依然看得见实体 42，就可以沿用画面里的对象。若实体曾离开视野又重新进入，客户端要区分两次生成。这个编号只管显示。服务端另用写入代次区分 A 区和 B 区的提交权限，跨区时两种编号可以独立变化。顺着这两条职责往下走，会依次处理五个环节：
+
+1. **谁在候选列表里**：网格查询为什么必须向负无穷取整，包围盒角落里为什么还要再做一次距离精筛。
+2. **视野边缘怎么不闪烁**：进入半径与退出半径之间的迟滞，为什么查询半径要按较大那个来。
+3. **进出的消息怎么不乱序**：生成与移除走可靠有序控制流，位置更新走不可靠流，靠复制代次区分“同一个人又进来了”。
+4. **边界两侧各决定什么**：邻区可以做显示与候选筛选，真正改状态的请求必须回到当前所有者。
+5. **跨区那一刻谁写**：冻结、准备与条件提交，以及旧服务器在网络分区后为什么仍写不进库。
 
 ## 空间候选与复制集合
 
@@ -19,6 +27,7 @@
 *遍历网格候选并按实际距离筛选兴趣区域内的实体（C++ 片段）*
 
 ```cpp
+// @title: 网格 AOI 查询 | 包围盒遍历候选 + 圆内精筛
 CellKey ToCell(Vec2 p) { return Floor(p / cellSize); }
 
 void QueryAoi(Vec2 center, float radius, Vector<EntityId>& out)
@@ -54,6 +63,7 @@ void QueryAoi(Vec2 center, float radius, Vector<EntityId>& out)
 *按较大的退出半径收集空间候选（C++ 片段）*
 
 ```cpp
+// @title: 观察者相关集合 | 先按 R+h 采候选，稍后合并玩法关系
 void UpdateObserverRelevance(
     Vec2 center, float enterR, float hysteresis,
     const std::unordered_set<EntityId>& prevSet,
@@ -73,6 +83,7 @@ void UpdateObserverRelevance(
 *合并非空间关系并检查迟滞条件与观察权限（C++ 片段）*
 
 ```cpp
+// @title: 并集筛选与权限后置 | 已在集合内用退出半径，新面孔用进入半径
     std::unordered_set<EntityId> merged(candidates.begin(), candidates.end());
     merged.insert(prevSet.begin(), prevSet.end());
     merged.insert(gameplayLinked.begin(), gameplayLinked.end());
@@ -103,6 +114,7 @@ void UpdateObserverRelevance(
 *按控制序号处理副本生成与移除（C++ 片段）*
 
 ```cpp
+// @title: 控制流有序应用 | 缺口等待，重复丢弃，移除核对实例与复制代次
 struct ActiveReplica { uint32_t instGen, replGen, lastSnapSeq; Vec2 pos; };
 struct ControlMsg { uint32_t ctrlSeq; bool isSpawn; EntityId id; uint32_t instGen, replGen; Vec2 pos; };
 struct MovePacket { EntityId id; uint32_t instGen, replGen, snapSeq; Vec2 pos; };
@@ -132,6 +144,7 @@ struct ObserverReplicaTable {
 *丢弃已过期或属于旧副本的移动快照（C++ 片段）*
 
 ```cpp
+// @title: 移动快照过滤 | 实例代次、复制代次与快照序号三者同时匹配才落地
     bool OnMovePacket(const MovePacket& pkt) {
         auto it = replicas.find(pkt.id);
         if (it == replicas.end()) return false;
@@ -156,6 +169,8 @@ struct ObserverReplicaTable {
 | 权威代次 `epoch` | 分区所有权与持久化 | 每次迁移条件提交或故障接管时单调递增 | 阻断网络分区后的原服务器绕过路由继续写库 |
 
 ## 分区权威与相邻代理
+
+到这里为止，讨论的都是“一个观察者能看到什么”。看得见并不等于能修改：视野里两名玩家可能分属不同区域，此时谁说了算。
 
 假设两区交界穿过一扇门。门两侧的观察者都能看到玩家，两个区域也都保存他的位置，但同一条拾取请求只能改变一次库存。于是邻区可以用本地副本做显示与候选筛选，真正修改状态的请求仍要送到当前所有者。
 
@@ -215,6 +230,7 @@ etcd可以保存路由镜像并发布通知，权威判定仍回到业务事务�
 *在同一事务中保存状态和待发事件（伪代码）*
 
 ```text
+# @title: 输入效果共同提交 | 状态、序号、结果与发件箱同一事务
 // 所有者代次限定写权限。
 BEGIN
   check owner, epoch, Active and activeInputSession
@@ -276,3 +292,4 @@ B在提交前崩溃，记录仍指A、epoch7且Frozen。恢复器可以重建B�
 
 - [etcd API guarantees](https://etcd.io/docs/v3.5/learning/api_guarantees/)，比较更新所需的一致性，以及通知与请求结果的边界。这里的迁移与 AOI 协议是基于该一致性模型构建的具体业务设计。
 - [SQLite Atomic Commit](https://www.sqlite.org/atomiccommit.html)，参考实现所采用的本地原子提交与恢复机制。
+- [【网络同步】浅析帧同步和状态同步（含预测回滚与延迟补偿）](https://zhuanlan.zhihu.com/p/357973435)，大世界分区常与状态同步配套，可对照不同同步路线的实体可见性处理。

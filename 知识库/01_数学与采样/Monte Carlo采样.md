@@ -4,7 +4,17 @@
 
 用几条随机射线估算桌面收到的光，窗外只有一小块天空很亮。大多数像素的射线都打到暗处，偶尔有一条穿过窗户，那个像素就格外亮。相邻像素明明处在同样的光照下，画面却像撒了一层亮点。亮窗对积分贡献很大，随机射线碰到它的机会却很少。
 
-可以让更多射线朝窗户发出。可一旦改变抽样比例，直接平均就会把窗户当成比实际更大的一片天空。Monte Carlo 积分要同时处理两个问题。怎样给每个样本合适的权重，怎样让有限次估计少一些波动。
+可以让更多射线朝窗户发出。可一旦改变抽样比例，直接平均就会把窗户当成比实际更大的一片天空。**Monte Carlo 积分**要同时处理两个问题：怎样给每个样本合适的权重，怎样让有限次估计少一些波动。前者靠除以抽样概率密度 $p$，后者靠让 $p$ 贴近被积函数的形状；整篇文章的每一次推导都围绕这两句话展开。
+
+约定几条读图规则：积分域 $D$ 一律取需要积分的那片参数空间（方向则为立体角、面积则为平方米），$p$ 是概率**密度**，单位是 $1/$域单位，带 $\mathrm{sr}^{-1}$ 的密度按立体角计算，按面积算的则写成 $p_A$，两者用 $\mathrm{sr}\leftrightarrow \mathrm{m}^2$ 的雅可比相互换算；视角方向统一在法线朝局部 $+Z$ 的坐标系里描述，极角 $\theta$ 从法线量起，方位角 $\phi$ 绕法线旋转；随机数 $u$ 一律取 $[0,1)$ 上的均匀分布。
+
+顺着一次"抽样—加权—累加"的完整流程，全文依次拆解这五个容易算错的位置：
+
+1. **纸签里白签放三份之后平均为什么会变成 0.75**：抽样机会与样本权重不匹配，$f/p$ 这个除法究竟在修正什么。
+2. **半球上极角均匀取样为什么顶部挤成一团**：$d\omega=\sin\theta\,d\theta\,d\phi$ 里的 $\sin\theta$ 怎样决定了余弦加权的 $z=\sqrt{1-u}$ 反解。
+3. **多盏灯里只发一条阴影射线**：离散概率质量、前缀和查找、恰好跳过零宽区间的二分规则会怎样写错。
+4. **面积密度换成立体角密度**：漏掉距离平方与投影余弦会让估计量系统性偏小 4 倍，联合密度 $p_A=P(i)/S$ 从哪里来。
+5. **两种抽样策略相加为什么亮度翻倍**：多重重要性采样的平衡启发式如果不除以 2，积分会被重复计一次。
 
 ## 抽样概率和积分权重
 
@@ -31,7 +41,7 @@ $$
 =\int_{p(x)>0}\frac{f(x)}{p(x)}p(x)\,dx=I.
 $$
 
-将 $N$ 个这样的结果平均，得到估计量 $\widehat I=\frac1N\sum_i f(X_i)/p(X_i)$。若样本独立同分布且单次方差为有限的 $\sigma^2$，平均值的标准差就是 $\sigma/\sqrt N$。从 16 条射线增到 64 条，标准差减半。让密度接近 $|f|$ 的形状可以直接减小 $\sigma$，这种办法叫**重要性采样**。
+将 $N$ 个这样的结果平均，得到估计量 $\widehat I=\frac1N\sum_i f(X_i)/p(X_i)$。若样本独立同分布且单次方差为有限的 $\sigma^2$，平均值的标准差就是 $\sigma/\sqrt N$。从 16 条射线增到 64 条，标准差减半。让密度接近 $|f|$ 的形状可以直接减小 $\sigma$，这种办法叫**重要性采样**（Importance Sampling）。
 
 若窗外突然多了一盏灯，仍然只从原来的窗户取样，灯的贡献就会永久漏掉。给其他方向留少量机会可以保留覆盖，但大贡献除以极小的密度仍会产生亮点。选择分布时还要考虑评估材质、光源和可见性的开销。
 
@@ -59,6 +69,7 @@ $$
 *构建表面切线空间正交基（HLSL 片段）*
 
 ```hlsl
+// @title: Duff 正交基 | 按 n.z 符号翻分母，避免 -Z 附近的奇异
 void BuildOrthonormalBasis(float3 n, out float3 t, out float3 b)
 {
     // 按半球选择符号，输入法线 n 需预先单位化
@@ -75,6 +86,7 @@ void BuildOrthonormalBasis(float3 n, out float3 t, out float3 b)
 *生成局部余弦加权方向并映射至世界空间（HLSL 片段）*
 
 ```hlsl
+// @title: 余弦加权半球采样 | r=√u, z=√(1-u), pdf=z/π
 struct DirectionSample
 {
     float3 dirWS;
@@ -112,6 +124,7 @@ DirectionSample SampleCosineHemisphere(float2 u, float3 normalWS)
 *构造离散 CDF 前缀和并执行严格大于逆映射（C++ 片段）*
 
 ```cpp
+// @title: 离散 CDF 逆映射 | 严格大于目标的前缀，跳过零宽区间
 Sample DrawFromCdf(Span<float> weights, Span<float> cdf, float u)
 {
     if (weights.empty()) return {};
@@ -140,7 +153,7 @@ Sample DrawFromCdf(Span<float> weights, Span<float> cdf, float u)
 
 ### 四块灯板只发一条阴影射线
 
-假设四块灯板各用一个固定采样点代表，忽略遮挡时，每块对同一像素的贡献都是 1。现在只有编号 2 的灯板可见。**阴影射线**从表面朝选中的采样点发出，检查这段路上有没有遮挡物。把表面自相交排除后，灯板后面的物体也要排除，否则远处的墙会把灯挡黑。
+假设四块灯板各用一个固定采样点代表，忽略遮挡时，每块对同一像素的贡献都是 1。现在只有编号 2 的灯板可见。**阴影射线**（Shadow Ray）从表面朝选中的采样点发出，检查这段路上有没有遮挡物。把表面自相交排除后，灯板后面的物体也要排除，否则远处的墙会把灯挡黑。
 
 ```text
 编号           0       1       2       3
@@ -152,6 +165,7 @@ Sample DrawFromCdf(Span<float> weights, Span<float> cdf, float u)
 下面在 `知识库/examples/revision` 目录运行 Python。用已知可见性代替求交，枚举四次独立均匀抽样的所有结果。每个区间只取中点，因为这一题在区间内部选到的灯和权重都相同。
 
 ```python
+# @title: 枚举 4 次独立抽样 | 统计全黑批次数与平均值
 from itertools import product
 from math_models import draw_cdf
 
@@ -181,7 +195,7 @@ $$
 
 ## 多重重要性采样
 
-小灯适合直接采灯面，光滑表面的窄高光适合按双向反射分布函数（BRDF）采方向。两者都在估计同一份光照，若各算一份完整结果再相加，就会重复计算。多重重要性采样（MIS）让两种策略按方向分担积分。
+小灯适合直接采灯面，光滑表面的窄高光适合按双向反射分布函数（BRDF）采方向。两者都在估计同一份光照，若各算一份完整结果再相加，就会重复计算。**多重重要性采样**（MIS）让两种策略按方向分担积分。
 
 ```mermaid
 flowchart TD
@@ -205,6 +219,7 @@ flowchart TD
 *转换面积光测度并累加双策略 MIS 估计（HLSL 片段）*
 
 ```hlsl
+// @title: 面积→立体角测度转换 + 平衡启发式双策略累加
 float AreaPdfToSolidAnglePdf(float pdfArea, float dist, float3 lightNormalWS, float3 dirWS)
 {
     float cosLight = abs(dot(lightNormalWS, -dirWS));
@@ -234,13 +249,14 @@ float3 AccumulateMisPair(
 
 ## 有限样本的分布
 
-独立随机点可能挤成一团。Hammersley 点集把第一维分成 $N$ 段，每段放一个点，第二维按二进制位反转生成。取四点时，第一维为 0.125、0.375、0.625、0.875，第二维为 0、0.5、0.25、0.75。把这些点交给同一个半球映射，就能减少输入平面上的空洞。
+独立随机点可能挤成一团。**Hammersley 点集**把第一维分成 $N$ 段，每段放一个点，第二维按二进制位反转生成。取四点时，第一维为 0.125、0.375、0.625、0.875，第二维为 0、0.5、0.25、0.75。把这些点交给同一个半球映射，就能减少输入平面上的空洞。
 
-若每个像素都用相同的点，误差也容易排成图案。以下 HLSL 用像素位置和帧种子生成平移量，整组点共享同一个偏移，越过单位正方形就按周期绕回。这是 Cranley–Patterson 旋转。调用时 `sampleCount` 为正，`sampleIndex` 从零到 `sampleCount-1`。
+若每个像素都用相同的点，误差也容易排成图案。以下 HLSL 用像素位置和帧种子生成平移量，整组点共享同一个偏移，越过单位正方形就按周期绕回。这是 **Cranley–Patterson 旋转**。调用时 `sampleCount` 为正，`sampleIndex` 从零到 `sampleCount-1`。
 
 *生成带逐像素 Cranley-Patterson 旋转的二维 Hammersley 样本（HLSL 片段）*
 
 ```hlsl
+// @title: 逐像素旋转的 Hammersley 点集 | 同组共享偏移，误差不排成图案
 float RadicalInverseVdC(uint bits)
 {
     bits = (bits << 16u) | (bits >> 16u);
@@ -272,9 +288,15 @@ float2 SampleRotatedHammersley2D(uint2 pixelCoord, uint sampleIndex, uint sample
 
 ## 延伸阅读
 
+**试一试**　一个像素只发一条阴影射线，四盏灯里只有一盏可见。单帧结果全是黑的概率是多少，怎样用权重把它救回来？
+
+> [!question]- 展开看推理
+> 四盏灯等概率抽样，四次都没抽到可见灯的概率为 $(3/4)^4=81/256$，单帧结果确实会全黑。只要在命中时除以 1/4 的抽样概率（贡献记为 4），多次平均的期望仍是 1，画面偏噪但不偏暗。
+
 **接着读**　[[01_数学与采样/球谐光照|用球谐函数表示光照]]　·　[[00_知识库说明/知识地图#采样、混叠与噪声|回到专题自测]]
 
 - [[04_光照模型与PBR/BRDF与微表面模型|BRDF与微表面模型]] 解释材质怎样改变各方向的反射贡献。
 - [[12_光线追踪/光线求交与BVH|光线求交与BVH]] 介绍如何判断样本到光源的路径是否被挡住。
 - [[01_数学与采样/球谐光照|球谐光照]] 展示怎样把方向样本累加成光照系数。
 - [PBRT 第四版，逆变换采样](https://pbr-book.org/4ed/Monte_Carlo_Integration/Sampling_Using_the_Inversion_Method) 与 [离散抽样算例](../examples/revision/test_math.py) 可用于比较区间端点的选择。
+- [PBRT 第四版，Sampling and Reconstruction](https://pbr-book.org/4ed/Sampling_and_Reconstruction) 讨论分层点集与低差异序列为何能压低方差。

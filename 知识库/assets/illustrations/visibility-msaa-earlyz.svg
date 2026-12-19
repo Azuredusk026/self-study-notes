@@ -1,0 +1,64 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 366" width="960" height="366" role="img" aria-labelledby="ts5">
+<title id="ts5">4x MSAA子采样独立深度模板测试与Early-Z/Late-Z硬件路径对比</title>
+<defs>
+  <marker id="vArrB" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#2c5b78"/></marker>
+  <marker id="vArrR" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#9e4736"/></marker>
+</defs>
+<rect width="960" height="366" fill="#fbf9f4"/>
+<g font-family="Microsoft YaHei, PingFang SC, Noto Sans CJK SC, sans-serif">
+<text x="256" y="36" text-anchor="middle" fill="#1c1c1c" font-size="15.5" font-weight="600">4× MSAA 墙边像素：着色一次，4 个子样本各自比深度</text>
+<text x="722" y="36" text-anchor="middle" fill="#1c1c1c" font-size="15.5" font-weight="600">Early-Z 提前剔除 vs 着色器副作用触发 Late-Z</text>
+<rect x="28" y="54" width="456" height="262" fill="#f4f0e6" stroke="#bfb8a8" stroke-width="1.2" rx="5"/>
+<rect x="54" y="78" width="188" height="188" fill="#fbf9f4" stroke="#1c1c1c" stroke-width="1.8"/>
+<polygon points="54,78 192,78 152,266 54,266" fill="#49453e" fill-opacity="0.78"/>
+<text x="64" y="98" fill="#fbf9f4" font-size="11.5" font-weight="600">矮墙 (z = 0.05)</text>
+<text x="234" y="254" text-anchor="end" fill="#2c5b78" font-size="12" font-weight="600">角色隙缝</text>
+<text x="234" y="238" text-anchor="end" fill="#2c5b78" font-size="11.5">(z = 0.02)</text>
+<rect x="136" y="162" width="12" height="12" fill="#b9964d" stroke="#1c1c1c" stroke-width="1.3"/>
+<text x="114" y="156" text-anchor="middle" fill="#fbf9f4" font-size="10.5" font-weight="600">中心着色 1 次</text>
+<circle cx="118" cy="126" r="6.8" fill="#c4513d" stroke="#fbf9f4" stroke-width="1.5"/>
+<text x="130" y="130" fill="#fbf9f4" font-size="11">S0 挡</text>
+<circle cx="82" cy="194" r="6.8" fill="#c4513d" stroke="#fbf9f4" stroke-width="1.5"/>
+<text x="94" y="198" fill="#fbf9f4" font-size="11">S1 挡</text>
+<circle cx="128" cy="236" r="6.8" fill="#c4513d" stroke="#fbf9f4" stroke-width="1.5"/>
+<text x="114" y="254" text-anchor="end" fill="#fbf9f4" font-size="11">S2 挡</text>
+<circle cx="210" cy="138" r="7.2" fill="#2c5b78" stroke="#fbf9f4" stroke-width="1.6"/>
+<text x="210" y="122" text-anchor="middle" fill="#2c5b78" font-size="11.5" font-weight="600">S3 通过!</text>
+<rect x="258" y="82" width="212" height="104" rx="4" fill="#fbf9f4" stroke="#2c5b78" stroke-width="1.4"/>
+<text x="364" y="103" text-anchor="middle" fill="#2c5b78" font-size="12.5" font-weight="600">逐子样本深度 + Resolve</text>
+<text x="268" y="125" fill="#1c1c1c" font-size="11">S0..S2: 0.02 &lt; 0.05 → dpfail(0x23)</text>
+<text x="268" y="145" fill="#1c1c1c" font-size="11">S3: 0.02 ≥ 0.00 → 写入角色色 1.0</text>
+<rect x="268" y="156" width="22" height="18" fill="#404040" stroke="#1c1c1c"/>
+<text x="298" y="169" fill="#2c5b78" font-size="11.5" font-weight="600">平均亮度 = 0.25（平滑过渡）</text>
+<rect x="258" y="200" width="212" height="66" rx="4" fill="#fbf9f4" stroke="#9e4736" stroke-width="1.3" stroke-dasharray="4 2"/>
+<text x="364" y="220" text-anchor="middle" fill="#9e4736" font-size="12" font-weight="600">错误：先把墙深度平均为 0.0375</text>
+<rect x="268" y="232" width="22" height="18" fill="#050505" stroke="#1c1c1c"/>
+<text x="298" y="245" fill="#8c2d1d" font-size="11.5">0.02 &lt; 0.0375 → 整颗变黑锯齿</text>
+<text x="256" y="296" text-anchor="middle" fill="#5b564d" font-size="11.5">反向 Z (GreaterEqual)：被挡子样本用 dpfail 标出隔墙轮廓，可见子样本共享一次着色</text>
+<rect x="508" y="54" width="424" height="262" fill="#f4f0e6" stroke="#bfb8a8" stroke-width="1.2" rx="5"/>
+<text x="526" y="84" fill="#2c5b78" font-size="12.5" font-weight="600">常规不透明几何（Early-Z 生效）</text>
+<rect x="526" y="96" width="84" height="38" rx="4" fill="#fbf9f4" stroke="#2c5b78" stroke-width="1.4"/>
+<text x="568" y="119" text-anchor="middle" fill="#1c1c1c" font-size="11.5">光栅化覆盖</text>
+<line x1="610" y1="115" x2="634" y2="115" stroke="#2c5b78" stroke-width="1.6" marker-end="url(#vArrB)"/>
+<rect x="636" y="96" width="112" height="38" rx="4" fill="#2c5b78"/>
+<text x="692" y="114" text-anchor="middle" fill="#fbf9f4" font-size="11.5" font-weight="600">Early-Z / 模板</text>
+<text x="692" y="128" text-anchor="middle" fill="#dce6ec" font-size="10.5">被墙挡住直接丢弃</text>
+<line x1="748" y1="115" x2="774" y2="115" stroke="#2c5b78" stroke-width="1.6" marker-end="url(#vArrB)"/>
+<rect x="776" y="96" width="138" height="38" rx="4" fill="#fbf9f4" stroke="#2c5b78" stroke-width="1.4"/>
+<text x="845" y="114" text-anchor="middle" fill="#2c5b78" font-size="11.5" font-weight="600">片元着色 + 写附件</text>
+<text x="845" y="128" text-anchor="middle" fill="#5b564d" font-size="10.5">仅存活样本算光照</text>
+<line x1="526" y1="168" x2="914" y2="168" stroke="#d8d2c5" stroke-width="1.2" stroke-dasharray="4 3"/>
+<text x="526" y="194" fill="#9e4736" font-size="12.5" font-weight="600">含 clip / discard 或改写 SV_Depth（退回 Late-Z）</text>
+<rect x="526" y="208" width="84" height="42" rx="4" fill="#fbf9f4" stroke="#9e4736" stroke-width="1.4"/>
+<text x="568" y="233" text-anchor="middle" fill="#1c1c1c" font-size="11.5">光栅化覆盖</text>
+<line x1="610" y1="229" x2="634" y2="229" stroke="#9e4736" stroke-width="1.6" marker-end="url(#vArrR)"/>
+<rect x="636" y="208" width="144" height="42" rx="4" fill="#c4513d" fill-opacity="0.15" stroke="#9e4736" stroke-width="1.5"/>
+<text x="708" y="226" text-anchor="middle" fill="#8c2d1d" font-size="11.5" font-weight="600">被迫先跑片元着色器</text>
+<text x="708" y="242" text-anchor="middle" fill="#8c2d1d" font-size="10.5">被挡草叶也得算完采样与裁剪</text>
+<line x1="780" y1="229" x2="804" y2="229" stroke="#9e4736" stroke-width="1.6" marker-end="url(#vArrR)"/>
+<rect x="806" y="208" width="108" height="42" rx="4" fill="#9e4736"/>
+<text x="860" y="226" text-anchor="middle" fill="#fbf9f4" font-size="11.5" font-weight="600">Late-Z 深度写回</text>
+<text x="860" y="242" text-anchor="middle" fill="#f4e3de" font-size="10.5">此时才能确定遮挡</text>
+<text x="720" y="286" text-anchor="middle" fill="#5b564d" font-size="11.5">镂空材质可先跑极简 Depth Prepass 写定深度，主光照改用 Equal 恢复 Early-Z</text>
+<text x="480" y="344" text-anchor="middle" fill="#5b564d" font-size="12.5">MSAA 解耦了着色频率与可见性采样率；Early-Z 依赖“着色前深度与覆盖已知”</text>
+</g></svg>

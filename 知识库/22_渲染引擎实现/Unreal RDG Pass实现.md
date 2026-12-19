@@ -2,11 +2,20 @@
 
 *[[00_知识库说明/知识地图#在引擎中加入效果|在引擎中加入效果专题]]　·　入门读 [[22_渲染引擎实现/引擎渲染扩展导读|引擎渲染扩展导读]]*
 
-在 Unreal 里给场景颜色做一次亮度调整，**计算着色器**读入纹理 A，把结果写到 B。后面的合成通道如果仍然读取 A，画面就不会改变。若 B 只是临时纹理，写入也没有其他可观察结果，这次计算甚至可能被剔除。
+在 Unreal 里给场景颜色做一次亮度调整，**计算着色器**读入纹理 A，把结果写到 B。后面的合成通道如果仍然读取 A，画面就不会改变。若 B 只是临时纹理，写入也没有其他可观察结果，这次计算甚至可能被剔除。RDG 的整套设计就围绕这一点：它不看你写了什么代码，只看你在参数结构里声明了哪些资源。
 
 渲染依赖图（RDG）根据通道参数追踪读写。声明 A 为输入、B 为可写资源，图就能知道这次计算依赖谁。让合成通道读取 B，图才知道结果要留到什么时候。
 
 下文采用 UE 5.4 的 `AddPass` 和着色器参数接口。代码片段位于渲染器内部，项目需要提供模块依赖和着色器类型注册。沿图从合成回查 B，再找到生成它的计算通道。
+
+顺着实现往下推，让"改了没效果"或"边缘画成了花边"的四个关节是：
+
+1. **输入输出没有进参数结构**：资源藏在全局状态里，图看不到访问，依赖与回收判断都会错。
+2. **17×9 这种非 8 整除尺寸**：`ceil(17/8)×ceil(9/8)=3×2` 组共 384 个线程，其中 153 个在有效像素内，剩下 231 个要靠边界判断退出。
+3. **回调抓错了捕获方式**：按引用捕获局部变量会在执行前失效，两眼共用可变对象会互相覆盖强度。
+4. **写回正在读的输入**：描边时像素 3 要查像素 2 的旧遮罩，若线程直接写回输入，结果就随线程先后变化。
+
+下面从计算通道示例开始。
 
 ```mermaid
 flowchart LR
@@ -32,6 +41,7 @@ flowchart LR
 *绑定 RDG 纹理视图并调度计算通道（C++ 片段）*
 
 ```cpp
+// @title: 计算通道记录 | 参数结构声明输入纹理与输出 UAV
 FExampleCS::FParameters* parameters =
     graphBuilder.AllocParameters<FExampleCS::FParameters>();
 parameters->InputTexture = inputTexture;
@@ -57,6 +67,7 @@ FComputeShaderUtils::AddPass(
 *声明纹理参数并计算线程组数（C++ 片段）*
 
 ```cpp
+// @title: 参数结构与线程组数 | 8×8 向上取整覆盖整张纹理
 // 输出宽高以纹素为单位。
 BEGIN_SHADER_PARAMETER_STRUCT(FParameters, )
     SHADER_PARAMETER(FIntPoint, Extent)
@@ -76,6 +87,7 @@ FIntVector groupCount = FComputeShaderUtils::GetGroupCount(
 *排除越界线程并写入缩放后的颜色（HLSL 片段）*
 
 ```hlsl
+// @title: 计算着色器入口 | SV_DispatchThreadID 越界即返回
 Texture2D<float4> InputTexture;
 RWTexture2D<float4> OutputTexture;
 int2 Extent;
@@ -169,3 +181,5 @@ Raster 通道参数声明颜色与深度附件及 load/store，回调设置 view
 
 - [Epic Render Dependency Graph](https://dev.epicgames.com/documentation/en-us/unreal-engine/render-dependency-graph-in-unreal-engine?application_version=5.4)，Shader Parameter Structs、Resource Lifetimes和External Resources章节，参数、通道、外部资源与调试。
 - UE5 源码，`RenderGraphBuilder.h`、`RenderGraphResources.h`、`RenderGraphUtils.h`。使用项目相同版本核对。
+- [Unreal引擎 RenderGraph 源码剖析](https://zhuanlan.zhihu.com/p/702354878)　RDG 通道注册、依赖构建与资源分配的源码侧说明。
+- [UE5 Render Dependency Graph 实用指南](https://zhuanlan.zhihu.com/p/831482785)　参数宏、UAV/SRV 声明与通道接入的实战用法。

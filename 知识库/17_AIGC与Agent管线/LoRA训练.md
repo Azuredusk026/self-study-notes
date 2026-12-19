@@ -2,9 +2,16 @@
 
 *[[00_知识库说明/知识地图#图像生成与条件控制|图像生成与条件控制专题]]　·　入门读 [[17_AIGC与Agent管线/扩散模型|扩散模型]]*
 
-让基础模型学会一种新画风，完整微调需要为大量权重保存梯度和优化器状态。**低秩适配**（LoRA）冻结基础权重，用两个较小的矩阵学习变化量。训练完成后，只需保存这部分参数就能切换风格。
+美术团队要给一个新角色配一套画风时，最直接的念头是全量微调：拿几千张审核过的设定图去更新整个网络。问题在于扩散基础模型动辄十亿级参数，完整微调要为每份权重同时保存梯度和 Adam 的一阶、二阶动量，显存立刻炸掉；更麻烦的是每个角色都产出一份几 GB 的权重副本，版本管理与切换成本高得离谱。**低秩适配**（LoRA，Low-Rank Adaptation）换了条路：把基础权重冻死，只用两个小矩阵去学权重增量，一份角色适配器往往只有几十 MB。
 
-一个 8 输入、8 输出的线性层有 64 个权重。秩取 2 时，两块矩阵各有 16 个元素。参数减少了，训练数据里的偏差仍会留下来。若人物总在同一堵墙前出现，就要用未见过的背景检查人物与墙能否分开生成。
+先把记号统一：线性层基础权重 $W$ 形状为 $d\times k$，输入 $x$ 为 $k$ 维列向量，输出 $y$ 为 $d$ 维；选取秩 $r$ 后，降维矩阵 $A$ 为 $r\times k$，升维矩阵 $B$ 为 $d\times r$；训练期缩放约定写成 $\alpha/r$，推理期再乘用户给定的强度 $s$，两者合并记作 $\lambda$。下文所有参数量核算、秩一算例与 `loralib` 的乘法顺序都按这套维度约定展开。
+
+参数变少了不代表训练变简单，数据偏差会原样留下来。顺着一次完整微调往下走，本文依次拆解四个关节：
+
+1. **低秩增量的形状与参数量**：$r(k+d)$ 对比全量 $dk$，$d=k=1024$、$r=8$ 时从哪里省出 98% 参数。
+2. **初始化的陷阱**：$A$ 与 $B$ 同时为零时两份梯度都是零，学习根本启动不了，为什么随机 $A$ 配零 $B$ 才能跑通。
+3. **秩一分支的能力上限**：手算两个输入就能看出它只能沿一个方向加减，调高推理强度也放不出第二个方向。
+4. **数据集的隐性纠缠**：所有角色图都在白墙前，模型会把“白墙”一起学进触发词，如何用分组验证与描述拆分排查。
 
 ## 低秩适配
 
@@ -54,6 +61,7 @@ flowchart LR
 *固定基础线性层并保存低秩参数（Python 片段）*
 
 ```python
+# @title: 冻结基础线性层并登记秩 | 关掉 base 的 requires_grad，只留低秩矩阵接收梯度
 import math
 import torch
 import torch.nn as nn
@@ -74,6 +82,7 @@ class LoRALinear(nn.Module):
 *计算低秩增量与合并权重（Python 片段）*
 
 ```python
+# @title: 计算低秩增量与合并权重 | forward 不合并权重，merged_weight 把增量预乘进 W
         self.train_scale = alpha / float(rank)
         self.lora_a = nn.Parameter(torch.empty(rank, in_features))
         self.lora_b = nn.Parameter(torch.zeros(out_features, rank))
@@ -98,7 +107,7 @@ class LoRALinear(nn.Module):
 
 ## 训练集与图像描述
 
-先明确希望学到的特征，再让其余因素在训练集中充分变化。
+公式能算清秩的边界，剩下的失真几乎都来自数据。先明确希望学到的特征，再让其余因素在训练集中充分变化。
 
 - 有明确授权和来源。
 - 覆盖希望泛化的视角、光照和背景。
@@ -114,6 +123,7 @@ class LoRALinear(nn.Module):
 *记录样本来源、内容哈希与授权状态（Python 片段）*
 
 ```python
+# @title: 记录样本来源与授权 | source_group 用原图组标识，挡住裁切变体跨集泄漏
 import hashlib
 from dataclasses import dataclass
 from typing import Dict, List, Set, Tuple
@@ -132,6 +142,7 @@ class SampleItem:
 *按原图分组划分训练集与验证集（Python 片段）*
 
 ```python
+# @title: 按原图分组划分数据集 | 先按 image_sha256 去重，再按 source_group 哈希整组进训练或验证
 def split_lora_dataset(
     items: List[SampleItem], val_ratio: float = 0.2
 ) -> Tuple[List[SampleItem], List[SampleItem]]:
@@ -184,7 +195,7 @@ def split_lora_dataset(
 
 ### 基础模型与适配器版本
 
-保存适配器时要同时保存兼容的基础模型信息。
+训练跑完只是开始，交付物要能被别人复现。保存适配器时要同时保存兼容的基础模型信息。
 
 - 模型 ID、文件哈希、许可/来源。
 - 兼容基础模型与架构。
@@ -271,3 +282,5 @@ def split_lora_dataset(
 
 - [LoRA](https://arxiv.org/html/2106.09685v2)　第4.1节低秩更新、参数与初始化。
 - [DDPM](https://arxiv.org/html/2006.11239v2)　Algorithm 1的噪声训练目标。
+- [Stable Diffusion——LoRA原理与实践](https://zhuanlan.zhihu.com/p/627133491)　中文专栏梳理秩、`alpha` 与缩放口径，方便核对训练和推理约定。
+- [LoRA 在 Stable Diffusion 中的应用](https://zhuanlan.zhihu.com/p/678605372)　原理讲解与代码示例，可用于对照适配器的合并与加载路径。

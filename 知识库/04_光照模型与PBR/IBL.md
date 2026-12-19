@@ -2,37 +2,44 @@
 
 *[[00_知识库说明/知识地图#反射与环境光|反射与环境光专题]]　·　入门读 [[04_光照模型与PBR/Cubemap环境采样|立方体贴图采样]]*
 
-同一扇亮窗映在镜面球上，窗框清晰可见。换成磨砂金属，只剩一片宽亮斑。再换成白墙，连窗的位置也很难辨认。怎样用一张环境图算出这三种结果？
+同一扇明亮的窗户映在镀铬镜面球上，窗框棱角分明；换成拉丝磨砂金属，窗框化作一团边缘柔和的宽亮斑；再换成白粉墙面，连窗户的具体轮廓都消失了，只剩朝向窗户那半边墙整体偏亮。如果在着色器里每帧对每个像素向整个半球发射几百条射线去积分这张环境图，显卡帧率会当场崩溃；怎样仅靠两三次纹理查询，就同时算准这三种截然不同的材质表现？
 
-基于图像的照明（Image-Based Lighting，IBL）把环境图看成各方向射来的光。每个表面点都要按材质对这些光加权。漫反射只随法线改变，可以预先算好半球积分。镜面反射还随视线和粗糙度改变，实时渲染常把这部分计算拆给预过滤环境图和一张二维查找表。
+这就是**基于图像的照明**（Image-Based Lighting，IBL）在实时渲染里的核心拆解思路：把一张 **线性 HDR 环境图**当成来自四面八方的无穷远光源，提前在离线或探针更新阶段把昂贵的半球积分预计算好。约定世界空间单位法线为 $N$、指向相机的单位视线为 $V$、反射方向为 $R = \operatorname{reflect}(-V, N)$、半向量为 $H$，材质感知粗糙度为 $\text{roughness} \in [0,1]$（微表面粗糙度 $\alpha = \max(\text{roughness}^2, 0.002)$），正入射菲涅耳反射率为 $F_0$。
+
+漫反射只随表面法线 $N$ 变化，直接预卷积成一张极小的辐照度图或球谐系数即可；真正棘手的是同时依赖 $N$、$V$、粗糙度与 $F_0$ 的镜面反射积分。顺着 Epic Games 经典的 **Split-Sum（分离求和）近似**往下推，会依次遇到四个最容易算错系数或出现伪影的环节：
+
+1. **为什么镜面球转开后窗框消失了，白墙却一直亮着**：对比理想镜面、粗糙微表面与漫反射三者在环境图上覆盖的立体角权重，看清漫反射积分里的 $\pi$ 到底该在烘焙端还是运行时除掉。
+2. **两套完全不同的 Mipmap 分别管什么**：目标预过滤图的 Mip 对应材质粗糙度，烘焙时读取的源环境图 Mip 又怎样按样本立体角抑制强小光源的闪烁噪点？
+3. **二维 BRDF 查找表（LUT）怎样把菲涅耳 $F_0$ 拆出来**：用半向量重要性采样消掉法线分布项 $D$ 后，为什么落到表面以下的无效样本仍然必须计入总分母 $M$？
+4. **分离近似在掠射角与室内近墙处有哪些先天盲区**：为什么设 $N=V=R$ 会丢掉掠射角高光拉长，物体离开探针中心后又该如何做包围盒视差修正？
 
 ## 窗框转出镜面以后，墙为什么还亮着
 
-把窗外的亮度设为 10，室内其余方向设为 1。先看镜面球上一个固定点，挪动相机，让反射方向从窗内移到窗外。忽略反射率的变化，理想镜面查到的入射亮度会从 10 跳到 1。要判断跳变发生的位置，先用 [[04_光照模型与PBR/Cubemap环境采样|Cubemap 的方向寻址]] 看反射方向何时跨过窗框。
+先把窗外的线性亮度设为 $10$，室内其余方向设为 $1$，跟着同一颗球上的固定点做三次观察实验：
 
-再把同一点换成磨砂面。假设反射方向已经指向暗墙，周围方向里仍有一部分能看见窗外。按预过滤的方向权重归一化以后，若窗外占四分之一，环境图就会返回 `10×0.25 + 1×0.75 = 3.25`。这里的四分之一取决于窗户离反射方向有多远。把窗挪到高光范围以外，即使它在环境图上的面积没变，贡献也会下降。
+- **理想镜面球**：挪动相机让反射方向 $R$ 从窗内跨过窗框移到暗墙上（方向寻址规则见 [[04_光照模型与PBR/Cubemap环境采样|Cubemap环境采样]]），忽略菲涅耳变化时，查到的入射亮度会瞬间从 $10$ 跌到 $1$。
+- **磨砂金属球**：即使主反射方向 $R$ 已经指向暗墙，围绕 $R$ 张开的微表面高光波瓣里仍有一部分方向能扫到窗户。若按波瓣权重归一化后窗户占了 $25\%$，预过滤环境图就会平滑返回 $10\times 0.25 + 1\times 0.75 = 3.25$；继续转头让窗户彻底离开波瓣，贡献才慢慢退回 $1$。
+- **理想漫反射白墙**：权重只取决于来光与法线 $N$ 的夹角余弦及立体角，与相机站在哪无关。若窗户占整个法线半球余弦权重的 $10\%$，墙面收到的平均入射亮度恒为 $10\times 0.1 + 1\times 0.9 = 1.9$，乘上反照率 $\rho = 0.5$ 得 $0.95$。此时只移动相机盯住墙上同一点，亮度绝不该跟着跳变——一旦跳变，说明漫反射误拿反射向量 $R$ 去查图了。
 
-换成理想漫反射墙面，权重只跟来光相对法线的角度以及所占立体角有关。若窗户占整个半球余弦加权积分的十分之一，墙面得到的平均入射亮度为 `10×0.1 + 1×0.9 = 1.9`。反照率为 0.5 时，出射亮度为 0.95。现在只挪相机，盯住墙上同一点，数值应保持不变。如果它也随窗框进出镜面而跳变，检查漫反射查询有没有误用反射方向。
+## 漫反射辐照度与 π 的归属
 
-## Diffuse Irradiance
+Lambert 漫反射对半球环境光做余弦加权积分，结果随法线变化非常平缓，工程上常存为低分辨率 **Irradiance Cubemap**、二阶[[01_数学与采样/球谐光照|球谐系数（SH）]]或[[05_光照阴影与GI/Light Probe|光照探针]]。
 
-Lambert 漫反射对环境光做余弦加权半球积分。结果变化平滑，可以：
+接入一套烘焙工具链时，第一件要核对的账就是**Lambert BRDF 分母里的 $\pi$ 在哪一步除过**。辐照度定义为
 
-- 卷积到低分辨率 Irradiance Cubemap；
-- 用低阶 SH 保存；
-- 在 Probe 中保存并插值。
+$$
+E(N) = \int_{\Omega} L_i(L)\max(N\cdot L, 0)\,d\omega_L.
+$$
 
-Lambert 漫反射中的 $\pi$ 应该在哪一步除掉？先确认烘焙端保存的量。辐照度为 $E(N)=\int L_i(L)\max(N\cdot L,0)d\omega_L$。若纹理保存 $E$，运行时计算 $\rho E/\pi$。若纹理保存 $E/\pi$，运行时只乘反照率 $\rho$。
+若离线纹理原样保存辐照度 $E(N)$，运行时着色器就要算 $\rho\,E(N)/\pi$；若烘焙器输出前已经除以 $\pi$（存成了辐射亮度量纲的平均环境色），运行时就只乘反照率 $\rho$。
 
-用常量环境 $L_i=2.0$ 照亮反照率 $\rho=0.5$ 的表面，半球积分给出 $E=2.0\pi\approx6.2832$。正确的线性输出为 $0.5\times2.0=1.0$。测到 $1/\pi\approx0.3183$ 时，两端都除过 $\pi$。测到 $\pi\approx3.1416$ 时，两端都漏掉了这一步。
+检查方法极其简单：放一张各方向恒为 $L_i = 2.0$ 的纯白环境图，照亮反照率 $\rho = 0.5$ 的白球。半球余弦积分严格给出 $\int \max(N\cdot L, 0)\,d\omega_L = \pi$，因此 $E = 2.0\pi \approx 6.2832$，最终正确的漫反射出射亮度应当恰好等于 $\rho L_i = 0.5\times 2.0 = 1.0$。如果画面测出来是 $1/\pi \approx 0.3183$，说明烘焙和运行时重复除了两次 $\pi$；测出来是 $\pi \approx 3.1416$，则是两端都漏除了 $\pi$。
 
-该项仅保留余弦卷积后的低频漫反射光照，镜面反射需由按粗糙度预过滤的高频环境图单独求解。
+## 镜面预过滤与 Split-Sum 分离近似
 
-## Specular Prefilter
+漫反射搞定后，看更复杂的镜面反射积分 $\int_{\Omega} L_i(L)\,f_r(L, V)\max(N\cdot L, 0)\,d\omega_L$。它同时受环境图、粗糙度、视角 $N\cdot V$ 与材质 $F_0$ 四个维度控制，没法塞进一张低维贴图里。Brian Karis 提出的 **Split-Sum 近似**把积分拆成前后两项相乘：第一项按粗糙度预先模糊环境图（沿反射方向 $R$ 读取），第二项把微表面 BRDF 自身对单位白环境的半球响应预积成一张只依赖 `(N·V, roughness)` 的二维查找表 **BRDF LUT**。
 
-Split-sum 近似把镜面积分拆成两次查询。沿反射方向查预过滤环境图，得到高光覆盖范围内的环境颜色。再用视角和粗糙度查 BRDF LUT，估计材质会反射其中多少光。
-
-这样换一张 HDR 天空只需重新处理环境图。只要微表面模型和参数映射保持一致，不同天空、不同金属颜色都能共用同一张 LUT。
+这样一来，关卡里换十张不同的 HDR 天空，只需各自重跑环境预过滤，全游戏所有金属与电介质材质都能共用同一张极小的二维 BRDF LUT：
 
 ```mermaid
 flowchart LR
@@ -46,59 +53,45 @@ flowchart LR
     DiffOut --> Final["最终 IBL 间接光照\n（可叠局部遮挡与视差修正）"]
     Comb --> Final
 ```
-*环境光的方向分布保存在预过滤贴图里。观察方向改变时，还要根据视角和粗糙度查询积分表。*
+*环境光的方向分布保存在预过滤贴图里；观察方向与菲涅耳变化则交由二维 BRDF 积分表补偿。*
 
-这里有两种用途不同的 Mip。**目标图的 Mip** 对应一组预先选定的粗糙度。烘焙每一级时，都要按相应的 GGX 分布重新对环境采样。普通缩图无法还原这种方向权重。
+阅读烘焙代码时，务必分清名字都叫 Mip、职责却完全不同的两套层级：
 
-**源图的 Mip** 决定每次烘焙采样覆盖多大范围。若一个样本代表的立体角远大于一个纹素，读取稍模糊的源图可以降低小而亮的光源造成的噪点。
+- **目标预过滤图的 Mip**：每一级对应一个预设粗糙度（如第 $0$ 级为理想镜面，最高级为完全粗糙），必须用对应宽度的 GGX 波瓣对球面方向做重要性卷积，直接拿普通图像硬件盒滤波缩图会让高光形状彻底失真。
+- **源环境图的 Mip**：烘焙器每次投出一条采样射线时，若样本稀疏而源图上恰好有一颗极亮极小的太阳纹素，直接采第 $0$ 级会爆出满脸麻点。按该样本覆盖的立体角去读源图稍粗的一级 Mip，能干净压住高亮噪点。
 
-常见伪影及原因：
+### 运行时的两次查表与半纹素对齐
 
-- Roughness 接近 0 时样本锥很窄，样本数不足会漏掉高亮点；
-- Cubemap 面边界没有无缝采样或跨面 Mip，会出现接缝；
-- 直接用 `roughness * mipCount`，却没有匹配烘焙器的分布和 Mip 数，会让模糊速度错误；
-- LUT 烘焙参数位于纹素中心，却在运行时按端点格点解释，会产生半纹素偏移；地址映射必须与烘焙约定相同；
-- 低分辨率预过滤图会让强小光源在相邻 Mip 间突然消失。
-
-### 运行时的分离求值
-
-`N` 和指向相机的 `V` 都是世界空间单位向量。环境图和 LUT 分别返回线性 HDR 颜色和两个标量系数，最后一步才代入材质的 `F0`。
-
-*执行 Split-Sum 间接镜面采样与 BRDF LUT 半纹素对齐查询（HLSL 片段）*
+预过滤贴图与双通道线性 LUT 就位后，运行时片元着色器只需两次 `SampleLevel` 查询。注意离线烘焙 LUT 时通常在每个纹素正中心 `(index + 0.5) / lutSize` 计算参数，因此运行时采样坐标必须钳制在 `[0.5 / lutSize, 1 - 0.5 / lutSize]` 内，避免掠射角 $N\cdot V \to 0$ 时线性插值踩到纹理边缘外或产生半纹素偏移：
 
 ```hlsl
+// @title: Split-Sum 间接镜面采样与 BRDF LUT 半纹素对齐查询 | 线性 HDR 空间
 float3 R = reflect(-V, N);
 float3 environment = Prefiltered.SampleLevel(LinearClamp, R, roughness * maxMip).rgb;
-float2 parameter = float2(saturate(dot(N,V)), roughness);
-// 本片段的 LUT 在每个纹素中心按 parameter=(index+0.5)/size 烘焙。
+
+float2 parameter = float2(saturate(dot(N, V)), roughness);
 float2 lutUV = clamp(parameter, 0.5 / lutSize, 1.0 - 0.5 / lutSize);
 float2 terms = BrdfLut.SampleLevel(LinearClamp, lutUV, 0).rg;
+
 float3 specular = environment * (F0 * terms.x + terms.y);
 ```
 
-`lutSize` 是 LUT 的二维纹素数，`maxMip=mipCount-1`。本片段的每个环境 mip 对应均匀分布的感知粗糙度；使用其他烘焙分布时应换成对应映射。资源为线性 HDR Cubemap 与双通道线性 LUT，可见性未包含，漫反射另从辐照度求值。Split-sum是分离近似，高频环境和局部遮挡仍有误差。
+代回前面的窗框例子验算：设目标预过滤图共 $9$ 级（`maxMip = 8`），粗糙度 $0.5$ 读取第 $4$ 级拿到环境色 $3.25$，查 LUT 得到 `(A, B) = (0.8, 0.02)`。对高反射金属某通道 $F_0 = 0.8$，输出为 $3.25\times(0.8\times 0.8 + 0.02) = 2.145$；换成普通清漆电介质 $F_0 = 0.04$，同一通道立即降为 $0.169$，而窗框的模糊半径丝毫不变。
 
-回到刚才的窗框。假设目标图有 9 级，按感知粗糙度均匀烘焙，粗糙度 0.5 要读第 4 级。若这一方向读到 3.25，积分表给出示例系数 `A=0.8`、`B=0.02`，取某个颜色通道的 `F0=0.8`，间接镜面结果就是 `3.25×(0.8×0.8+0.02)=2.145`。只换成 `F0=0.04` 的漆面，该通道就降到 0.169，窗框的模糊程度应当不变。若换颜色后连读取的层级都变了，检查材质解包和传给采样器的粗糙度。
+### 半向量重要性采样与源图 Mip 立体角计算
 
-### 半向量采样与积分权重
-
-取法线 $N=(0,0,1)$，两维均匀样本为 $u_1,u_2$，以 $\alpha=\max(roughness^2,0.002)$ 表示 GGX 宽度，与 BRDF 篇的有限波瓣下限一致。按 NDF 采样半向量时
+接下来看离线端怎样生成预过滤图与 LUT。以局部正 $Z$ 轴对齐宏观法线 $N$，取二维低差异均匀序列 $(u_1, u_2) \in [0,1)^2$（如 Hammersley 序列），按 [[04_光照模型与PBR/BRDF与微表面模型|GGX 法线分布]] 生成半向量 $H$：
 
 $$
-\phi=2\pi u_2,\quad
-\cos\theta_H=\sqrt{\frac{1-u_1}{1+(\alpha^2-1)u_1}},\quad
-p_H(H)=D(H)(N\cdot H).
+\phi = 2\pi u_2,\qquad
+\cos\theta_H = \sqrt{\frac{1 - u_1}{1 + (\alpha^2 - 1)u_1}},\qquad
+p_H(H) = D(H)(N\cdot H).
 $$
 
-由 $L=2(V\cdot H)H-V$ 得到光线方向。反射变换的雅可比给出 $p_L(L)=p_H(H)/(4|V\cdot H|)$。计算下文的 BRDF LUT 时，$V\cdot H\le0$ 或 $N\cdot L\le0$ 的样本贡献为零，仍计入总样本数 $M$。只除以有效样本数会高估反射率。
-
-预过滤环境常进一步取 $N=V=R$，按粗糙度采样后累加 $L_i(L)(N\cdot L)$，再除以余弦权重总和。归一化使常量环境保持常量；这个加权平均属于基于 $N=V=R$ 假设的分离近似，在掠射角与高粗糙度下会偏离任意视角的完整 BRDF 积分。
-
-先在局部坐标系里生成半向量，再把局部正 Z 轴对准世界法线 `N`。这里传入的 `alpha` 已经平方映射并限制在 0.002 以上。
-
-*按 GGX 分布执行局部切线空间至世界空间的半向量重要性采样（HLSL 片段）*
+再由反射关系 $L = 2(V\cdot H)H - V$ 折算出入射光方向 $L$，从半向量立体角换到入射光立体角的雅可比行列式给出概率密度 $p_L(L) = p_H(H) / (4|V\cdot H|)$。预过滤环境图时未知运行时相机在哪，因此进一步假设正视 $N = V = R$，按余弦权重 $\max(N\cdot L, 0)$ 加权平均采样颜色，使常量环境在各级粗糙度下保持亮度恒定：
 
 ```hlsl
+// @title: GGX 半向量重要性采样（局部切线空间转世界空间） | 烘焙预过滤图与 LUT 共用
 static const float PI = 3.14159265359;
 
 float3 ImportanceSampleGGX(float2 u, float3 N, float alpha)
@@ -108,6 +101,7 @@ float3 ImportanceSampleGGX(float2 u, float3 N, float alpha)
     float cosTheta = sqrt((1.0 - u.x) / (1.0 + (a2 - 1.0) * u.x));
     float sinTheta = sqrt(max(0.0, 1.0 - cosTheta * cosTheta));
     float3 hLocal = float3(cos(phi) * sinTheta, sin(phi) * sinTheta, cosTheta);
+
     float3 up = (abs(N.z) < 0.999) ? float3(0.0, 0.0, 1.0) : float3(1.0, 0.0, 0.0);
     float3 tangent = normalize(cross(up, N));
     float3 bitangent = cross(N, tangent);
@@ -115,11 +109,10 @@ float3 ImportanceSampleGGX(float2 u, float3 N, float alpha)
 }
 ```
 
-假设源图单面宽 256 个纹素，总共取 64 个样本，某方向的 `pdfL=0.5`。按下文的立体角比值计算，这次采样应读源图约第 5 级。相邻样本的概率密度改变，读到的源图层级也可以不同。
-
-*基于样本立体角与纹素立体角比值计算预过滤源 Cubemap 层级（HLSL 片段）*
+确定采样方向 $L$ 的概率密度 $p_L$ 后，单次样本管辖的平均立体角约为 $\Omega_s = 1 / (M p_L)$，而单面宽 $W$ 纹素的源 Cubemap 每个纹素张成的平均立体角约为 $\Omega_t = 4\pi / (6 W^2)$。每升一级 Mip 纹素面积扩大 $4$ 倍，两边比值取对数折半，就得到该次采样应当读取的源图层级（比如单面宽 $256$、总样本 $M=64$、某方向 $p_L = 0.5$ 时，约读源图第 $5$ 级）：
 
 ```hlsl
+// @title: 按样本立体角与纹素立体角之比选取源 Cubemap 层级 | 抑制小亮光源预过滤噪点
 float ComputePrefilterSourceLod(
     float NoH, float VoH, float alpha, float faceWidth, uint sampleCount, float maxSrcMip)
 {
@@ -134,63 +127,49 @@ float ComputePrefilterSourceLod(
 }
 ```
 
-### BRDF 积分表
+### 二维 BRDF 积分表与分母陷阱
 
-把 **Schlick** 写成 $F=F_0(1-F_c)+F_c$，其中 $F_c=(1-V\cdot H)^5$。代入 Monte Carlo 权重后，$D$ 与半向量密度中的 $D$ 抵消，得到
+把 Schlick 菲涅耳拆成 $F = F_0(1 - F_c) + F_c$（其中 $F_c = (1 - V\cdot H)^5$），代入 Monte Carlo 估计式 $\frac{1}{M}\sum \frac{f_r(L,V)(N\cdot L)}{p_L(L)}$ 后，分子与分母里的法线分布项 $D(H)$ 恰好对消，只剩几何遮蔽与内积比值：
 
 $$
-g=\frac{G(L,V)(V\cdot H)}{(N\cdot V)(N\cdot H)},\qquad
-A=\frac1M\sum (1-F_c)g,\quad B=\frac1M\sum F_cg.
+g = \frac{G(L, V)(V\cdot H)}{(N\cdot V)(N\cdot H)},\qquad
+A = \frac{1}{M}\sum (1 - F_c)\,g,\qquad
+B = \frac{1}{M}\sum F_c\,g.
 $$
 
-运行时使用 $F_0A+B$。完整 CPU 循环见 [lighting_models.py 的 integrate_lut](../examples/revision/lighting_models.py)，采用与 BRDF 篇相同的可分离 Smith 项、Hammersley 样本和拒绝规则。LUT 端点采用纹素中心处的参数，$N\cdot V$ 与 $\alpha$ 均保持正值，避免退化除法。
+自己写离线积分器时最隐蔽的 bug 出在分母 $M$ 上（完整参考实现见 [lighting_models.py 的 integrate_lut](../examples/revision/lighting_models.py)）：当随机抽出的半向量导致折算出的光线 $L$ 钻到了表面以下（$N\cdot L \le 0$），这根光线的贡献当然是 $0$，但它**依然占用了 $M$ 次抽样名额中的一个**！
 
-在 `integrate_lut` 里只投四个样本，取 $N=V$、$\alpha=1$。此时 $N\cdot H=\sqrt{1-u}$，所以反射方向的高度 $N\cdot L=2(1-u)-1$。四个区间中点对应的高度依次为 0.75、0.25、−0.25、−0.75。后两个落到表面以下，`continue` 让它们各贡献零。
+拿 $M=4$、正视 $N=V$、$\alpha=1$ 手算验证：四个均匀中点对应的 $N\cdot L$ 依次为 $0.75, 0.25, -0.25, -0.75$，后两次落入背面贡献为零，前两次给出 $A + B = (6/7 + 2/5) / 4 = 11/35$。如果错误地只除以有效的 $2$ 次样本，结果会翻倍变成 $22/35$，放进纯白环境（[白炉测试](../examples/revision/test_lighting.py)）里会让粗糙金属无中生有地亮一倍！
 
-记 $\mu=N\cdot L$，前两个样本的 $g$ 化简成 $2\mu/(1+\mu)$。合看两个通道，$A+B=(6/7+2/5)/4=11/35$。末尾 `return a/count, b/count` 保留了全部四次抽取。若只除以通过的两次，就变成 $22/35$。在白色环境里把 $F_0$ 设为 1，这个分母错误会让粗糙表面亮一倍。
+## 分离近似的先天盲区与室内视差修正
 
-样本代表的立体角约为 $\Omega_s=1/(M p_L)$。边长为 $W$ 的 Cubemap 每纹素平均立体角约为 $\Omega_t=4\pi/(6W^2)$，因此源图级别可取 $lod=\tfrac12\log_2(\Omega_s/\Omega_t)$ 并限制到有效范围。每升一级，纹素面积约变为四倍，这是二分之一系数的来源。各面实际立体角不均匀，该公式使用平均值，工程还可加入经过测量的过滤偏置。
+Split-Sum 之所以能跑得飞快，靠的是烘焙预过滤图时强行令 $N = V = R$（各向同性圆形波瓣）以及假设环境位于无穷远。到了真实关卡里，这两个假设会留下两处肉眼可见的破绽：
 
-BRDF LUT 保存上述两个系数，输入限定在 $[0,1]^2$。它与固定的 NDF、Geometry 项和采样约定强绑定，更换材质 BRDF 模型时须同步重新积分生成配套 LUT。
+1. **掠射角高光失去拉长拖尾**：当视线贴近水平湿润路面看远处路灯时，真实微表面波瓣在入射方向上会被显著拉长成细长光柱；而 $N=V=R$ 烘出来的预过滤图在任何视角下都只是圆溜溜的一团模糊斑。
+2. **室内反射像贴在天边一样不随走动移动**：在房间中央放一个局部反射探针，角色端着镜面金属盘走向墙边时，如果不考虑房间尺寸直接拿反射方向 $R$ 查探针，盘子里的窗户就像远山一样钉死不动。
 
-## Split-sum 的限制
-
-把观察方向压到接近地平线，真实高光会沿特定方向拉长。烘焙时令 $N=V=R$，同一粗糙度只留下围绕反射方向对称的模糊结果。LUT 能调整亮度，却无法从一个平均颜色里恢复被抹掉的窗框形状。
-
-另一类误差来自位置。窗户被柱子挡住时，探针仍可能看得见它。此时需要额外估计镜面遮挡，单独提高预过滤分辨率没有帮助。
+下表汇总了整套 IBL 四大组件的职责与联调核对要点：
 
 | IBL 组件 | 离线生成方式 | 运行时查询参数 | 典型错配与验收关注点 |
 | :--- | :--- | :--- | :--- |
 | Diffuse Irradiance（贴图或 SH） | 对环境图做余弦加权半球卷积 | 表面世界法线 $\mathbf N$ | 核对烘焙端是否已除 $\pi$；常量环境 $L_i=C$ 下漫反射输出 $\rho C$ |
 | Prefiltered Environment Map | 设 $\mathbf N=\mathbf V=\mathbf R$，按 GGX 采样加权并结合立体角选源 Mip | 反射方向 $\mathbf R$ 与 `roughness * maxMip` | 粗糙度到 Mip 映射须匹配烘焙分布；启用跨面无缝滤波 |
-| BRDF LUT (`A, B` 双通道) | Hammersley 采样对 Schlick 拆项积分（绑定固定 NDF 与 Smith $G$） | `(saturate(N·V), roughness)` 半纹素钳制 UV | 更换 NDF 或 Smith 几何项须重烘；半纹素偏移引起边缘错值 |
+| BRDF LUT (`A, B` 双通道) | Hammersley 采样对 Schlick 拆项积分（绑定固定 NDF 与 Smith $G$） | `(saturate(N·V), roughness)` 半纹素钳制 UV | 更换 NDF 或 Smith 几何项须重烘；分母必须保留背面零贡献样本 |
 | Reflection Probe 与局部修正 | 场景布点捕获 + Box Projection / 多 Probe 混合 / SSR | 着色点位置、反射方向 $\mathbf R$ 与包围盒 | 缺少局部遮挡信息易漏光，需配合 Specular Occlusion 约束 |
 
-## Probe 和 Reflection Capture
-
-### 视差修正与多 Probe 混合
-
-Reflection Probe 保存某个位置周围的环境。物体远离 Probe 中心后，简单按反射方向采样会产生“反射贴在无限远”的感觉。
-
-常见处理：
-
-- 多 Probe 混合；
-- Box Projection/Parallax Correction；
-- 屏幕空间反射补局部细节；
-- 光追反射处理动态和离屏信息。
-
-以轴对齐的房间为例，假定着色点在盒内。沿 `reflDirWS` 找到射线离开盒子的点，再从捕获中心指向该点。盒外起点还需要判断射线是否进入盒子，不能直接套用下面的出口公式。
-
-*计算局部 Reflection Probe 的包围盒射线求交与视差方向修正（HLSL 片段）*
+对于第二个室内错位问题，只要房间大致呈盒状，就可以先求着色点发出的射线 `posWS + t * reflDirWS` 与房间包围盒的交点，再把采样向量改写成“从探针捕获中心指向该墙面交点”——这就是局部探针最常用的**盒投影视差修正**（多探针平滑过渡与分帧更新状态机紧接着在下一篇 [[05_光照阴影与GI/Reflection Probe|Reflection Probe]] 中展开）：
 
 ```hlsl
+// @title: 轴对齐探针包围盒射线求交与反射视差方向修正 | 着色点位于盒内前提
 struct BoxProbeVolume {
     float3 centerWS;
     float3 boxMinWS;
     float3 boxMaxWS;
 };
-float3 ApplyBoxProjection(float3 posWS, float3 reflDirWS, BoxProbeVolume probe) {
-    // 对接近零的方向分量做有符号下限保护，避免射线求交出现 NaN/Inf
+
+float3 ApplyBoxProjection(float3 posWS, float3 reflDirWS, BoxProbeVolume probe)
+{
+    // 对接近零的分量做带符号下限保护，防止平行于墙面时 1/0 产生 NaN/Inf
     float3 safeDir = float3(
         abs(reflDirWS.x) > 1e-5 ? reflDirWS.x : (reflDirWS.x >= 0.0 ? 1e-5 : -1e-5),
         abs(reflDirWS.y) > 1e-5 ? reflDirWS.y : (reflDirWS.y >= 0.0 ? 1e-5 : -1e-5),
@@ -199,31 +178,33 @@ float3 ApplyBoxProjection(float3 posWS, float3 reflDirWS, BoxProbeVolume probe) 
     float3 invDir = 1.0 / safeDir;
     float3 tMinPlane = (probe.boxMinWS - posWS) * invDir;
     float3 tMaxPlane = (probe.boxMaxWS - posWS) * invDir;
-    // 取每条轴向射出包围盒的正向距离，再取三轴最小值作为最近壁面交点
     float3 tExit = max(tMinPlane, tMaxPlane);
     float hitDist = min(tExit.x, min(tExit.y, tExit.z));
+
     float3 hitPosWS = posWS + reflDirWS * max(hitDist, 0.0);
     float3 corrected = hitPosWS - probe.centerWS;
     return (dot(corrected, corrected) > 1e-8) ? normalize(corrected) : reflDirWS;
 }
 ```
 
-## 验证方法
+---
 
-先用单位白色环境。预过滤结果每一级都应是白色，令 $F_0=1$，镜面输出便只有 `A+B`。在正视、粗糙度为 1 时，本文的单次散射模型应得到 `1-ln(2)`，可与[独立半球积分](../examples/revision/test_lighting.py)对照。
+**试一试**　把一颗反照率 $\rho = 0.5$、金属度为 $0$ 的纯漫反射球放进各方向亮度恒为 $1.0$ 的白色环境图里，画面测出球体线性亮度高达 $1.57$ 左右（约 $\pi / 2$）。问题出在离线烘焙端还是着色器端？
 
-再换成只有一扇亮窗的环境。保持球的位置不动，逐级增加粗糙度，看窗框怎样变模糊。最后固定粗糙度，移动球远离捕获中心，观察窗的位置。这样可以分开判断过滤误差和视差。
+> [!question]- 展开看推理
+> 单位白环境的半球余弦积分辐照度为 $E = \pi$，乘上 $\rho = 0.5$ 正好是 $\pi / 2 \approx 1.5708$。说明离线烘焙保存的是未除 $\pi$ 的原始辐照度 $E$，而运行时着色器也漏掉了 Lambert BRDF 的 $1/\pi$ 归一化因子，导致间接漫反射整体偏亮了 $\pi$ 倍。
 
 ## 相关主题
 
 **接着读**　[[05_光照阴影与GI/Reflection Probe|反射探针]]　·　[[00_知识库说明/知识地图#反射与环境光|回到专题自测]]
 
-- [[04_光照模型与PBR/BRDF与微表面模型|BRDF与微表面模型]]
-- [[05_光照阴影与GI/Reflection Probe|Reflection Probe]]
-- [[04_光照模型与PBR/法线贴图|法线贴图]]
-- [[04_光照模型与PBR/Cubemap环境采样|Cubemap环境采样]]
+- [[04_光照模型与PBR/BRDF与微表面模型|BRDF与微表面模型]]：GGX 法线分布、Smith 几何遮蔽与多散射能量补偿。
+- [[04_光照模型与PBR/Cubemap环境采样|Cubemap环境采样]]：六面方向映射、跨面无缝过滤与动态双缓冲捕获。
+- [[01_数学与采样/球谐光照|球谐光照]]：用 9 个二阶系数紧凑编码低频漫反射辐照度。
 
 ## 参考资料
 
-- [Filament：Image based lights 与 Importance sampling for the IBL](https://google.github.io/filament/main/filament.html#annex/importancesamplingfortheibl)，核对分离近似、NDF 密度与源 mip 的立体角关系。
-- Brian Karis, [Real Shading in Unreal Engine 4](https://blog.selfshadow.com/publications/s2013-shading-course/karis/s2013_pbs_epic_notes_v2.pdf)，环境项与 BRDF 项分离的原始说明。
+- Brian Karis, [*Real Shading in Unreal Engine 4*](https://blog.selfshadow.com/publications/s2013-shading-course/karis/s2013_pbs_epic_notes_v2.pdf), SIGGRAPH 2013（提出实时 PBR 环境光 Split-Sum 预过滤环境图 + 二维 BRDF LUT 的原始文献）。
+- Google Filament, [*Image-Based Lights & Importance Sampling for the IBL*](https://google.github.io/filament/Filament.html)（分离近似假设、立体角源 Mip 选择与多散射补偿推导）。
+- 知乎专栏，《[浅谈 IBL (Image-based Lighting)](https://zhuanlan.zhihu.com/p/659128090)》（漫反射辐照度卷积与镜面预过滤两路管线的工程梳理）。
+- 知乎专栏，《[Filament引擎的PBR实现](https://zhuanlan.zhihu.com/p/411393008)》（标准微表面模型与环境光预积分在引擎中的衔接细节）。

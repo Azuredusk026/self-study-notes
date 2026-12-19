@@ -2,15 +2,24 @@
 
 *[[00_知识库说明/知识地图#间接光与环境遮蔽|间接光与环境遮蔽专题]]　·　入门读 [[05_光照阴影与GI/GI方案选择|全局光照方案选择]]*
 
-一面砖墙只用一小块砖纹反复平铺，为什么窗边的亮斑只出现一次？砖纹可以重复，照到每块砖上的光却不同。
+一面砖墙只用一小块砖纹反复平铺，为什么窗边的亮斑只出现一次？砖纹可以重复，照到每块砖上的光却不同。把这句话落到实现上就是两套纹理坐标：材质 UV 可以互相重叠、反复平铺，负责描述「每处表面长什么样」；光照 UV 必须互不重叠，负责描述「这处表面收到了多少光」。一旦强行让两者共用一套坐标，亮斑就会跟着砖纹一起重复，墙角的光也跑到窗边去。
+
+这篇沿用前文的约定：贴图里存的是线性空间辐照度，Lambert 漫反射按 $\rho E/\pi$ 求值，图中纹素尺寸单位为纹素（texel），图集 UV 归一化到 $[0,1]$。区别只在于：这份数据的生产者在离线烘焙器，消费者是运行时着色器，中间隔着一整套打包、编码与压缩流程。
+
+沿着这条生产—消费链路，有四个环节会依次出问题：
+
+1. **为什么砖墙需要第二套 UV**：光照 UV 与材质 UV 的分工，以及图表（chart）如何把窗边、墙角分派到不同纹素。
+2. **法线贴图动了，烘焙的光为什么不跟着变**：非方向性 Lightmap 只存一个标量积分值，Directional Lightmap 额外保存主导方向与归一化因子来补上这层响应。
+3. **读出来的数值该怎么用**：`scaleBias` 缩放平移、是否已含反照率与 $1/\pi$、以及直接光有没有被重复计入。
+4. **拉远之后墙角出现亮线**：图表边缘的保护边在 Mip 里逐级减半，为什么必须在运行时限制可读的最粗层级。
 
 ## 静态表面光照表示
 
 ### Lightmap
 
-烘焙时，先给墙上每块表面分配独立的纹理区域，再把算好的光照写进去。运行时，材质 UV 可以反复读取同一块砖，**光照 UV** 则把窗边和墙角映射到 Lightmap 的不同纹素。许多资产把光照 UV 放在第二套通道中。
+烘焙时，先给墙上每块表面分配独立的纹理区域，再把算好的光照写进去。运行时，材质 UV 可以反复读取同一块砖，**光照 UV**（Lightmap UV）则把窗边和墙角映射到 Lightmap 的不同纹素。许多资产把光照 UV 放在第二套通道中。
 
-表面与光源固定时，间接光和软阴影可以跨帧复用。每帧省下的积分换成了纹理内存和流送带宽。若让角色从窗边经过，它可以读取附近的空间探针，墙面纹素只描述砖墙所在位置的光。
+表面与光源固定时，间接光和软阴影可以跨帧复用。每帧省下的积分换成了纹理内存和流送带宽。若让角色从窗边经过，它可以读取附近的空间探针，墙面纹素只描述砖墙所在位置的光。这里也是为什么要分清「定表面」和「定方向」：墙面纹素绑死在几何上，角色却是会走的。
 
 ### Directional Lightmap
 
@@ -23,6 +32,7 @@
 *Directional Lightmap 方向解码与法线贴图调制（HLSL 示例）*
 
 ```hlsl
+// @title: 方向性 Lightmap 求值 | 用主导方向重算半 Lambert 半角响应并在烘焙法线处归一
 float3 EvaluateDirectionalLightmap(
     float2 lightmapUV,
     float4 scaleBias,
@@ -71,6 +81,7 @@ flowchart LR
 *非方向性线性 HDR Lightmap 采样与 Lambert 求值（HLSL 片段）*
 
 ```hlsl
+// @title: 标量 Lightmap 求值 | scaleBias 定位图集 + 线性辐照度直接套 Lambert
 float3 EvaluateScalarLightmap(
     Texture2D<float4> Lightmap,
     SamplerState LinearClamp,
@@ -98,6 +109,7 @@ float3 EvaluateScalarLightmap(
 *Lightmap 图表半纹素内缩与安全 Mip 上限约束（HLSL 片段）*
 
 ```hlsl
+// @title: 图表安全 Mip 采样 | 由保护边宽反推可读最粗层级，再半纹素内缩避开邻图
 float3 SampleChartSafeLightmap(
     Texture2D<float4> lightmapAtlas,
     SamplerState linearClamp,
@@ -158,3 +170,5 @@ float3 SampleChartSafeLightmap(
 ## 参考资料
 
 - [Unity 6000.0：Store light direction with Directional Mode](https://docs.unity3d.com/6000.0/Documentation/Manual/LightmappingDirectional.html)，双纹理语义与运行成本。
+- [Microsoft，Block Compression](https://learn.microsoft.com/en-us/windows/win32/direct3d10/d3d10-graphics-programming-guide-resources-block-compression)：Lightmap 最终同样要按块压缩存储，块尺寸决定了保护边与 Mip 上限的估算方式。
+- 知乎专栏，《[物理的全局光照实现：PRT与球谐/IBL](https://zhuanlan.zhihu.com/p/398821283)》：烘焙时如何把方向积分压成可存储的纹理与球谐系数。

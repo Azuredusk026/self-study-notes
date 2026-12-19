@@ -2,11 +2,17 @@
 
 *[[00_知识库说明/知识地图#碰撞、约束与破坏|碰撞、约束与破坏专题]]　·　入门读 [[18_游戏物理与模拟/刚体物理求解|刚体物理求解]]*
 
-跑动中的角色切到布娃娃时突然跳回绑定姿态，通常是物理刚体还停在旧位置。交出控制权前，要对齐各肢体的质心并传入速度。
+敌人被一击打飞时，动画系统只能播放一段预设的倒地动作；想要他被撞得歪歪斜斜、顺着楼梯滚下去、再自己爬起来，就得把整个人交给**布娃娃**（Ragdoll）物理。实际做起来最容易出的两种洋相，一种是角色刚切到物理就整只弹回绑定姿态，髋骨还飞在几步之外；另一种是倒地的身体总算稳住了，播起身动画时却突然瞬移到别处。两处穿帮出自同一个根因：骨骼原点长在关节上，物理刚体却按质心求解。**刚体质心**（center of mass）与骨骼原点的固定偏移只要漏掉一次，演出上就表现为肢体跟着骨头乱跳。
 
-例如前臂质心沿同一方向在 0.02 秒内移动 0.04 m，平均速度为 2 m/s。若只更新姿态并把速度清零，下一步就丢失了这部分惯性。
+全文统一约定：世界空间记作 W，骨骼空间记作 B，刚体局部空间记作 C，$T_{XY}$ 表示把 Y 空间的坐标换到 X 空间的刚体变换；所有变换只含旋转与平移，骨骼缩放必须先烘焙进刚体几何或单独处理。旋转用单位四元数，平移单位为米，角速度单位为弧度每秒，力矩单位为牛顿米，时间单位为秒。关节的两个局部参考系沿用 PhysX 双局部锚点约定，关节驱动刚度 `kp` 与阻尼 `kd` 分别以牛顿米每弧度和牛顿米秒每弧度计量。
 
-一次完整切换要处理两个方向。倒地时让物理刚体接住动画的姿态和惯性，起身时再用骨盆位置确定角色根和胶囊的落点。若两次都直接复制骨骼原点，质心偏移会表现为肢体跳动。
+沿着一次完整的“动画 → 布娃娃 → 起身”跑一遍，会依次需要解决五个问题：
+
+1. **骨骼和刚体怎么对上号**：质心偏移 $T_{BC}$ 如何双向换算，回写时为什么还要先减去它以消除偏移。
+2. **切进去那一下的惯性从哪来**：质心差分给线速度、四元数短弧给角速度，为什么不能把四个分量相减，传送后为什么会给出天文数字。
+3. **倒地的人怎么起身**：角色根该放在骨盆哪里、竖直胶囊只保留 yaw 是哪来的、起身资产的首帧骨盆偏移怎么扣。
+4. **纯表现混合和关节驱动怎么选**：前者不保证混合骨架满足动态关节，后者要提交等大反向角冲量才能守住角动量。
+5. **控制权怎么唯一**：动画、动态刚体、胶囊三者谁在挡路，平稳判定和落点复检在什么条件下才允许切换。
 
 ## 骨骼与刚体的对应
 
@@ -23,6 +29,7 @@
 *组合刚体变换并求逆（C++ 片段）*
 
 ```cpp
+// @title: 刚体变换的复合与求逆 | 单位四元数 + 米制平移
 struct RigidTransform {
     Quat rotation;    // 单位四元数
     Vec3 translation; // 空间平移 (m)
@@ -44,6 +51,7 @@ RigidTransform InvertRigid(const RigidTransform& t) {
 *在动画骨骼和物理刚体之间转换姿态（C++ 片段）*
 
 ```cpp
+// @title: 骨骼姿态与刚体质心姿态双向映射 | 进出布娃娃都用同一份 T_BC
 // 切入布娃娃：由骨骼世界变换 T_WB 与离线偏移 T_BC 计算刚体世界姿态 T_WC
 RigidTransform BoneToBodyWorld(const RigidTransform& boneWorld,
                                const RigidTransform& bodyInBone) {
@@ -61,6 +69,8 @@ RigidTransform BodyToBoneLocal(const RigidTransform& bodyWorld,
 
 ## 继承线速度与角速度
 
+姿态对上号以后，下一个穿帮出现在第一帧：手肘还在往前伸，切成物理却被清零了速度，肢体像被钉子钉住一样突然停住。惯性必须从最近两帧动画里推出来。
+
 ### 质心差分与旋转增量
 
 使用最近两个正时间间隔采样的刚体质心位置，线速度为 $(p_1-p_0)/\Delta t$。旋转用归一化四元数计算世界空间增量 $q_d=q_1q_0^{-1}$，将其符号调整到标量部分非负，选择短弧。
@@ -70,6 +80,7 @@ RigidTransform BodyToBoneLocal(const RigidTransform& bodyWorld,
 *从骨骼姿态计算刚体初速度（伪代码）*
 
 ```text
+// @title: 从骨骼姿态反推刚体初速度 | 线速度差分 + 四元数短弧角速度
 // 线速度取质心位移除以正时间间隔。
 bodyPose[i] = boneWorld[i] * bodyInBone[i]
 // 相对旋转使用单位四元数。
@@ -86,7 +97,11 @@ enable dynamics after every body and joint has been initialized
 
 这是世界空间机制伪代码。`axis`与`shortAngle`按上面的公式求值。若角色刚传送，有限差分会给出极大速度，切换记录必须区分连续动画与离散传送。还要约束最大继承速度，并保存限幅原因。
 
+把开头的数字代进去可以看清为什么不能只更新姿态。前臂质心沿同一方向在 0.02 秒内移动 0.04 m，平均速度为 2 m/s；若只把姿态复制给刚体、速度清零，下一步就丢掉了这 2 m/s 的惯性，前臂会立刻减速到下坠。传送那一帧两帧距离可能跨过整个关卡，差分算出几百米每秒的速度，必须在同一处做限幅并记录原因，否则角色落地时会炸成一团。
+
 ## 恢复动画
+
+倒地结束以后，控制权要还回动画系统。这一步的穿帮通常不是“动得不对”，而是“动之前先跳了一下”——根节点与骨盆没对齐。
 
 ### 起身动作与角色根的位置
 
@@ -137,6 +152,7 @@ enable dynamics after every body and joint has been initialized
 *计算关节局部坐标系中的短弧旋转误差（C++ 片段）*
 
 ```cpp
+// @title: 关节驱动力矩输入 | 双局部关节框架 + 短弧误差
 struct JointDriveInput {
     Quat qBodyA, qBodyB;             // 当前世界空间刚体旋转
     Quat qLocalJointA, qLocalJointB; // 离线保存的关节局部框架旋转
@@ -160,6 +176,7 @@ void ComputeJointDriveImpulse(const JointDriveInput& in,
 *求解关节驱动力矩并向两刚体施加反向角冲量（C++ 片段）*
 
 ```cpp
+// @title: 比例阻尼驱动与等大反向角冲量 | 力矩饱和后允许滞后
     float sinHalf = Length(qErr.xyz);
     Vec3 errorVec = (sinHalf > 1e-6f)
         ? (qErr.xyz / sinHalf) * (2.0f * Atan2(sinHalf, qErr.w))
@@ -192,6 +209,8 @@ $$I_e\ddot e+K_d\dot e+K_p e=0.$$
 让手肘从相同的小角度误差、零相对角速度开始恢复，记录第一次越过目标的时刻。先用小步长核对这个单轴实验，再放开肩部和地面接触。完整骨链里的约束会改变关节响应，起身时还要记录力矩限幅持续了几步。
 
 ## 控制权切换与起身条件
+
+两条起身路线各有各的前置条件：表现插值只等权重走到 1，关节驱动还要等误差收敛和胶囊空间复检通过。把它们放进同一张状态图，才能看清哪些跳转必须留在原地等。
 
 沿两条起身路径查看恢复动画的条件。表现插值检查混合权重，关节驱动还要复查姿态误差和胶囊空间。
 
@@ -233,6 +252,7 @@ stateDiagram-v2
 *按骨盆线速度与角速度累计连续平稳时间（C++ 片段）*
 
 ```cpp
+// @title: 平稳窗累计 | 持续安静时间达标才允许起身
 enum class GetUpPose { Pending, Supine, Prone };
 
 struct RecoveryGateState {
@@ -255,6 +275,7 @@ bool EvaluateRecoveryGate(RecoveryGateState& state, Vec3 pelvisLinVel,
 *区分仰卧、俯卧和等待姿态（C++ 片段）*
 
 ```cpp
+// @title: 仰卧俯卧迟滞分区 | 中间侧卧区保留旧候选防抖动
     if (state.stableDuration < 0.5f) return false;
 
     float upDot = Dot(Normalize(chestWorldForward), worldUp);
@@ -288,3 +309,5 @@ bool EvaluateRecoveryGate(RecoveryGateState& state, Vec3 pelvisLinVel,
 ## 参考资料
 
 - [PhysX5.4.1 Joints](https://nvidia-omniverse.github.io/PhysX/physx/5.4.1/docs/Joints.html)，Joint Basics与D6 Joint，双局部约束参考系、角度及驱动。
+- [Unreal Engine动画系统介绍：蒙太奇、IK、Root Motion与惯性化](https://zhuanlan.zhihu.com/p/719967844)，动画侧的姿态混合与惯性化处理，可与本篇的骨骼到刚体映射对照。
+- [骨骼动画：UE的IK解决方案](https://zhuanlan.zhihu.com/p/629787679)，关节链与求解器的工程组织，可与本页的关节驱动路线对照。

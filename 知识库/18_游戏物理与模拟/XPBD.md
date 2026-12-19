@@ -2,11 +2,19 @@
 
 *[[00_知识库说明/知识地图#碰撞、约束与破坏|碰撞、约束与破坏专题]]　·　入门读 [[18_游戏物理与模拟/刚体物理求解|刚体物理求解]]*
 
-同一块布料增加约束迭代次数后变硬，换个时间步又变软。**扩展位置动力学**（XPBD）把材料的**柔顺度**写进约束方程，让每次修正都考虑这一步已经施加的作用。
+同一块布料增加约束迭代次数后变硬，换个时间步又变软。这种“软硬全靠调参碰运气”的现象，来自传统 PBD 把刚度写成一个与迭代次数、步长纠缠在一起的系数。**扩展位置动力学**（XPBD）把材料的**柔顺度**写进约束方程，让每次修正都考虑这一步已经施加的作用，于是刚度才真正脱离迭代次数与帧率。
 
-例如一根静止长度为 1 m 的边被拉到 2 m，伸长量就是 1 m。一端固定时，若活动端向内移动 0.5 m，还剩 0.5 m 伸长量。
+例如一根静止长度为 1 m 的边被拉到 2 m，伸长量就是 1 m。一端固定时，若活动端向内移动 0.5 m，还剩 0.5 m 伸长量。软约束可以保留这部分伸长，判断下一轮是否还要修正，既要看当前长度，也要看这一轮之前已经施加了多少约束作用。
 
-软约束可以保留这部分伸长。判断下一轮是否还要修正，既要看当前长度，也要看这一轮之前已经施加了多少约束作用。
+下文统一采用 SI 单位并把记号固定下来：粒子位置用米，逆质量 $w$ 用 `1/kg`（固定端取 0），柔顺度 $\alpha$ 用 `m/N`（刚度倒数），物理子步长记作 $\Delta t$（秒，代码里为 `dt`/`deltaTime`）；约束误差记作 $C$，**累计乘子**记作 $\lambda$（量纲 `kg·m`），等效柔顺项记作 $\tilde\alpha=\alpha/\Delta t^2$。乘子在同一时间步的迭代之间保留、在每个时间步开始时清零，这条规则贯穿后面所有片段。
+
+把一个时间步拆开看，会依次碰到五个必须交代清楚的点：
+
+1. **柔顺度怎么进入约束方程**：$\tilde\alpha=\alpha/\Delta t^2$ 为什么能抵消时间步的影响？
+2. **分母为什么要加两个逆质量**：修正量按什么比例分给两端，质心会不会被内部约束推走？
+3. **乘子为什么要跨迭代累计**：每轮清零会发生什么，量纲上又如何自洽？
+4. **单侧接触的乘子为什么只能非负**：挡板推回来的力从哪来，什么时候该主动放手？
+5. **一个完整时间步的次序**：预测、约束迭代、速度重建三步各自该做什么，别放错位置。
 
 ## 布料与 XPBD
 
@@ -30,6 +38,7 @@ C 是约束误差，w 是逆质量，alpha 是柔顺度。固定点权重、碰�
 *计算球形障碍的接触间距与分离法线（C++ 片段）*
 
 ```cpp
+// @title: 单侧球体接触的间距与法线 | C<0 表示穿透
 struct CollisionContact {
     Vec3 center;      // 碰撞球心世界坐标 (m)
     float radius;     // 碰撞体半径 (m)
@@ -52,6 +61,7 @@ void SolveSphereCollisionXpbd(Vec3& pos, float invMass, CollisionContact& c, flo
 *修正接触位置并按时间步施加阻尼（C++ 片段）*
 
 ```cpp
+// @title: 单侧接触乘子夹紧 + 指数阻尼 | 禁止产生向内拉力
     float alphaTilde = c.compliance / (dt * dt);
     float denom = invMass + alphaTilde;
     if (denom <= 0.0f) return;
@@ -75,6 +85,7 @@ void ApplyLinearDamping(Vec3& vel, float invMass, float dampingRate, float dt) {
 *按逆质量分配距离约束的位置修正（C++ 片段）*
 
 ```cpp
+// @title: 距离约束乘子增量 | 逆质量按比例分担位置修正
 Vec3 d = x1 - x0;
 float length = Length(d);
 if (length <= 1e-6f) return; // 方向未定义：本片段跳过并由宿主记录退化约束
@@ -162,6 +173,7 @@ flowchart LR
 *定义粒子与距离约束并检查步长（C++ 片段）*
 
 ```cpp
+// @title: XPBD 数据结构与步长守卫 | 位置(m)、逆质量(1/kg)、柔顺度(m/N)
 struct XpbdParticle {
     Vec3 pos, prevPos, vel; // 世界位置 (m) 与速度 (m/s)
     float invMass;          // 逆质量 (1/kg)，固定端取 0
@@ -183,6 +195,7 @@ void StepXpbdCloth(XpbdParticle* pts, int numPts, DistanceConstraint* cons,
 *迭代修正粒子位置并重建步末速度（C++ 片段）*
 
 ```cpp
+// @title: 时间步主循环 | 步初清零乘子、迭代内保留、步末重建速度
     for (int i = 0; i < numPts; ++i) {
         pts[i].prevPos = pts[i].pos;
         if (pts[i].invMass > 0.0f) {
@@ -223,3 +236,6 @@ void StepXpbdCloth(XpbdParticle* pts, int numPts, DistanceConstraint* cons,
 ## 参考资料
 
 - [XPBD原论文](https://mmacklin.com/xpbd.pdf)，第4节公式17、18与Algorithm 1说明位置更新、累计乘子及时间步流程。
+- [Macklin 等：XPBD: Position-Based Simulation of Compliant Constrained Dynamics (MIG 2016)](https://matthias-research.github.io/pages/publications/XPBD.pdf)，柔顺度与时间步缩放的完整推导。
+- Kenny-hoho，[PBD 与 XPBD](https://zhuanlan.zhihu.com/p/531481298)：从 PBD 到 XPBD 的动机与公式推导。
+- Kenny-hoho，[Extended Position Based Dynamics（XPBD）解读](https://zhuanlan.zhihu.com/p/542645234)：乘子与等效柔顺项的工程解读。

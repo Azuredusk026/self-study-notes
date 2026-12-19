@@ -2,11 +2,19 @@
 
 *[[00_知识库说明/知识地图#渲染资源与同步|渲染资源与同步专题]]　·　入门读 [[13_渲染架构/Render Pass与附件|渲染通道与附件]]*
 
-一帧里，降采样通道先缩小场景颜色，模糊通道读取小图，合成通道再把模糊结果叠回画面。单看每次绘制，只知道它要用哪些纹理。把这些读写连起来，才能知道哪一步必须先完成、哪张纹理还不能覆盖。
+一帧里，降采样通道先缩小场景颜色，模糊通道读取小图，合成通道再把模糊结果叠回画面。单看每次绘制，只知道它要用哪些纹理。把这些读写连起来，才能知道哪一步必须先完成、哪张纹理还不能覆盖。手写几十条屏障和一张手工纹理池的做法在小规模还能维持，通道一多就会出现两类难以复现的故障：屏障写少了某个消费者读到旧内容，屏障写多了整帧串行；纹理池复用早了内存被覆盖，复用晚了显存峰值失控。
 
-**Render Graph** 用通道和资源描述这些关系。引擎先收集声明，再从最终画面和其他需要保留的输出反推要执行的工作，安排临时内存和同步，最后调用各通道记录命令。
+**Render Graph** 用通道和资源描述这些关系。引擎先收集声明，再从最终画面和其他需要保留的输出反推要执行的工作，安排临时内存和同步，最后调用各通道记录命令。为了让描述一致，下文区分三组概念：**逻辑资源**（Logical Resource）是声明阶段创建的句柄，只表示"这次绘制要一张这样的纹理"；**物理资源**（Physical Resource）是图编译完成后按寿命区间真正分配出来的内存；**读写声明**（Read/Write Declaration）则记录访问类型、阶段与子资源范围，是图和同步生成器唯一的输入。
 
 现在关掉模糊，让合成直接读取原图。降采样也能跟着消失吗？先看图怎样识别一份内容的写入者和读取者。
+
+顺着实现往下推，会让渲染图在正确性、显存和帧时间三处露馅的五个关节是：
+
+1. **版本混在一起就接错依赖**：同一张纹理被写两次、读两次，图必须区分"读的是第几版内容"，否则会把读后写当成内容依赖，保留了本该被剔除的旧通道。
+2. **剔除要从可观察输出反推**：呈现颜色、导出资源和外部副作用都是起点，模糊结果一旦没人读、也没有读回声明，整条链就该消失。
+3. **寿命区间按编译后的执行序号统计**：`[2,7]` 和 `[8,12]` 可以共用内存，`[2,7]` 和 `[7,12]` 不行；别名还要补首用初始化。
+4. **跨队列与提交边界会吃掉并行收益**：`G → C/S → L` 的关键路径取决于信号何时发出，批次末信号和带宽竞争都可能让异步计算白做。
+5. **片上附件合并有条件**：同尺寸同样本的连续绘制可以合进一个原生通道，邻域采样一插进来就必须回到保存与加载。
 
 ## 声明与执行
 
@@ -27,6 +35,10 @@ flowchart TD
 *图 1　图编译器根据声明决定有效通道、执行顺序与物理分配，随后生成同步并提交命令。*
 
 记录阶段创建的纹理句柄仅代表逻辑资源声明，实际物理纹理的分配推迟到图编译完成存活分析与寿命计算之后进行。回调执行时，再通过图提供的资源和命令接口取得对应资源。
+
+![Render Graph编译后拓扑序号上的资源闭区间寿命与物理内存复用示意](../assets/illustrations/rendergraph-lifetime-aliasing.svg)
+
+*图 2　编译后在拓扑执行序号上统计逻辑资源闭区间寿命，不相交区间共享同一块物理内存堆。*
 
 上面的顺序是典型流程，具体引擎可能合并其中一些步骤。先抓住声明、编译和执行之间的分工，再去读某个引擎的实现，接口就容易对应到它正在解决的问题。
 
@@ -53,6 +65,7 @@ flowchart TD
 *用资源版本区分生产者（伪代码）*
 
 ```text
+// @title: 版本生产者表 | 一次写入一个版本，读取指向具体版本
 // 同一物理资源可以有多个逻辑版本。
 VersionKey = (ResourceId, VersionNumber)
 // 第一次写入来自 A。
@@ -100,6 +113,7 @@ flowchart LR
 *从可观察输出反向标记存活通道（Python 片段）*
 
 ```python
+# @title: 反向标记存活通道 | 从输出与副作用向生产者回溯
 # 有副作用的通道也是遍历起点。
 live = set()
 stack = output_producers + side_effect_passes
@@ -121,6 +135,7 @@ while stack:
 *声明降采样、模糊和合成的资源依赖（伪代码）*
 
 ```text
+// @title: API 中立声明 | 导入/创建资源 + 逐通道读写声明
 scene = graph.Import(sceneColor)
 half = graph.CreateTexture(halfSize, RGBA16F)
 blurred = graph.CreateTexture(halfSize, RGBA16F)
@@ -176,6 +191,7 @@ Filament `30c80ec479ab` 的 `filament/src/fg/FrameGraph.cpp` 也能看出剔除�
 *比较两段资源使用区间（Python 片段）*
 
 ```python
+# @title: 区间不相交判定 | 闭区间比较，同时确认内存兼容
 # 位置按实际执行顺序编号。
 # 首尾位置都计入使用区间。
 def may_alias(first, second, compatible):
@@ -245,6 +261,7 @@ L最早在`max(2+3,2+4)=6`开始，总长8。收益来自C与S之间没有内容
 *定义队列、通道耗时和跨队列依赖（Python 片段）*
 
 ```python
+# @title: 多队列调度模型输入 | 通道耗时与信号发出者
 from dataclasses import dataclass
 
 @dataclass(frozen=True)
@@ -268,6 +285,7 @@ def simulate_queue_timeline(
 *计算各通道最早开始与完成时刻（Python 片段）*
 
 ```python
+# @title: 最早开始时刻 | 队列空闲、前驱完成、信号到达三者取最大
     for p in order:
         earliest = queue_free.get(p.queue, 0.0)
         for prod, cons, sig in deps:
@@ -350,3 +368,5 @@ def simulate_queue_timeline(
 - [Unity 6 URP图优化说明](https://docs.unity3d.com/6000.0/Documentation/Manual/urp/render-graph-introduction.html)，队列同步、资源寿命与移动设备原生通道合并。
 - [Unity 6 URP Render Graph](https://docs.unity3d.com/6000.0/Documentation/Manual/urp/render-graph.html)，记录与执行模型。
 - [Unreal Render Dependency Graph](https://dev.epicgames.com/documentation/en-us/unreal-engine/render-dependency-graph-in-unreal-engine)，参数、剔除及调试约定。
+- [理解 FrameGraph](https://zhuanlan.zhihu.com/p/639001043)　渲染图从声明到剔除、别名复用的整体实现思路。
+- [Unreal引擎 RenderGraph 源码剖析](https://zhuanlan.zhihu.com/p/702354878)　RDG 编译器侧的频道注册、依赖构建与资源分配。

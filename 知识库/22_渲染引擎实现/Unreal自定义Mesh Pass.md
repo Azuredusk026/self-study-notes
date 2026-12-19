@@ -2,9 +2,18 @@
 
 *[[00_知识库说明/知识地图#在引擎中加入效果|在引擎中加入效果专题]]　·　入门读 [[22_渲染引擎实现/引擎渲染扩展导读|引擎渲染扩展导读]]*
 
-要给选中的角色画轮廓，后处理需要一张能把角色从场景中分出来的**遮罩**。若 Custom Depth 和 Stencil 已经能表达选择条件，就可以直接读取它们。若还要按材质挑选网格、采用不同的深度规则或单独写一张纹理，才需要考虑独立的 Mesh Pass。
+要给选中的角色画轮廓，后处理需要一张能把角色从场景中分出来的**遮罩**。若 Custom Depth 和 Stencil 已经能表达选择条件，就可以直接读取它们。若还要按材质挑选网格、采用不同的深度规则或单独写一张纹理，才需要考虑独立的 Mesh Pass。UE5 的常规网格路径之所以能扛住成千上万个批次，靠的是把"描述几何"和"消费几何"拆成两层，而这个拆分一旦理解，缺头发、PC 与真机表现不同、选中的对象画不出来，这些现象都能对上具体位置。
+
+为后文描述一致，先把对象链路上四个角色固定下来：**场景代理**（`FPrimitiveSceneProxy`）是组件在渲染线程的镜像快照；**网格批次**（`FMeshBatch`）是它与处理器之间的中间描述；**全部绘制命令**（`FMeshDrawCommand`）是无状态、可排序可缓存的产物；**处理器**（`FMeshPassProcessor`）负责把批次翻译成命令。下面很多坑都落在"这四个角色各管什么、谁该被缓存"上。
 
 在 [[22_渲染引擎实现/Unreal渲染帧组织|Unreal渲染帧组织]] 中，场景代理向渲染器提供网格批次。**Mesh Pass** 从这些批次里挑出要画的部分，为它们选择着色器和状态，生成绘制命令。如果遮罩缺了角色的头发，先看代理有没有提供这批几何，再查处理器是否接受它的材质。
+
+顺着实现往下推，会让一个遮罩 Pass 白写或画错的四个关节是：
+
+1. **筛选条件写宽写窄都是错**：甲乙丙三个批次里，只有甲该出命令；筛选放宽会引入无关对象，收紧则效果缺失。
+2. **顶点属性契约错位**：位置、法线各三个浮点、UV 两个浮点，共 32 字节；法线偏移写成 16，绑定仍合法但光照全错。
+3. **两条顶点通路要都覆盖**：平台支持 `MANUAL_VERTEX_FETCH` 时顶点从 SRV 主动拉取，否则走固定 Input Assembler，只修一条就会出现"部分平台正常、另一些平台数据全零"。
+4. **命令缓存与选择状态不同步**：第 2 帧选择反转，两个对象的几何和材质都没变，沿用上一帧筛过的命令就再也画不出乙。
 
 下面沿 UE 5.4 的常规网格绘制路径追踪一次遮罩绘制。代码展示数据如何传递，处理器签名、Vertex Factory 字段和调度位置取决于项目所用源码。
 
@@ -83,6 +92,7 @@ Vertex Factory 把网格的顶点存储方式交给着色器，让材质能取�
 *由交错顶点布局构造顶点属性声明（C++ 片段）*
 
 ```cpp
+// @title: 32 字节交错顶点声明 | 编译期断言和运行时声明用同一份常量
 struct FCustomInterleavedVertex
 {
     FVector3f Position; // offset 0,  attribute 0
@@ -123,6 +133,7 @@ Vertex Factory创建声明之前，缓冲和数据描述必须已经建立。初
 *统一解码主动读取和固定输入的顶点属性（HLSL 片段）*
 
 ```hlsl
+// @title: 双通路顶点解码 | 手动取顶点与固定输入走同一份解码逻辑
 struct FCustomVFInput
 {
     float3 Position : ATTRIBUTE0;
@@ -173,6 +184,7 @@ Shading Model ID的位宽属于具体材质路径的编码约定。扩展前逐�
 *按网格批次选择着色器和绘制状态（伪代码）*
 
 ```text
+// @title: 处理器筛选决策 | 选择标志 → 混合模式 → 着色器配对 → 绘制状态
 AddMeshBatch(batch, primitive):
     if primitive.selectionFlag == false: return
     if batch.material.blendMode != Opaque: return
@@ -192,6 +204,7 @@ AddMeshBatch(batch, primitive):
 *过滤选中网格并匹配着色器组合（C++ 片段）*
 
 ```cpp
+// @title: 处理器筛选入口 | 未选中与半透明各自在这里退出
 void FSelectionMaskMeshProcessor::AddMeshBatch(
     const FMeshBatch& RESTRICT MeshBatch,
     uint64 BatchElementMask,
@@ -217,6 +230,7 @@ void FSelectionMaskMeshProcessor::AddMeshBatch(
 *设置只读深度测试并构建遮罩绘制命令（C++ 片段）*
 
 ```cpp
+// @title: 只读深度 + 构建命令 | 深度规则必须与场景约定一致
     FMeshPassProcessorRenderState DrawState(PassDrawRenderState);
     DrawState.SetDepthStencilState(
         TStaticDepthStencilState<false, CF_DepthNearOrEqual>::GetRHI()); // 只读场景深度，遵循引擎深度约定
@@ -255,6 +269,7 @@ void FSelectionMaskMeshProcessor::AddMeshBatch(
 *为选中遮罩创建图内颜色附件（C++ 片段）*
 
 ```cpp
+// @title: 遮罩附件声明 | R8 目标 + 可着色读取
 BEGIN_SHADER_PARAMETER_STRUCT(FSelectionMaskPassParameters, )
     SHADER_PARAMETER_STRUCT_REF(FViewUniformShaderParameters, View)
     SHADER_PARAMETER_RDG_UNIFORM_BUFFER(FSceneUniformParameters, Scene)
@@ -274,6 +289,7 @@ FRDGTextureRef AddSelectionMaskPass(FRDGBuilder& GraphBuilder, const FViewInfo& 
 *绑定场景深度并注册遮罩光栅通道（C++ 片段）*
 
 ```cpp
+// @title: 光栅通道注册 | 深度只读，返回句柄交下游消费
     auto* Params = GraphBuilder.AllocParameters<FSelectionMaskPassParameters>();
     Params->View = View.ViewUniformBuffer;
     Params->RenderTargets[0] = FRenderTargetBinding(MaskTexture, ERenderTargetLoadAction::EClear);
@@ -354,3 +370,4 @@ FRDGTextureRef AddSelectionMaskPass(FRDGBuilder& GraphBuilder, const FViewInfo& 
 - Epic Games，[UE5.4 Mesh Drawing Pipeline](https://dev.epicgames.com/documentation/en-us/unreal-engine/mesh-drawing-pipeline-in-unreal-engine?application_version=5.4)，Cached and Dynamic Mesh Batches、FMeshPassProcessor、Shader Bindings、Cached Mesh Draw Commands。
 - Epic Games，[UE5.4 Render Dependency Graph](https://dev.epicgames.com/documentation/en-us/unreal-engine/render-dependency-graph-in-unreal-engine?application_version=5.4)，Shader Parameter Structs、Resource Lifetimes和Raster Passes。
 - 在项目源码中对照 `MeshPassProcessor.h`、`MeshBatch.h`、当前 Vertex Factory 和目标通道处理器。
+- [Unreal引擎 RenderGraph 源码剖析](https://zhuanlan.zhihu.com/p/702354878)　RDG 通道注册与资源寿命的源码侧说明。

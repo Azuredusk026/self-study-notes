@@ -4,7 +4,14 @@
 
 同一块招牌先画进普通颜色目标，再画进多重采样的反射纹理。两次可以使用同一套着色器，输出格式和样本数却可能不同。**图形管线状态对象**（PSO）把需要一起确定的着色器和固定功能状态组合起来，供绘制时绑定。
 
-引擎通常会缓存已经创建的对象。缓存键漏掉一个固定状态，可能取回不兼容的管线。把每次都能动态设置的值也放进键，又会创建许多等效对象。
+全文建立在现代显式图形接口（D3D12 的 PSO、Vulkan 的 Pipeline Object 与 Pipeline Layout）之上：管线状态在创建时一次性确定，录制期主要工作是绑定对象、设置少量动态状态；OpenGL 式的运行时逐次验证在显式接口里不再发生，管线由驱动在创建期编译，回收必须等 GPU 在途工作完成。缓存键里凡是参与查找的字段都按稳定值书写，结构 padding 与未初始化字节不参与哈希。
+
+引擎通常会缓存已经创建的对象。缓存键漏掉一个固定状态，可能取回不兼容的管线。把每次都能动态设置的值也放进键，又会创建许多等效对象。顺着实现往下推，会依次撞上四个具体的坑：
+
+1. **两个只差附件格式和样本数的绘制共享了同一个着色器**：只拿着色器身份做键，会把 4 乘 MSAA 的管线交给单样本目标，结果是什么？
+2. **哪些状态该进键、哪些只记在 `dynamicStateMask` 里**：视口尺寸进键会让 PSO 组合爆炸，不进键又要靠调用者每次设置，边界画在哪？
+3. **两个线程同时首次请求同一管线**：只在「最终对象表」上加锁，为什么仍然会编译两次甚至更多？
+4. **磁盘缓存看起来命中了，却崩在另一台机器上**：驱动、设备、编译选项任何一个不同，反序列化出的对象还合法吗？
 
 ## 组合与缓存
 
@@ -149,6 +156,8 @@ public:
 };
 ```
 
+关键在于「登记占位」与「驱动编译」分在锁外和锁内两段：锁内只决定谁是编译者，锁外的 `CompileDriverPipeline` 不占锁。另一个线程发现 `inFlight_` 里已有同键任务时直接 `waitFuture.get()` 等待，而不是自己再编一遍。若失败分支忘了 `inFlight_.erase`，这个键会永久卡在「正在创建」，后续所有请求都会挂在一个永远不完成的 future 上。
+
 ### 与着色器变体的关系
 
 静态关键字改变编译结果，PSO 将结果与渲染状态组合。动态分支减少部分着色器组合，可能增加运行时着色成本。渲染状态通常不能简单转成材质 uniform。它们仍决定固定功能行为。
@@ -166,6 +175,11 @@ public:
 
 **接着读**　[[13_渲染架构/Command Buffer与帧提交|命令缓冲与帧提交]]　·　[[00_知识库说明/知识地图#绘制命令和状态切换|回到专题自测]]
 
+**试一试**　同一套着色器，第一次画进 RGBA8 单样本目标，第二次画进 RGBA16F 四样本目标。如果缓存键只写了 `(shaderStages, vertexLayout)`，第二次拿到的是什么？程序会在哪一刻炸掉？
+
+> [!question]- 展开看推理
+> 会拿到第一次创建的、绑定 RGBA8 单样本的管线。样本数不同的附件与管线不匹配，D3D12/Vulkan 会在绑定期报验证错误或产生未定义结果；某些驱动默认「宽容」而不报错，画面只剩一半像素更新，比直接崩溃更难查。正确做法是把 `colorFormats[]`、`depthFormat`、`sampleCount` 全部写进键。
+
 - [[14_性能分析与优化/PSO首次使用卡顿|首次创建管线时的卡顿]]
 - [[03_Shader编程/Shader Variant管理|Shader Variant管理]]
 - [[13_渲染架构/GPU资源绑定|GPU资源绑定]]
@@ -173,3 +187,6 @@ public:
 ## 参考资料
 
 - [Microsoft，Managing Graphics Pipeline State](https://learn.microsoft.com/en-us/windows/win32/direct3d12/managing-graphics-pipeline-state-in-direct3d-12)　PSO 包含状态与动态设置状态。本文缓存键和并发请求合并为引擎侧设计。
+- [Vulkan Specification，Pipeline Layout](https://docs.vulkan.org/spec/latest/chapters/pipelines.html)　pipeline layout 与 descriptor/push constant 接口约束。
+- [优化UE5的PSO卡顿：FileCache，PreCache和异步PSO](https://zhuanlan.zhihu.com/p/1898646962561094034)　管线缓存、预热与异步创建的工程实践。
+- [理解 FrameGraph](https://zhuanlan.zhihu.com/p/639001043)　渲染图在渲染前收集管线并预热组合的组织方式。

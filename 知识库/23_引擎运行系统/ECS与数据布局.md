@@ -2,10 +2,18 @@
 
 *[[00_知识库说明/知识地图#场景对象与组件|场景对象与组件专题]]　·　入门读 [[23_引擎运行系统/引擎世界与对象模型|引擎世界与对象模型]]*
 
-每帧更新一批角色的位置，为什么还会把名字和动画状态读进缓存？**实体组件系统**（ECS）允许按用途拆分数据。这里采用按组件组合分块、块内按列存放的布局，观察一次移动更新实际触及多少内存。
+每帧更新一万个角色的位置，本来是件再简单不过的事——每个角色做一次线性积分，三千次浮点乘加而已。真正拖慢这段循环的往往不是算力，而是**缓存未命中**：面向对象写法里每个角色都是一个独立分配的对象，位置、速度紧挨着名字、动画状态、渲染句柄一起躺在堆上，更新循环顺着指针一个个跳过去，CPU 读回整整 64 字节的**缓存行**，却只用了其中 24 字节，剩下的带宽全花在了这帧根本不会碰的字段上。**实体组件系统**（ECS）给出的答案是：把身份、数据、逻辑三者拆开，让同一种数据紧挨着排在一起，再把组件组合相同的实体归进同一块连续内存。这样一个更新循环走下来，读到的每一个字节都是它需要的。
 
-假设每个实体占 64 字节，位置和速度合计占 24 字节。8 个实体共占 512 字节，位置更新只用其中的 192 字节。
-若两列分别紧密排列，位置占 96 字节，速度也占 96 字节。实际触及多少条缓存行，还取决于列的起始地址和缓存行大小。
+为了把账算清楚，全文统一几条前提：**缓存行**长按 64 字节计；结构体数组（AoS）记录的首地址按 64 字节对齐；下文出现的字节偏移都从块基址起算，以字节为单位；一个块容量固定为 4096 字节，块头占 64 字节；组件以位掩码标识，位置 P、速度 V、生命值 H 和停用标签 D 分别占位值 1、2、4、8。所有容量与偏移的数字都在这套前提下推导，换掉块大小或缓存行长度后可以照同一条公式重算。
+
+顺着从布局到查询再到结构变化的实现顺序，下文依次回答四个问题：
+
+1. **热点字段到底浪费了多少带宽**：AoS 与 SoA 这两种排法，在 64 个实体的移动循环里各自触及多少条缓存行，利用率差在哪里，又在什么情况下反而反转。
+2. **组件组合如何决定内存地形**：原型（Archetype）与块（Chunk）怎样把 122 行实体塞进 4096 字节，每列的起点为什么必须先向上对齐再开始排元素。
+3. **查询怎么在掩码层面筛掉无关实体**：匹配条件怎样写成两条位运算，匹配结果该缓存到哪一层才不会漏掉新出现的块或新出现的组合。
+4. **增删一个组件会牵动谁来搬家**：行在块之间迁移、末行填洞时，位置表要写几笔，哪些旧地址从这一刻起就已经失效，为什么这些步骤不能边遍历边做。
+
+先把带宽这本账算明白，后面所有设计取舍才有依据。
 
 ## 热点字段与缓存行
 
@@ -15,6 +23,8 @@
 
 这个计算解释了连续布局节省了哪些访问，但没有预测加速倍数。缓存可能已有数据，写入还有回写流量，处理器瓶颈也可能落在算力侧。实体只有一个时，两列分别占一条缓存行，覆盖128字节，反而比单条AoS记录更多。需要整对象的循环也可能更适合AoS。布局要跟随访问字段与批量规模，不能从名称推出性能。
 
+带宽账算完只能得出“分列更省”的方向，还缺一层把实体和它拥有的字段绑在一起的组织方式。下一节把身份、数据和处理逻辑拆成三个角色，再看它们如何拼成可顺序扫描的块。
+
 ## 组件组合与分块布局
 
 ### 用组件组合确定原型
@@ -22,6 +32,8 @@
 Entity 提供身份，Component保存数据，System执行处理逻辑。实体4即使换了存储位置，身份仍是4。位置和速度属于组件，更新循环属于系统。为了让同一个系统顺序处理数据，这里把组件组合相同的实体归入同一原型（Archetype），再将每个原型的数据放进若干块（Chunk）。
 
 设P表示位置，V表示速度，H表示生命值，D表示停用标签，位值依次为1、2、4、8。`P|V=3`与`P|V|H=7`是不同原型。标签D只参与组合，不占有效载荷字节。这个身份与组合模型使查询可以先选布局，再处理其中的行。
+
+原型回答了“哪些实体放在一起”，但同一个原型可能有上千个实体，得有办法把它们切成固定大小的块；下面这组计算就用来确定一个块能装多少行、每列从哪个字节开始。
 
 ### 容量与列地址
 
@@ -36,6 +48,7 @@ Entity 提供身份，Component保存数据，System执行处理逻辑。实体4
 *计算指定行数下各组件列的对齐偏移（C++ 片段）*
 
 ```cpp
+// @title: 各组件列的对齐偏移 | 求解到当前行数为止的块内末尾偏移
 constexpr size_t kChunkBytes = 4096;
 constexpr size_t kHeaderBytes = 64;
 constexpr size_t kAlignBytes = 64;
@@ -61,6 +74,7 @@ size_t ComputeEndOffset(size_t count, const size_t* strides, size_t colCount,
 *求出块能容纳的最大实体数（C++ 片段）*
 
 ```cpp
+// @title: 块容量求解 | 先按估算上界试算再逐行回退，直至末尾不越界
 size_t SolveChunkCapacity(const size_t* strides, size_t colCount, size_t* outOffsets) {
     size_t rowBytes = 0;
     for (size_t c = 0; c < colCount; ++c) rowBytes += strides[c];
@@ -75,6 +89,8 @@ size_t SolveChunkCapacity(const size_t* strides, size_t colCount, size_t* outOff
 
 列首对齐不能让每个元素都对齐64字节。两个任务分别写相邻行时，仍可能写同一缓存行，发生假共享。位置区间需要独占，任务边界还要结合字节地址安排。结构连续本身不保证线程安全。
 
+块内行列已经排好，接下来的问题变成：系统拿到一次查询条件，怎样从成堆的原型里挑出能处理的块，并且只扫需要的部分。
+
 ## 查询与批量更新
 
 ### 匹配组件并更新位置
@@ -86,6 +102,7 @@ size_t SolveChunkCapacity(const size_t* strides, size_t colCount, size_t* outOff
 *按块更新包含位置与速度的实体（伪代码）*
 
 ```text
+// @title: 按块积分位置 | 查询取组件子集交集，带停用标签的组合被整块排除
 // 查询要求同时包含 P 和 V。
 // 带 D 标记的块排除在外。
 // 同一块的列共享行索引。
@@ -109,6 +126,7 @@ for chunk in query(required=P|V, excluded=D):
 *按必需和排除掩码筛选原型（C++ 片段）*
 
 ```cpp
+// @title: 掩码筛选原型 | 版本号未变则复用上次的原型索引列表
 struct Vec3 { float x, y, z; };
 struct ChunkView { uint32_t count; Vec3* pos; const Vec3* vel; };
 struct Archetype { uint32_t mask; std::vector<ChunkView> chunks; };
@@ -135,6 +153,7 @@ void IntegratePositions(std::vector<Archetype>& archetypes, uint64_t archetypeVe
 *按时间步长更新匹配块的位置列（C++ 片段）*
 
 ```cpp
+// @title: 块内线性积分 | 每块只遍历已占用行，三轴各自独立更新
         cache.cachedVersion = archetypeVersion;
     }
     for (size_t a : cache.matchedIndices) {
@@ -152,6 +171,8 @@ void IntegratePositions(std::vector<Archetype>& archetypes, uint64_t archetypeVe
 
 第一次只有组合 3，缓存中只记 3。再加入一个组合 3 的块，查询会沿组号重新枚举块，因此能找到新块。首次出现组合 7 时，原来缓存的组号列表却不知道它。`_append` 在创建新组时清空查询缓存，下一次查询才会补上 7。缓存组号能少做掩码比较，也让块内行搬迁无须逐项更新查询结果。
 
+只要工作量集中在“查得到、照着算”，连续布局就一直有优势。可一旦有人给实体加了一个组件，块内每一行的字节含义都变了——这套顺序假设随即被打破。
+
 ## 结构搬迁与引用失效
 
 现在让一名角色获得生命值组件。它从只含位置和速度的块转入多一列的块，旧行还要由另一名角色填补。两名角色的身份都没有变，两份组件地址却都可能失效。
@@ -163,6 +184,7 @@ void IntegratePositions(std::vector<Archetype>& archetypes, uint64_t archetypeVe
 *搬迁实体并修正交换删除后的行号（伪代码）*
 
 ```text
+// @title: 加组件搬迁 | 目标块先建新行，源块末行填补空洞并同步位置表
 // 先确保目标行能完整构造。
 validate all new values
 append entity 4 to destination; copy P,V; initialize H
@@ -206,6 +228,7 @@ flowchart LR
 *校验生命值并复制实体到目标块（C++ 片段）*
 
 ```cpp
+// @title: 校验并迁移到新原型 | 遍历期拦截、范围校验均在改动源块之前
 struct EntityLocation { uint32_t chunkId, row; };
 struct RawChunk {
     uint32_t id, count, capacity;
@@ -234,6 +257,7 @@ bool MigrateAddHealth(uint64_t entity, int64_t healthInput, uint32_t iteratingDe
 *用源块末行补齐空位并更新索引（C++ 片段）*
 
 ```cpp
+// @title: 末行填洞 | 复制全部列后同步被搬实体的位置表条目
     uint32_t lastRow = --src.count;
     if (removedRow != lastRow) {
         uint64_t moved = src.entities[lastRow];
@@ -278,5 +302,7 @@ bool MigrateAddHealth(uint64_t entity, int64_t healthInput, uint32_t iteratingDe
 
 ## 参考资料
 
-- **Unity [Entities 1.0.16结构变化](https://docs.unity3d.com/Packages/com.unity.entities@1.0/manual/concepts-structural-changes.html)**　组件增删、块间迁移、末行填洞、直接引用失效与同步点。Add or remove components与Sync points。本页4096字节为教学布局。
+- **Mike Acton，[Data-Oriented Design (DOD)](https://www.dataorienteddesign.com/dodmain/)**　数据布局先于代码结构的原始论述，本页 AoS/SoA 与块内成列的取舍以此为前提。
+- **Unity [Entities 1.0.16结构变化](https://docs.unity3d.com/Packages/com.unity.entities@1.0/manual/concepts-structural-changes.html)**　组件增删、块间迁移、末行填洞、直接引用失效与同步点。本页4096字节为教学布局。
+- **知乎专栏，[Unity ECS 内存分配器原理详解](https://zhuanlan.zhihu.com/p/378810090)**　Unity ECS 分配器如何组织块与实际内存，可与本页的手算容量互相印证。
 - **本页[显式字节缓冲区实现](../examples/mechanism_depth/ecs/ecs.py)与[测试](../examples/mechanism_depth/ecs/test_ecs.py)**　支撑本页数值、地址、查询和迁移推演。

@@ -2,7 +2,15 @@
 
 *[[00_知识库说明/知识地图#草地渲染与交互|草地渲染与交互专题]]　·　入门读 [[09_动画系统/草地渲染|草地渲染]]*
 
-把一棵树的照片贴到竖直四边形上。从正面走过去，树干和树冠都看得清。绕到旁边，照片会缩成一条线。让面片随相机转动，始终把图案朝向观察者，就是 **Billboard** 的基本做法。它保留了图案的轮廓，也舍弃了枝条之间的真实前后关系。
+远景植被、粒子、光晕、草叶，这些东西的共同特点是"看得见但不需要真实体积"。用四边形代替实体，几何开销能降一到两个数量级。但静态四边形一转身就露馅——把一棵树的照片贴到竖直四边形上。从正面走过去，树干和树冠都看得清。绕到旁边，照片会缩成一条线。让面片随相机转动，始终把图案朝向观察者，就是 **Billboard** 的基本做法。它保留了图案的轮廓，也舍弃了枝条之间的真实前后关系。
+
+为了后面所有例子能互相验算，先把度量约定写死：世界 Y 轴向上，长度单位统一为米，叉积采用右手系；脚本里的 `localX`、`localY` 分别表示面片自身坐标里的左右与向上距离，"脚底锚点"指贴地的那条边中点。顺着从朝向到深度的顺序，会依次碰到五个问题：
+
+1. **相机从正上方看下来，树缩成一条线**：轴约束方案的水平投影在这里趋近零，坐标架需要备用方向与滞回。
+2. **一棵树在正上方附近左右翻转**：备用方向只能避免零向量，"朝哪边转"本身不唯一，必须保持上一有效朝向。
+3. **细杆穿过树冠时被整块挡住**：所有叶片都在同一平面上，阴影通道的展开朝向若与主视图不一致，形状还会对不上。
+4. **烘了 8 个方向的远景树，转动时出现双影**：两张图的同一 UV 对着物体上不同的表面点，纯颜色混合无法建立跨视角对应。
+5. **草叶点精灵一被风吹就漂走**：只平移点中心，整片叶子跟着跑；固定根部必须联合调整中心、方形尺寸与叶内曲线。
 
 ## 哪些物体适合转向相机
 
@@ -58,6 +66,7 @@ flowchart TD
 *轴约束 Billboard 坐标架与顶点展开（HLSL 片段）*
 
 ```hlsl
+// @title: 轴约束坐标架 | 世界 Up 固定，水平投影求 Right，脚底锚点展开
 float3 towardCamera = cameraPositionWS - anchorWS;
 float3 forward = towardCamera - upWS * dot(towardCamera, upWS);
 float3 right = normalize(fallbackRightWS - upWS * dot(fallbackRightWS, upWS));
@@ -79,6 +88,7 @@ float3 positionWS = anchorWS + localX * right + localY * upWS;
 *定义 Billboard 实例数据与水平右向量求解（HLSL 片段）*
 
 ```hlsl
+// @title: Billboard 实例数据 | 水平备用右向量与宽高（米）
 struct BillboardInstance
 {
     float3 anchorWS;
@@ -104,6 +114,7 @@ float3 ComputeAxisBillboardRight(float3 anchorWS, float3 cameraPosWS, float3 wor
 *顶点阶段按脚底锚点展开轴约束四边形（HLSL 片段）*
 
 ```hlsl
+// @title: 顶点阶段展开四边形 | 四角共享几何，锚点在底边中心
 void ExpandInstancedBillboardVS(
     uint vertexId, uint instanceId,
     float3 cameraPosWS, float3 worldUpWS,
@@ -123,6 +134,8 @@ void ExpandInstancedBillboardVS(
 ```
 
 ## 锚点与场景深度
+
+朝向解决了"面片朝哪"，接下来是"面片立在什么平面上"。这一步决定遮挡、阴影和排序能不能对上。
 
 ### 脚底保持固定
 
@@ -149,6 +162,7 @@ Mesh切换到Impostor时，检查Bounds、树高、锚点、曝光、法线、Al
 *计算扣除对象旋转后的水平归一化方位角（HLSL 片段）*
 
 ```hlsl
+// @title: 水平归一化方位角 | 正上方看不到水平分量时返回失败
 struct ImpostorBlendViews
 {
     uint  viewIdx0;
@@ -172,6 +186,7 @@ bool TryComputeAzimuth01(float3 viewDirOS, out float normAngle01)
 *选择水平环相邻烘焙视角及线性混合权重（HLSL 示例）*
 
 ```hlsl
+// @title: 视角选择与权重 | 连续索引取 floor 与下一张，权重和为 1
 ImpostorBlendViews SelectHorizontalImpostorViews(float3 viewDirOS, uint viewCount)
 {
     ImpostorBlendViews res = { 0u, 0u, 1.0, 0.0 };
@@ -205,6 +220,8 @@ ImpostorBlendViews SelectHorizontalImpostorViews(float3 viewDirOS, uint viewCoun
 
 ## 独立草叶的点精灵路径
 
+多视角烘焙适合远景，近处的单根草叶则走另一条路：不生成四边形，直接交给点精灵。
+
 细草叶可以只提交中心点和尺寸，让光栅器生成屏幕方形，用 `gl_PointCoord` 在方形内裁出一片叶。它没有显式的脚底顶点。风吹时若只平移点中心，整片叶会漂移。固定根部需要联合调整中心、方形尺寸和叶内曲线。需要真实视差、分段弯曲或超出设备点尺寸上限时，改用展开的卡片或网格。
 
 ### 用点内坐标裁出叶尖
@@ -214,6 +231,7 @@ ImpostorBlendViews SelectHorizontalImpostorViews(float3 viewDirOS, uint viewCoun
 *在点内弯曲中心线并收窄叶尖（GLSL 片段）*
 
 ```glsl
+// @title: 点内弯叶与收尖 | 中心线随高度弯曲，覆盖率只用于裁剪
 vec2 p = gl_PointCoord;  // 此处约定 y 从根向尖递增，按 API 校正
 float curve = mix(sqrt(p.y), p.y, clamp(2.0 * shape, 0.0, 1.0));
 float dx = abs(clamp(p.x + bend * curve, 0.0, 1.0) - 0.5);
@@ -238,6 +256,13 @@ vec3 color = vertexLitColor * shade * shade;
 
 Billboard减少几何，代价可能转移到透明覆盖、排序与纹理采样。统计屏幕覆盖与采样次数，并对照Mesh路径的实际顶点、Draw和GPU耗时。
 
+---
+
+**试一试**　相机几乎在树的正上方时，轴约束立牌的宽度突然在两种朝向之间来回跳。备用右向量为什么不够？
+
+> [!question]- 展开看推理
+> 备用方向只保证向量非零，不决定"该朝哪边"。投影方位在极点附近本来就不唯一，需要在退化区间内保持上一有效朝向，并用进入、退出两条阈值做滞回，状态按对象与视图分别保存。
+
 ## 相关主题
 
 **接着读**　[[08_几何与网格/植被包裹法线|植被包裹法线]]　·　[[00_知识库说明/知识地图#草地渲染与交互|回到专题自测]]
@@ -254,3 +279,5 @@ Billboard减少几何，代价可能转移到透明覆盖、排序与纹理采�
 
 - [Microsoft，Geometry Shader Stage](https://learn.microsoft.com/en-us/windows/win32/direct3d11/geometry-shader-stage)，点与图元输入、可变输出模型。
 - [Epic，Impostor Baker，UE5.6](https://dev.epicgames.com/documentation/en-us/unreal-engine/impostor-baker-plugin-in-unreal-engine?application_version=5.6)，多方向表示与烘焙。坐标架公式由本文正交投影及叉积推导。
+- [风格化场景全流程学习记录：地形与材质](https://zhuanlan.zhihu.com/p/515603213)：远景植被卡片与贴图制作的落地流程。
+- [UE5渲染技术简介：Nanite篇](https://zhuanlan.zhihu.com/p/382687738)：几何简化与远景表示的取舍，可与 Impostor 方案对照。

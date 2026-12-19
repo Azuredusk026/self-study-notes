@@ -2,9 +2,16 @@
 
 *[[00_知识库说明/知识地图#着色器与绘制状态|着色器与绘制状态专题]]　·　入门读 [[03_Shader编程/Shader接口与数据流|着色器接口与数据流]]*
 
-角色平时穿普通外套，进入剧情才开启湿润高光。编辑器里切换正常，打包后高光却消失了。另一台设备上，高光能显示，第一次出现时画面却卡了一下。这两个现象对应着色程序从构建到运行的不同阶段。
+角色平时穿普通外套，进入剧情才开启湿润高光。编辑器里切换正常，打包后高光却消失了。另一台设备上，高光能显示，第一次出现时画面却卡了一下。这两个现象对应着色程序从构建到运行的不同阶段：前者是**变体在构建期被剥掉了**，后者是**变体还在，但第一次绘制要现造管线**。把这两件事混在一起查，往往查一天也查不出结论——先分清是哪一段丢了东西，排查范围立刻缩到一半。
 
-同一份 Shader 源码可以根据编译时开关生成多个程序，每种组合叫一个**变体**（Variant）。构建时要保留剧情会用到的组合。运行时还要把程序与顶点布局、渲染目标格式等状态组合成可用的管线对象（PSO）。
+同一份 Shader 源码可以根据编译时开关生成多个程序，每种组合叫一个**变体**（Variant）。构建时要保留剧情会用到的组合。运行时还要把程序与顶点布局、渲染目标格式等状态组合成可用的管线对象（PSO）。本文约定：$n$ 个互相独立的二元 Feature 产生 $2^n$ 个理论组合，多个 Pass、多个平台、多个质量档位都作为乘积因子；"变体"指编译产物，"变体键"指用来标识某一组合的元组，两者不要混用。
+
+顺着"为什么会缺、怎么补回来"这条主线，全文依次拆解四个环节：
+
+1. **六个开关怎么长到 768 份**：$2^6=64$ 再乘 4 个 Pass 与 3 个平台后的候选规模，以及哪些功能其实没必要在阴影通道里区分。
+2. **剧情会打开、材质默认关闭的开关会被谁剥掉**：`multi_compile` 与 `shader_feature` 的剥离依据不同，脚本启用的关键字可能根本没有打过包。
+3. **包里恰好四个组合仍可能配错**：合法组合共四种、产物也是四项，为什么低画质带线性雾这种错配能骗过只比关键字集合的检查。
+4. **字节码有了仍会卡第一次**：Warmup 能提前触发管线准备，却分属驱动层与引擎层两个独立的缓存。
 
 ## 着色程序构建
 
@@ -35,7 +42,7 @@ flowchart LR
 
 把许多功能写进统一的 Ubershader 后，仍然可以按功能编译静态变体，或者让同一个程序按参数分支。选择时要看条件在一次绘制中是否一致、两条路径各要做多少工作，以及静态展开后程序一共有多少份。
 
-拿 [[03_Shader编程/Shader接口与数据流|棋盘的 UV 调试开关]] 做一次小构建。假设颜色通道有“显示 UV”和“正常着色”两种编译选项，湿润高光也有开关。完整组合有四种。显示 UV 时根本不会求高光，若把两个调试组合合并成同一个程序，颜色通道只需三种。阴影通道只画不透明轮廓，两种开关都用不到，再加一种即可。
+拿 [[03_Shader编程/Shader接口与数据流|棋盘的 UV 调试开关]] 做一次小构建。假设颜色通道有"显示 UV"和"正常着色"两种编译选项，湿润高光也有开关。完整组合有四种。显示 UV 时根本不会求高光，若把两个调试组合合并成同一个程序，颜色通道只需三种。阴影通道只画不透明轮廓，两种开关都用不到，再加一种即可。
 
 先给这四种程序各列一条会触发它的绘制。若调试只在编辑器开放，发布版还可以去掉显示 UV 的程序。若剧情会打开湿润高光，就要让构建过程看见这条需求。复现时先验证发布包能选中高光程序，再分开记录第一次和第二次绘制的耗时，才能判断是否还要预热。
 
@@ -54,6 +61,7 @@ flowchart LR
 下面分别用全局编译选项、材质局部关键字和运行时标志控制功能。`local` 限制关键字作用范围，组合是否进入构建还取决于使用情况和剥离规则。
 
 ```hlsl
+// @title: 三类开关并列 | multi_compile 全局 / shader_feature_local 材质 / 运行时标志位
 // 全局引擎状态：运行时按场景灯光切换，构建阶段保留对应组合
 #pragma multi_compile _ _MAIN_LIGHT_SHADOWS _MAIN_LIGHT_SHADOWS_CASCADE
 // 材质静态特性：按材质实际引用剥离，并限制在 Shader 本地关键字空间
@@ -80,7 +88,7 @@ float3 ApplyOptionalSurfaceFlags(float3 color, float3 emission)
 在 Unreal 中可以先按平台、材质静态参数、顶点工厂和着色器类型估算候选数量。
 
 ```text
-
+# @title: Unreal 材质变体候选上界 | 四个维度相乘给出估计值
 材质相关候选组合上界 =
   ShaderPlatform 数
   × (母材质数 × 每个母材质的静态开关组合 × 材质质量级别数)
@@ -128,6 +136,7 @@ float3 ApplyOptionalSurfaceFlags(float3 color, float3 emission)
 `IPreprocessShaders` 按 Shader 和 Pass 提供可修改的列表。下面的 `targetFeatureDisabled` 由目标构建配置提供，示例使用本地关键字，倒序删除避免遗漏相邻项。
 
 ```csharp
+// @title: IPreprocessShaders 变体剥离 | 倒序删除避免漏掉相邻项
 // Unity Editor接口片段；项目提供已验证的targetFeatureDisabled配置
 class VariantStripper : IPreprocessShaders
 {
@@ -154,6 +163,7 @@ class VariantStripper : IPreprocessShaders
 比较玩法要求的集合和构建产物，可以找出具体缺少的组合。下面把关键字排序，避免同一组合因排列顺序不同而被重复计数。示例按单个着色阶段比较，合并多阶段时还应把阶段加入键。
 
 ```python
+# @title: 变体键规范化 | 排序关键字消除集合顺序差异
 from dataclasses import dataclass
 
 @dataclass(frozen=True)
@@ -173,6 +183,7 @@ def normalize_key(shader: str, pass_name: str, platform: str,
 `required` 记录每个组合对应的玩法或材质，`shipped` 来自构建结果。缺失项能指回受影响的内容。多出的项可能属于还没收集到的玩法，需要先查明来源。
 
 ```python
+# @title: 集合差集检查 | 缺失集合 R-S 与多余候选 S-R
 def verify_variant_coverage(
     required: dict[VariantKey, str],
     shipped: set[VariantKey],
@@ -210,6 +221,7 @@ Warmup 的作用是提前触发部分 Shader/平台对象准备，减少第一�
 如果已经找到剧情所需的字节码，首次绘制仍可能需要创建 PSO。可以按场景分批调用预热，并分别计时加载期的预热和角色第一次出现时的绘制。每帧限制变体数量并不能保证固定的毫秒预算。
 
 ```csharp
+// @title: 分批预热并计时 | WarmUpProgressively 控制单帧尖峰
 using System.Diagnostics;
 using UnityEngine;
 
@@ -257,3 +269,5 @@ void StepVariantWarmup(
 
 - [Unity 6000.0 Introduction to shader variants](https://docs.unity3d.com/6000.0/Documentation/Manual/shader-variants.html)
 - [Unity 6000.0 Strip shader variants](https://docs.unity3d.com/6000.0/Documentation/Manual/shader-variant-stripping.html)
+- [Unity Shader变体管理最佳实践](https://zhuanlan.zhihu.com/p/1954851574976349034) 工程落地视角的关键字分组、剥离清单与预热策略。
+- [优化UE5的PSO卡顿：FileCache，PreCache和异步PSO](https://zhuanlan.zhihu.com/p/1898646962561094034) 同一思路在 Unreal 管线状态缓存上的实现。

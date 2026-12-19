@@ -4,7 +4,14 @@
 
 一排路灯共用同一个网格，只有位置和颜色不同。逐盏绘制时，CPU 反复设置状态、绑定数据并发出绘制命令。一次 Draw Call 指定这一批要画哪些顶点或索引，以及要画多少个实例。
 
-如果把每盏灯的变换和颜色写进**实例缓冲**，CPU 可以一次提交整排路灯。GPU 仍要处理每个可见实例。遇到绘制次数下降、帧时间不变的情况，先分清省下的是状态准备、命令提交，还是实际参与绘制的几何。
+全文沿用 [[13_渲染架构/渲染命令的组织方式|渲染命令的组织方式]] 的约定：几何与材质按场景编号索引、实例号从零开始、世界空间长度单位为米、四元数按 `(x, y, z, w)` 排列且带零长度保护；所有缓存的实例属性紧凑连续存储，不按实例分散在多个缓冲里。除特别说明外，讨论的都是 Unity 风格渲染路径（自动 Renderer 与显式实例化两条入口并存），结论对其他引擎同样成立，仅接口名不同。
+
+如果把每盏灯的变换和颜色写进**实例缓冲**，CPU 可以一次提交整排路灯。GPU 仍要处理每个可见实例。遇到绘制次数下降、帧时间不变的情况，先分清省下的是状态准备、命令提交，还是实际参与绘制的几何。顺着实现往下推，有四个关节需要逐个拆开：
+
+1. **合批到底省了哪一段**：省 CPU 的状态准备、省 CPU-GPU 交互、还是省 GPU 的几何处理？为什么「Draw 数从 3200 降到 1800，帧时间却一动不动」？
+2. **静态合批的隐性代价**：把顶点提前变换到统一空间，拐过街角只剩一盏灯也要整批通过剔除，这笔账怎么权衡？
+3. **同一批路灯，为什么开了 Instancing 还在逐盏画**：引擎的合批优先级让哪些路径先命中？Frame Debugger 里该看哪一栏？
+4. **实例数据本身也吃带宽**：每实例 4x4 矩阵要 64 字节，改成 32 字节 TRS 之后，省下的与多出来的解码该怎么算？
 
 ## 绘制状态
 
@@ -68,6 +75,8 @@ uint64_t BuildDrawSortKey(const DrawSortInput& in)
     return key;
 }
 ```
+
+位域从左到右按「先区分、后细分」排布：不透明段把 `psoId` 放在最高位，让相同的管线先聚到一起，状态切换才最少；透明段把深度放在最高位，哪怕打断状态聚合也要先保证混合顺序正确。两段共用同一个 64 位键，只是字段偏移不同，排序器不必分两条路径。
 
 ## 静态合批
 
@@ -225,6 +234,8 @@ float3 TransformNormalByTRS(float3 normalOS, CompactInstanceTRS inst)
 }
 ```
 
+这里用到的四元数旋转公式 `v' = v + 2w(q.xyz × v) + 2(q.xyz × (q.xyz × v))`，好处是只需要三次叉乘、不构造矩阵；代价是统一缩放只能取一个标量（`posScale.w`），非均匀缩放无法用单向四元数表示，必须另存缩放并在着色器里先缩放再旋转。
+
 ## GPU 动画纹理
 
 把每帧骨骼矩阵或变换烘焙到纹理/缓冲。每个实例保存动画 ID、时间和混合权重，顶点着色器采样骨骼数据完成蒙皮。
@@ -292,6 +303,8 @@ void CSCullAndCompact(uint3 tid : SV_DispatchThreadID)
 }
 ```
 
+`InterlockedAdd` 保证每个通过测试的实例拿到唯一槽位，但这也意味着 slot 顺序是不确定的。后续批次读取 `VisibleInstanceIds` 时不能假设它按场景顺序排列，也不能把第一个写入项当成「最近的实例」。要稳定排序，只能在剔除之后再加一趟分离式排序，或接受乱序并在片元阶段用深度排序。
+
 ## 合批中断条件
 
 - 材质/着色器 Variant 不同。
@@ -316,6 +329,11 @@ void CSCullAndCompact(uint3 tid : SV_DispatchThreadID)
 
 **接着读**　[[13_渲染架构/Pipeline State Object|管线状态对象]]　·　[[00_知识库说明/知识地图#绘制命令和状态切换|回到专题自测]]
 
+**试一试**　一排 200 盏路灯，开启材质实例化后 Frame Debugger 里 Draw 数仍是 200。可能的原因有哪几个？你会先看哪一栏参数？
+
+> [!question]- 展开看推理
+> 最常见的是对象被自动路径上的 SRP Batcher 先接走了，实例化没有机会生效；其次是每盏灯的材质/关键字不同，变体不一致导致批次中断；还有可能是逐实例数据没走 Instance Data 通道（例如被 MPB 覆盖），使实例化条件不满足。Frame Debugger 里先看批次类型（Batch Type），再看单次绘制的实例数（Instances），最后看关键字和属性块。
+
 - [[03_Shader编程/Shader Variant管理|Shader Variant管理]]
 - [[09_动画系统/骨骼动画与蒙皮|骨骼动画与蒙皮]]
 - [[26_GPU驱动与虚拟几何/GPU-Driven Rendering|GPU-Driven Rendering]]
@@ -326,3 +344,6 @@ void CSCullAndCompact(uint3 tid : SV_DispatchThreadID)
 ## 参考资料
 
 - [Unity 6000.0，GPU Instancing](https://docs.unity3d.com/6000.0/Documentation/Manual/GPUInstancing.html)　SRP Batcher 相容性与显式 Graphics.RenderMeshInstanced 路径。
+- [Microsoft D3D12 Indirect Drawing](https://learn.microsoft.com/en-us/windows/win32/direct3d12/indirect-drawing)　间接绘制参数缓冲的结构与使用前提。
+- [从零开始的 GPU Driven 管线——GPU Culling篇](https://zhuanlan.zhihu.com/p/2047974403409983425)　GPU 剔除与紧凑写入实例列表的完整实现思路。
+- [剖析虚幻渲染体系（11）- RDG](https://zhuanlan.zhihu.com/p/101149903)　实例化与批次组织在引擎渲染图层的对应位置。

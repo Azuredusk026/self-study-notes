@@ -2,7 +2,17 @@
 
 *[[00_知识库说明/知识地图#游戏 AI 如何选择行动|专题与自测 · 游戏 AI 如何选择行动]]*
 
-守卫受伤，屏幕上的目标已经变成撤退，脚下却还在追击。目标选错了，还是移动器仍在执行上一条命令？把一次决策拆开看，感知提供事实，决策选目标，执行器取得资源后才会改变世界。三者可以在不同的时刻完成。
+守卫被打了一枪，屏幕上的目标已经变成撤退，脚下却还在向前冲。这类“说一套做一套”的穿帮在日常调试里非常常见，而它未必是目标选错了，很可能只是**移动器**（locomotion driver）还握在旧动作手里。把一次决策拆开看，会看到三段彼此独立的时序：**感知**（perception）提供事实，**决策**（decision）负责选目标，**执行器**（executor）要先取得资源才能改变世界。三者可以在不同的帧完成，中间还夹着取消回执、资源释放和版本核对，所以它们必须分账管理，不能揉成一个函数。
+
+为了让后面的讨论有同一把尺子，全文统一约定：调度器每轮只读一份**世界快照**（world snapshot），快照里每条事实带一个版本号；动作指令用命令编号（`cmdId`）登记，宿主接纳后分配唯一运行实例号（`instId`）；资源独占性用一个位掩码描述；宿主的串行阶段是唯一能改变账本的地方，保存与读档以快照序号、上轮目标、执行中的动作和移动器归属为最小持久化单位。
+
+顺着守卫从受伤到转身的顺序，会撞上五个具体失控：
+
+1. **同一个目标反复横跳**：两条得分曲线边界相同，生命值在临界附近抖动时守卫看上去在来回踱步，为什么需要滞回。
+2. **撤退目标对了，脚步还在往前**：命令已经下过、实例还在制动，如何知道谁还占着移动器。
+3. **一边移动一边开火被无故阻塞**：先占武器再等移动器会把只用到武器的动作整条堵死，资源位掩码该怎么比对。
+4. **规划结果回来时世界已经变了**：规划器按开门时的快照算好路线，返回时门关了，计划凭什么还不能执行。
+5. **赢了目标却输了条件**：移动报告成功后又被推离掩体，撤退的前提已经不成立，这一步该保持、重规划还是退出模式。
 
 ## 一个守卫需要几种决策模型
 
@@ -25,6 +35,7 @@
 在两个动作都可用的前提下，把同一次受伤拆成几步，观察目标变化。Python 里只保留一项历史，表示上轮选择的目标。
 
 ```python
+# @title: 滞回切换与目标回放 | 一项历史决定下一次转身
 def choose(current, hp):
     if current == '追击' and hp <= 45:
         return '撤退'
@@ -76,6 +87,7 @@ flowchart TD
 *在同一快照上处理回执、选择目标并提交决策（C++ 片段）*
 
 ```cpp
+// @title: 单轮决策调度 | 回执 → 目标 → 模式迁移 → 计划推进
 struct RoundCommit {
     uint64_t roundId;
     uint64_t eventCursor;
@@ -109,6 +121,7 @@ RoundCommit runDecisionRound(NpcDecisionState& npc, const FrozenEventBatch& batc
 *用资源位掩码描述动作的独占需求（C++ 片段）*
 
 ```cpp
+// @title: 独占资源位掩码 | 一次申请覆盖动作所需的全部资源
 enum ResourceBit : uint32_t {
     ResLocomotion = 1u << 0, // 移动与路径跟随控制权
     ResWeapon     = 1u << 1, // 武器开火与换弹动作权
@@ -129,6 +142,7 @@ struct ActionIdentity {
 *逐项核对动作所需资源的占用状态（C++ 片段）*
 
 ```cpp
+// @title: 资源账本 tryAcquire | 先全量检查再全量占位
 struct ResourceLedger {
     uint64_t ownerBySlot[3] = {0, 0, 0}; // 0 表示该资源槽当前空闲
 
@@ -155,6 +169,7 @@ struct ResourceLedger {
 *记录计划候选的来源与有序步骤（C++ 片段）*
 
 ```cpp
+// @title: 计划候选与读集 | 身份 + 事实版本 + 原子步骤
 enum class AdoptStatus { Adopted, StaleIdentity, ReadSetMismatch, WaitingCapacity };
 
 struct ReadSetEntry { uint32_t factKey; uint64_t observedVersion; };
@@ -172,6 +187,7 @@ struct PlanCandidate {
 *校验候选计划并提交执行状态（C++ 片段）*
 
 ```cpp
+// @title: 计划采用判定 | 身份、读集、容量三道闸
 AdoptStatus tryAdoptPlan(ModePlanContext& ctx, const PlanCandidate& cand,
                          const WorldSnapshot& snap, bool resourcesFree) {
     if (cand.modeInstId != ctx.modeInstId || cand.planGen != ctx.planGen) {
@@ -201,6 +217,11 @@ AdoptStatus tryAdoptPlan(ModePlanContext& ctx, const PlanCandidate& cand,
 
 ## 相关主题
 
+**试一试**　守卫的目标已经切成撤退，脚下却仍在往追击方向走，先查哪三处？
+
+> [!question]- 展开看推理
+> 先看旧动作是否已经发出取消并等到了宿主的释放回执，再查移动器的所有者是谁，最后对照请求速度和碰撞后的实际位移确认移动是否真的停了。
+
 **按问题选读**　[[20_游戏AI/状态机与行为树|组织行为规则]] · [[20_游戏AI/效用评分与目标规划|目标评分与规划]] · [[20_游戏AI/群体战术信息|队友共享情报]] · [[20_游戏AI/MCTS|通过试局搜索]] · [[20_游戏AI/游戏强化学习|从奖励学习策略]]　·　[[00_知识库说明/知识地图#游戏 AI 如何选择行动|专题自测]]
 
 情报能否共享由 [[20_游戏AI/群体战术信息|群体战术信息]] 决定。规则允许反复模拟对手行动时可以用 [[20_游戏AI/MCTS|MCTS]] 评估下一步。需要从训练中学习策略时，[[20_游戏AI/游戏强化学习|游戏强化学习]] 讨论奖励、观测与可执行动作的限制。
@@ -209,3 +230,5 @@ AdoptStatus tryAdoptPlan(ModePlanContext& ctx, const PlanCandidate& cand,
 
 - [Epic Behavior Tree Node Reference，Decorators](https://dev.epicgames.com/documentation/en-us/unreal-engine/unreal-engine-behavior-tree-node-reference-decorators)，Observer Aborts的Self与Lower Priority语义。具体实现随引擎版本核对。
 - [Orkin，Three States and a Plan](https://www.gamedevs.org/uploads/three-states-plan-ai-of-fear.pdf)，GOAP动作前提与效果原始实践。
+- [目标导向的AI系统（GOAP）技术分享](https://zhuanlan.zhihu.com/p/138003795)，GOAP 的工程落地视角，可与本页的规划候选核验对照。
+- [游戏智能规划 Goal-Oriented Action Planning (GOAP)](https://zhuanlan.zhihu.com/p/682671863)，反向搜索与动作建模的实践整理。

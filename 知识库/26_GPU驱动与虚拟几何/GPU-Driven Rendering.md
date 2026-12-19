@@ -2,19 +2,19 @@
 
 *[[00_知识库说明/知识地图#网格与远景细节|网格与远景细节专题]]　·　入门读 [[08_几何与网格/网格数据与GPU访问|网格数据与 GPU 访问]]*
 
-镜头沿街移动，路边几千棵树只有一小部分进入画面。网格可以共用，哪些树要画、每棵树用哪一级细节，却会随相机变化。即使 [[13_渲染架构/Draw Call与合批|Draw Call与合批]] 已经减少了绘制次数，CPU 仍可能把大量时间花在逐个筛选和整理实例上。
+开放世界里出现几千个路边物件、整面延伸出去的墙、成片的碎石子，绘制瓶颈很快就从"画了什么"转到"谁来筛"。镜头沿街移动，路边几千棵树只有一小部分进入画面。网格可以共用，哪些树要画、每棵树用哪一级细节，却会随相机变化。即使 [[13_渲染架构/Draw Call与合批|Draw Call与合批]] 已经减少了绘制次数，CPU 仍可能把大量时间花在逐个筛选和整理实例上。
 
-**GPU 驱动渲染**把实例数据留在设备上，让计算着色器挑出可见实例并填写间接绘制参数。CPU 预先安排剔除和绘制，GPU 根据本帧生成的数量继续执行，省去等待可见数量读回的过程。
+**GPU 驱动渲染**把实例数据留在设备上，让计算着色器挑出可见实例并填写间接绘制参数。CPU 预先安排剔除和绘制，GPU 根据本帧生成的数量继续执行，省去等待可见数量读回的过程。为了让后续每一步都可复现，先把示例场景定死：街口放四棵树，场景编号依次为 10、11、12、13，其中 11 一直在石墙后面；实例表用稳定 ID 加版本号管理槽位；深度统一按反向 Z（近端为 1）讨论，除特别说明外长度单位为米。顺着这条街走三帧，会依次遇到五个问题：
 
-在街口放四棵树，场景编号依次为 10、11、12、13。让 11 躲在石墙后面，另三棵都露在外面。先锁定同一套网格和材质。用实例化绘制时，CPU 可以挑出三棵树，填好变换，一次画完。改用 GPU 筛选，绘制次数仍是一次。比较这两帧时，去看 CPU 还遍历了多少棵树，以及 GPU 花了多久生成列表。
-
-**把镜头移过墙角。** 暂用保持输入顺序的压紧方法。第一帧列表是 `[10,12,13]`，第二帧 11 露出来，10 离开视锥，列表变成 `[11,12,13]`。两帧命令里的实例数都是 3。把颜色绑定到场景编号，应该只有画面两侧换了树。若 11 沿用了 10 的上一帧位置，墙边会拉出一条错误的运动向量。历史变换要跟着场景编号走。
-
-**再让远树换模型。** 假设第二帧只有 12 需要近景树冠，11 和 13 用远景网格。两份网格的索引范围不同，这时可以写两条命令。近景列表 `[12]`，远景列表 `[11,13]`。让 13 走进近景范围，两条命令的实例数应从 `1、2` 变成 `2、1`。若数量正确却画重了一棵树，逐条检查命令从哪里开始读列表。
-
-树还可以整棵分级，街边那堵墙却一直延伸到远处。只要墙角露出来，整面墙就通过了实例剔除。[[26_GPU驱动与虚拟几何/Nanite几何选择与流送|Nanite 几何选择与流送]] 把判断范围缩小到墙上的一组簇，让近处的石缝保留起伏，远处只画粗略的墙面。
+1. **两帧实例数都是 3，左右两侧的树却对不上**：列表顺序变了，历史变换没跟着场景编号走，墙边拉出一条错误运动向量。
+2. **实例数报 3，实画只画到 2，或者同一棵树被画两遍**：可见列表容量溢出或指针起点没跟着切换。
+3. **树上画了，树下也画了，或者整棵树消失**：Hi-Z 遮挡的比较方向和采样范围错了一半。
+4. **整面远处的墙都进了绘制，只因为墙角一个像素露出来**：剔除粒度停在实例级别，没下沉到簇。
+5. **可见性缓冲里只剩一个 32 位 ID，UV 却对不上**：重心坐标的透视校正与退化三角形保护没做。
 
 ## CPU提交与批次规模
+
+先看未经优化的做法，才知道 GPU 端省下来的到底是什么。
 
 ### 逐对象提交
 
@@ -41,6 +41,8 @@ flowchart LR
 
 ## 场景数据
 
+流程里第一个要长期驻留的是场景表。它同时承担"物体在哪"和"上一帧在哪"两种职责，这两件事必须分开看待。
+
 ### 实例标识与缓冲布局
 
 一棵树的位置和朝向可以跨帧保存，本帧是否可见则要按视图重新判断。把数据按这两种用途分开，静止的树就无须随着相机移动反复上传。
@@ -60,6 +62,7 @@ flowchart LR
 *定义场景实例布局和待回收槽位（C++ 片段）*
 
 ```cpp
+// @title: 场景实例布局 | 当前/上一帧变换并存，槽位用代数校验
 struct alignas(16) GpuSceneInstance {
     float curWorldMat[16];     // 当前帧物体到世界矩阵 (米)
     float prevWorldMat[16];    // 上一帧变换，用于速度向量与历史重投影
@@ -77,6 +80,7 @@ struct RetiredSlot    { uint32_t slot; uint64_t retireFence; };
 *按代数校验实例并延迟复用槽位（C++ 片段）*
 
 ```cpp
+// @title: 代数校验与延迟回收 | 旧句柄立刻失效，槽位等栅栏到点再分
 class GpuSceneSlotPool {
     std::vector<uint32_t> generations_, freeSlots_;
     std::vector<RetiredSlot> retiredQueue_;
@@ -102,6 +106,8 @@ public:
 
 ## 可见工作集
 
+场景表就位，接下来是剔除。这里决定"画什么"，也决定"错了会怎么错"。
+
 ### 视锥与屏幕误差
 
 计算着色器先测试包围球或轴对齐包围盒与视锥是否相交，再根据距离、投影尺寸或屏幕空间误差选择LOD。
@@ -119,6 +125,7 @@ LOD选择通常为进入和退出设置不同阈值，形成滞回区间，避�
 *定义法线锥和允许背面剔除的条件（HLSL 片段）*
 
 ```hlsl
+// @title: 法线锥与剔除许可 | 双面/负缩放/形变一律保留几何
 static const uint CLUSTER_FLAG_CONE_CULL_OK = 1u << 0;
 static const uint CLUSTER_FLAG_DOUBLE_SIDED = 1u << 1;
 static const uint CLUSTER_FLAG_NEG_SCALE    = 1u << 2;
@@ -138,6 +145,7 @@ struct ClusterNormalConeWS {
 *用相机位置与法线锥判断整簇背面（HLSL 片段）*
 
 ```hlsl
+// @title: 整簇背面判定 | 先查标志，再查锥轴长度与相机距离
 bool IsClusterBackfacing(ClusterNormalConeWS c, float3 cameraPosWS)
 {
     uint blockMask = CLUSTER_FLAG_DOUBLE_SIDED | CLUSTER_FLAG_NEG_SCALE | CLUSTER_FLAG_DEFORMED;
@@ -181,6 +189,7 @@ Hi-Z 也称层级深度缓冲（HZB）。上帧墙挡住了一棵树，这一帧
 *归约投影范围内的深度并判断完全遮挡（伪代码）*
 
 ```text
+// @title: 遮挡归约 | 向下取整起点、向上取整终点，所有相交纹素都参与
 IsFullyOccluded(pixelRect, nearestDepth, mip, reverseZ):
     scale = 2^mip
     first = floor(pixelRect.min / scale)
@@ -217,6 +226,8 @@ IsFullyOccluded(pixelRect, nearestDepth, mip, reverseZ):
 
 ## 可见列表与绘制参数
 
+从标记到列表，这一步决定了后续着色器能不能正确反查对象。
+
 ### 列表压紧与前缀和
 
 每个线程判断可见后，需要把结果紧凑写入可见列表。原子追加通过共享计数器取得槽位，流程简单，但大量线程同时追加时会争用计数器。另一种方法先写0/1标记，再计算前缀和得到输出偏移，最后按偏移散写。
@@ -230,6 +241,7 @@ IsFullyOccluded(pixelRect, nearestDepth, mip, reverseZ):
 *将可见标记写入线程组共享内存（HLSL 片段）*
 
 ```hlsl
+// @title: 可见标记入共享内存 | 越界线程写 0，仍参与组内同步
 static const uint GROUP_SIZE = 64u;
 StructuredBuffer<uint>   candidateSceneIds;
 StructuredBuffer<uint>   visibleFlags;      // 0 或 1 的可见性标记
@@ -294,6 +306,7 @@ GPU把可见数量和绘制参数写入间接参数缓冲，随后执行`DrawInd
 *声明间接绘制参数和可见实例缓冲（HLSL 片段）*
 
 ```hlsl
+// @title: 间接参数与可见列表 | instanceCount 由 GPU 生成，场景 ID 单独存
 struct DrawIndexedIndirectArgs {
     uint indexCount;
     uint instanceCount;
@@ -315,6 +328,7 @@ bool TestFrustumAndHiZReverseZ(uint sceneId);
 *追加可见实例并统计越界请求（HLSL 片段）*
 
 ```hlsl
+// @title: 原子追加可见实例 | 溢出必须登记，否则会写到缓冲之外
 [numthreads(64, 1, 1)]
 void CullAndAppendCS(uint3 dtid : SV_DispatchThreadID)
 {
@@ -350,6 +364,8 @@ void CullAndAppendCS(uint3 dtid : SV_DispatchThreadID)
 
 ## 细粒度几何处理
 
+实例级剔除把远处整面墙当真，这是粒度问题；更细的几何组织方式能直接改变这个前提。
+
 ### 几何簇与网格簇
 
 几何簇（Cluster）和网格簇（Meshlet）把网格分成小块，并限制三角形与唯一顶点数量。每块保存包围体、法线锥、材质范围和局部索引。具体术语和上限由构建器与消费管线约定。
@@ -368,6 +384,8 @@ Mesh Shader输出的图元仍交给硬件光栅器处理。软件光栅化则由
 
 ### 可见性缓冲
 
+剔除粒度细化到簇以后，像素里通常只剩一个标识。下面的问题是：怎么把它还原成表面属性。
+
 可见性缓冲里只存表面标识，后续着色怎样找回 UV？假设某像素属于实例 12 的三角形 5。计算着色器或像素着色器先用这两个 ID 查索引、顶点和材质，读到三个顶点的 UV 分别为 `(0,0)`、`(1,0)`、`(0,1)`。
 
 若透视正确的重心权重为 `(0.2,0.3,0.5)`，插值得到 `0.2×(0,0)+0.3×(1,0)+0.5×(0,1)=(0.3,0.5)`。若拿到的是屏幕线性权重，先将每项除以对应顶点的 `clip.w`，再归一化。推导见 [[02_GPU与光栅化管线/光栅化与属性插值|光栅化与属性插值]]。
@@ -383,6 +401,7 @@ Mesh Shader输出的图元仍交给硬件光栅器处理。软件光栅化则由
 *解包实例编号和三角形编号（HLSL 片段）*
 
 ```hlsl
+// @title: 解包可见性 ID | 高 20 位实例，低 12 位三角形
 struct VisibilityKey { uint instanceId; uint triangleId; };
 
 VisibilityKey UnpackVisibilityId(uint packedVis)
@@ -444,6 +463,13 @@ bool ReconstructUVFromVisibility(
 
 [CPU 参考模型](../examples/revision_22_26/reference.py) 中的 `occluded` 可以检查正向和反向深度、背景与深度相等的情况。运行 `python 知识库/examples/revision_22_26/test_reference.py` 后，再在画面上显示投影矩形和选中的层级。标量比较假定样本已经收集完整，无法发现漏采了矩形边缘。
 
+---
+
+**试一试**　可见列表里存的是压紧后的槽位号，顶点阶段直接拿它当场景 ID 去查变换，画面错在哪？
+
+> [!question]- 展开看推理
+> 压紧只保证列表连续，不保证槽位与场景编号一一对应。必须按槽位读出真实 `sceneId`，再访问该场景的变换；否则计数和顶点数都对，对象却跑到别人的位置上。
+
 ## 相关主题
 
 **接着读**　[[26_GPU驱动与虚拟几何/Nanite几何选择与流送|Nanite 的几何选择与流送]]　·　[[00_知识库说明/知识地图#网格与远景细节|回到专题自测]]
@@ -458,4 +484,6 @@ bool ReconstructUVFromVisibility(
 
 - Khronos，[VkDrawIndexedIndirectCommand](https://docs.vulkan.org/refpages/latest/refpages/source/VkDrawIndexedIndirectCommand.html)，Members与Valid Usage。
 - Brian Karis、Rune Stubbe、Graham Wihlidal，[Nanite: A Deep Dive](https://advances.realtimerendering.com/s2021/Karis_Nanite_SIGGRAPH_Advances_2021_final.pdf)，PDF第75页Two-Pass Occlusion Culling。
+- [从零开始的 GPU Driven 管线——GPU Culling篇](https://zhuanlan.zhihu.com/p/2047974403409983425)：GPU 剔除管线的实现步骤与调试经验，可与本文的压紧、间接绘制对照。
+- [UE5渲染技术简介：Nanite篇](https://zhuanlan.zhihu.com/p/382687738)：簇层级与可见性缓冲的工程落地说明。
 - 通用同步语义见[[13_渲染架构/GPU同步与屏障|GPU同步与屏障]]。Nanite的组层级和流送条件见[[26_GPU驱动与虚拟几何/Nanite几何选择与流送|Nanite几何选择与流送]]。

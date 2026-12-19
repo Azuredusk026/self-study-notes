@@ -2,9 +2,18 @@
 
 *[[00_知识库说明/知识地图#渲染资源与同步|渲染资源与同步专题]]　·　入门读 [[13_渲染架构/Render Pass与附件|渲染通道与附件]]*
 
-画一张木桌时，顶点着色器需要相机和桌子的变换，片元着色器需要木纹贴图和采样器。**资源绑定**把着色器声明的读取位置与这次绘制使用的缓冲区间、纹理视图和采样器对应起来。
+画一张木桌时，顶点着色器需要相机和桌子的变换，片元着色器需要木纹贴图和采样器。**资源绑定**把着色器声明的读取位置与这次绘制使用的缓冲区间、纹理视图和采样器对应起来。在现代图形 API 里，这套对应关系不再藏在管线内部：DX12 用根签名与描述符堆，Vulkan 用描述符集合与管线布局，Metal 用 argument buffer，宿主必须自己把"哪个字节、哪张图像、哪个采样器"填进描述符，GPU 才找得到数据。
 
-材质已经上传，桌面却贴成了石头。先看着色器从哪个位置取数据，再检查这次绘制绑定的描述符。描述符记录如何访问资源。若材质只保存纹理索引，还要查明它指向哪张表。
+为了术语统一，下文把三类东西分开讲：**描述符**（Descriptor）是"怎么访问一份资源"的小结构，记录类型、视图和范围；**布局**（Layout）是描述符在一组里的编号、类型与阶段可见性约定，必须是着色器接口的镜像；**偏移**（Offset）则可能同时存在三份——描述符里的基础偏移、绑定时传入的动态偏移、以及相对内存对象的映射偏移，三者的原点不同，混用就是最常见的一类错读。
+
+顺着实现往下推，材质已经上传、桌面却贴成石头的场景会依次穿过四个关节：
+
+1. **布局与着色器接口对不上**：set 号、binding 号、数组长度、资源类型和允许阶段必须逐项核对，材质块声明成 uniform 却建成 storage buffer，地址再对也读不出正确结果。
+2. **偏移加了两次或越界**：动态偏移与基础偏移相加，范围要同时满足设备对齐和"基础偏移 + 动态偏移 + range 不大于缓冲大小"，只查起点会漏掉尾部越界。
+3. **三个原点打架**：缓冲绑定偏移、内存映射起点、记录偏移混在一起时，CPU 写对了地址、GPU 却读到另一条记录，非一致内存的刷新粒度还会把两帧写进同一块刷新区间。
+4. **换材质就像换了一整套接口**：要么逐材质重建描述符集合，要么把纹理放进描述符数组、用索引选槽，后者还要处理页的不可变发布与三方引用回收。
+
+下面从寻址与布局的约定开始。
 
 ## 寻址与布局
 
@@ -40,6 +49,8 @@
 
 Vulkan 集合能否复用还取决于此前各集合的布局和推送常量范围。最容易排查的做法是切换管线时按新布局绑定所需集合，重新写入它会读取的推送常量。准备省略重绑时，逐集合核对兼容前缀和常量范围。即使布局兼容，仍要检查资源版本、访问状态和寿命。
 
+布局问题解决后，剩下的就是数值问题：同一个缓冲里有多条记录时，究竟用哪条。
+
 ## 动态数据与索引
 
 ### Vulkan 动态 uniform 示例
@@ -49,6 +60,7 @@ Vulkan 集合能否复用还取决于此前各集合的布局和推送常量范�
 *验证材质常量偏移并绑定动态描述符（C++ 片段）*
 
 ```cpp
+// @title: 动态 uniform 绑定前校验 | 乘加溢出、对齐与范围三道闸
 VkDeviceSize alignment = limits.minUniformBufferOffsetAlignment;
 VkDeviceSize recordSize = sizeof(MaterialConstants);
 const VkDeviceSize maxSize = std::numeric_limits<VkDeviceSize>::max();
@@ -133,6 +145,7 @@ set0/binding0仍保存相机uniform。新的set1包含四个绑定，并配合8�
 *用绘制索引选择模型矩阵（GLSL 片段）*
 
 ```glsl
+// @title: 顶点阶段取对象矩阵 | 推送常量给出对象下标
 // 对象数组按 std430 布局。
 // 顶点阶段
 // 矩阵索引必须落在已上传的范围内。
@@ -151,6 +164,7 @@ layout(push_constant) uniform Draw { uint objectIndex; uint materialIndex; } dra
 *根据材质索引从描述符数组采样纹理（GLSL 片段）*
 
 ```glsl
+// @title: 片元阶段按材质下标采样 | 64 槽数组 + nonuniformEXT
 // 片元阶段
 #extension GL_EXT_nonuniform_qualifier : require
 layout(set=1,binding=1,std430) readonly buffer Materials { uvec4 material[]; };
@@ -232,6 +246,7 @@ CPU在快照发布锁内把新材质记录、描述符页、资源引用和上�
 *记录绑定快照与录制批次的持有关系（C++ 片段）*
 
 ```cpp
+// @title: 快照与批次的持有结构 | 设备代次 + 录制令牌 + 在途完成值
 enum class BatchState { Recorded, Submitting, Cancelled };
 
 struct BindingSnapshot {
@@ -253,6 +268,7 @@ struct RecordedBatch {
 *移交快照引用并判断能否回收（C++ 片段）*
 
 ```cpp
+// @title: 交接与回收判定 | 先登记完成值，再扣录制令牌，避免无持有者窗口
 bool TryTransitionToSubmit(RecordedBatch& batch, uint64_t activeDeviceGen, bool deviceRunning)
 {
     // 须在设备状态锁内调用：校验设备状态与代次后再完成状态切换
@@ -291,6 +307,11 @@ bool CanReclaimSnapshot(const BindingSnapshot& snap, uint64_t completedFence)
 
 [宿主检查](../examples/remaining_review/verify.py) 用 Clang 和 C++17 编译动态偏移片段。8 类边界用例覆盖乘加溢出、对齐、32 位偏移及记录完整范围。Vulkan 类型与绑定函数使用桩，设备上的描述符可见性仍需通过实际绘制检查。
 
+**试一试**　描述符基础偏移已经是 0，记录大小 80 字节、对齐 256 字节，下标为 3 的记录，动态偏移该传多少？
+
+> [!question]- 展开看推理
+> 传 `3×256 = 768`。若描述符里已经把帧基址写进基础偏移，动态偏移就只能加 `materialIndex*stride`，否则帧起点会被加两次，GPU 读到另一条记录。
+
 ## 相关主题
 
 **接着读**　[[13_渲染架构/GPU资源生命周期|GPU 资源生命周期]]　·　[[00_知识库说明/知识地图#渲染资源与同步|回到专题自测]]
@@ -307,3 +328,4 @@ bool CanReclaimSnapshot(const BindingSnapshot& snap, uint64_t completedFence)
 - [Vulkan Resource Descriptors](https://docs.vulkan.org/spec/latest/chapters/descriptorsets.html)。
 - [D3D12 Root Signatures](https://learn.microsoft.com/en-us/windows/win32/direct3d12/root-signatures)。
 - [NonUniformResourceIndex](https://learn.microsoft.com/en-us/windows/win32/direct3d12/resource-binding-in-hlsl)，动态索引与资源绑定。
+- [理解 FrameGraph](https://zhuanlan.zhihu.com/p/639001043)　资源句柄与描述符绑定在声明式图里的组织方式。

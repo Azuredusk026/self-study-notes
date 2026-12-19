@@ -2,7 +2,16 @@
 
 *[[00_知识库说明/知识地图#可见性和透明合成|可见性和透明合成专题]]　·　入门读 [[02_GPU与光栅化管线/可见性与合成|可见性与合成]]*
 
-红色图标在原尺寸下轮廓干净，缩小后却多了一圈黑边。放大检查边缘，采样结果是 `(0.5, 0, 0, 0.5)`。这份红色已经按一半覆盖率打过折了吗？如果已经乘过，混合时再乘一次就只剩 0.25。**相同的 RGBA 数字，按两种方式理解，会画出两种边缘。**
+红色图标在原尺寸下轮廓干净，缩小后却多了一圈黑边；同一张贴图，把混合状态从 `SRC_ALPHA` 改成 `ONE` 之后黑边消失，颜色却又亮了一圈。这类“明明 PNG 里就是那个红色，画出来却不对”的问题，几乎都出在第四个通道的语义上：**Alpha 究竟存的是“表面自身的不透明度”，还是“已经按覆盖率折算过的贡献”**。本篇讲的就是这两种约定怎么选、怎么转、怎么排查。
+
+先把术语钉住：**非预乘 Alpha**（Straight Alpha，也叫 separate alpha）里，RGB 存表面自身的颜色 $C$，Alpha 存覆盖率或不透明度 $\alpha$，两者独立；**预乘 Alpha**（Premultiplied Alpha）里，RGB 已经乘过覆盖率，存的是贡献 $C_p=\alpha C$。文中颜色默认在线性空间讨论，涉及文件存储时才谈 sRGB 编码；sRGB 视图通常只转换 RGB、保持 Alpha 数值不变，这条规则决定了“线性遮罩可以和底色共用一张纹理”。
+
+按着“缩小时为什么发黑 → 怎样正确制作 → 运行时怎么配”的路径，下文依次拆四步：
+
+1. **从纹素到黑底为什么要乘两次**：两个纹素的插值里，预乘与非预乘的源因子差了 `ONE` 与 `SRC_ALPHA`，一个 $0.25$ 一个 $0.5$。
+2. **为什么“采样完再乘”已经来不及**：$\sum w_i\alpha_iC_i$ 与 $(\sum w_i\alpha_i)(\sum w_iC_i)$ 一般不相等，所以预乘必须提前到生成 Mip 之前。
+3. **预乘之后哪些颜色回不来了**：$\alpha=2/255$ 时红 0.3 和 0.7 都会坍成同一个码值，反预乘后变成 $1/2$。
+4. **片元输出与混合因子必须配对**：淡出、调色、sRGB 视图和目标视图各自负责哪一步，配错就会“亮边”或“暗边”。
 
 ## 先弄清第四个通道存了什么
 
@@ -25,17 +34,18 @@ sRGB 视图通常只转换 RGB，Alpha 保持原来的数值。因此底色和�
 
 ### 为什么采样后再乘已经晚了
 
-每个纹素应按自己的覆盖率贡献颜色。设过滤权重为 $w_i$，先预乘再过滤得到 $\sum_i w_i\alpha_i C_i$。先把颜色和覆盖率各自平均，再在片元着色器里相乘，得到 $(\sum_i w_i\alpha_i)(\sum_i w_i C_i)$。两式一般不相等。
+上一节例子里，“先平均再乘”和“先乘再平均”碰巧差一倍，但更一般的情况是两者根本不相等。每个纹素应按自己的覆盖率贡献颜色。设过滤权重为 $w_i$，先预乘再过滤得到 $\sum_i w_i\alpha_i C_i$。先把颜色和覆盖率各自平均，再在片元着色器里相乘，得到 $(\sum_i w_i\alpha_i)(\sum_i w_i C_i)$。两式一般不相等。
 
 在红色图标的例子里，第二种算法把透明黑也混进了红色。若把透明区填成邻近红色，这一条边可以改善。遇到多种颜色相接或继续缩小生成多级纹理时，填充色很难同时照顾所有邻居。预乘把每个纹素应贡献的颜色保留到了过滤之前。
 
 ## 把预乘放进资产制作阶段
 
-从非预乘的 sRGB 原图生成纹理时，先按照 [[07_颜色与后处理/颜色空间|颜色空间]] 解码 RGB，再乘线性 Alpha。各层缩略图（Mip）都以线性预乘值参与过滤。如果文件采用 sRGB 存储，只在写入各层时编码 RGB。
+既然预乘的价值在“过滤之前”，它就必须发生在生成 Mip 链的那一刻，而不是运行时。从非预乘的 sRGB 原图生成纹理时，先按照 [[07_颜色与后处理/颜色空间|颜色空间]] 解码 RGB，再乘线性 Alpha。各层缩略图（Mip）都以线性预乘值参与过滤。如果文件采用 sRGB 存储，只在写入各层时编码 RGB。
 
 *资产从 sRGB 非预乘到线性预乘的转换公式（伪代码）*
 
 ```text
+# @title: sRGB 非预乘到线性预乘 | 先解码 RGB，再乘 Alpha，最后按需编码
 linearRGB = DecodeSRGB(sourceRGB)
 premultipliedRGB = linearRGB * alpha
 storedRGB = EncodeSRGB(premultipliedRGB)  // 仅在目标使用 sRGB 编码时执行
@@ -46,6 +56,7 @@ storedRGB = EncodeSRGB(premultipliedRGB)  // 仅在目标使用 sRGB 编码时�
 *IEC 61966-2-1 sRGB 解码与线性空间预乘转换（HLSL 片段）*
 
 ```hlsl
+// @title: sRGB 解码与线性预乘转换 | textured 读取已解码时要跳过 SrgbToLinear
 float3 SrgbToLinear(float3 srgb)
 {
     float3 lo = srgb / 12.92;
@@ -63,13 +74,14 @@ float4 ConvertStraightSrgbToLinearPremul(float4 srcSrgbStraight)
 
 ### 缩小图标时保留覆盖贡献
 
-一个 2×2 块里若有两个不透明红和两个透明黑，下一层应保存线性预乘红 0.5、Alpha 0.5。写进 sRGB 纹理后，红色码值约为 0.735，Alpha 仍为 0.5。看到文件中红色大于 Alpha，要先解码再判断是否预乘正确。
+预乘后各层 Mip 是什么样？一个 2×2 块里若有两个不透明红和两个透明黑，下一层应保存线性预乘红 0.5、Alpha 0.5。写进 sRGB 纹理后，红色码值约为 0.735，Alpha 仍为 0.5。看到文件中红色大于 Alpha，要先解码再判断是否预乘正确。
 
 下例接收四个线性预乘 RGBA 纹素，各通道在 $[0,1]$ 内。连续生成多层时可用 `encode_rgb_srgb=False` 保留线性结果供下一次过滤。
 
 *线性预乘 2x2 Mip 下采样与 sRGB 编码（Python 示例）*
 
 ```python
+# @title: 2x2 线性预乘 Mip 下采样 | 连续生成多层时关闭 encode_rgb_srgb，保留线性值
 def encode_srgb_channel(c: float) -> float:
     c = max(0.0, min(1.0, c))
     return 12.92 * c if c <= 0.0031308 else 1.055 * (c ** (1.0 / 2.4)) - 0.055
@@ -90,7 +102,7 @@ def downsample_premul_2x2(
 
 ### 哪些颜色无法从预乘值恢复
 
-在 $\alpha>0$ 时可以用 $C_p/\alpha$ 还原表面颜色。覆盖率越小，量化误差放大得越明显。覆盖率为零时，任何原色预乘后都成了黑色，只能按约定填色。
+预乘是有损的，这一点在设计工作流时就必须承认。在 $\alpha>0$ 时可以用 $C_p/\alpha$ 还原表面颜色。覆盖率越小，量化误差放大得越明显。覆盖率为零时，任何原色预乘后都成了黑色，只能按约定填色。
 
 在线性 RGBA8 中取 $\alpha=2/255$。原始红色分别是 0.3 和 0.7，预乘后以一个码值为单位，分别只剩 0.6 和 1.4。按最近整数写入，两者都存成 1。再用下方的 `safe_unpremultiply` 做**反预乘**，把已乘覆盖率的颜色除以 Alpha，两种红色都变成 $1/2$。
 
@@ -99,6 +111,7 @@ def downsample_premul_2x2(
 *零 Alpha 保护的安全反预乘恢复（Python 示例）*
 
 ```python
+# @title: 安全反预乘 | alpha 过零时返回约定填充色，避免除零放大误差
 def safe_unpremultiply(
     cp: tuple[float, float, float],
     alpha: float,
@@ -114,7 +127,7 @@ def safe_unpremultiply(
 
 ## 图标淡出时，颜色也要跟着变
 
-屏幕 UI 要保持固定色值，可以等场景完成色调映射，再在显示参照的线性颜色上混合。若场景已写入 sRGB 纹理，读取时先解码。世界空间的发光招牌往往需要随曝光变化，可以更早合入场景 HDR。两种位置的区别见 [[07_颜色与后处理/后处理链|后处理链]]。
+制作阶段定好预乘，运行时的责任就落到“片元输出的数值”和“混合因子”必须配对。屏幕 UI 要保持固定色值，可以等场景完成色调映射，再在显示参照的线性颜色上混合。若场景已写入 sRGB 纹理，读取时先解码。世界空间的发光招牌往往需要随曝光变化，可以更早合入场景 HDR。两种位置的区别见 [[07_颜色与后处理/后处理链|后处理链]]。
 
 ```mermaid
 flowchart TD
@@ -137,6 +150,7 @@ flowchart TD
 *sRGB 视图采样后的线性预乘 UI 片元调色（HLSL 片段）*
 
 ```hlsl
+// @title: 线性预乘 UI 调色与淡出 | 调色 Alpha 同时缩放 RGB 与 A，配合 One/InvSrcAlpha
 float4 ShadePremultipliedUI(
     Texture2D<float4> uiTex,
     SamplerState linearClamp,
@@ -159,6 +173,7 @@ float4 ShadePremultipliedUI(
 *配置线性合成管线的预乘混合状态与 sRGB 视图格式（C++ 示例）*
 
 ```cpp
+// @title: 预乘 sRGB UI 的管线配置 | SRV/RTV 都用 _SRGB 格式，混合因子 One / InvSrcAlpha
 enum class BlendFactor : uint8_t { One, SrcAlpha, InvSrcAlpha };
 enum class PixelFormat : uint8_t { R8G8B8A8_UNORM, R8G8B8A8_UNORM_SRGB, R16G16B16A16_FLOAT };
 
@@ -187,6 +202,8 @@ HDR 显示还需要约定 UI 白色对应的亮度、目标原色和输出变换
 
 ## 验证方法
 
+理论讲完，落到排查时按“症状 → 检查项”的顺序走，比逐一定位混合状态快得多：
+
 - **只在缩小时发黑**　分别查看原图和第一层 Mip 解码后的 RGB 与 Alpha。[test_post.py](../examples/revision/test_post.py) 可复算红色和透明两纹素的过滤贡献。
 - **原尺寸也有黑边**　检查片元是否已经输出预乘值，混合单元是否又用了一次 `SRC_ALPHA`。在黑底和白底上各画一次，分开看源项和背景保留量。
 - **淡出仍有亮边**　把调色 Alpha 从 1 降到 0，确认普通图标的预乘 RGB 也降到 0。
@@ -194,6 +211,11 @@ HDR 显示还需要约定 UI 白色对应的亮度、目标原色和输出变换
 雾层还会用 A 保存透射率。若 A 为 0.8，背景应保留 80%。误把它当覆盖率套用 `ONE_MINUS_SRC_ALPHA`，背景只剩 20%。两层雾如何依次衰减背景见 [[10_VFX与模拟/雾渲染#先确定颜色顺序|远雾与水汽的合成顺序]]。
 
 ## 相关主题
+
+**试一试**　把一张非预乘贴图改标成“预乘”，但混合状态仍用 `SRC_ALPHA`，缩放后边缘会变暗还是变亮？
+
+> [!question]- 展开看推理
+> 源颜色已经被滤过一次覆盖率，混合阶段又乘了一次 Alpha，最终贡献变成 $\alpha_1\alpha_2 C$，比正确值更小，所以边缘更暗、甚至出现接近全黑的轮廓。反过来，把预乘贴图喂给 `SRC_ALPHA` 也会这样；把非预乘贴图喂给 `ONE` 则会让颜色在边缘处偏亮。
 
 **接着读**　[[02_GPU与光栅化管线/透明合成|透明合成]]　·　[[00_知识库说明/知识地图#可见性和透明合成|回到专题自测]]
 
@@ -204,3 +226,4 @@ HDR 显示还需要约定 UI 白色对应的亮度、目标原色和输出变换
 
 - [[02_GPU与光栅化管线/透明合成|透明合成]] 收录 Over 合成、RGB 与 Alpha 混合因子及接口资料。
 - [W3C CSS Color 4 的预乘插值规则](https://www.w3.org/TR/css-color-4/#interpolation-alpha) 可对照过滤前预乘的计算。
+- [Chris Green (Valve): Improved Alpha-Tested Magnification for Vector Textures and Special Effects (SIGGRAPH 2007)](https://steamcdn-a.akamaihd.net/apps/valve/2007/SIGGRAPH2007_AlphaTestedMagnification.pdf)：讨论字形与图标边缘的覆盖率如何与颜色插值配合，可与预乘过滤的推导相互参照。

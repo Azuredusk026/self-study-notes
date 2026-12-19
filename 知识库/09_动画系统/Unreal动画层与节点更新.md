@@ -2,7 +2,17 @@
 
 *[[00_知识库说明/知识地图#动作过渡与接触|动作过渡与接触专题]]　·　入门读 [[09_动画系统/动画姿态混合|动画姿态混合]]*
 
-换上步枪，走路的规则没变，持枪姿势变了。若为每把武器复制一整张动画蓝图，改一次起步就得逐张同步。Lyra 把共用的状态转换留在主动画蓝图里，武器通过动画层提供对应姿态。
+换上步枪，走路的规则没变，持枪姿势变了。若为每把武器复制一整张动画蓝图，改一次起步就得逐张同步，动画师很快会被几十份几乎一样的图折磨疯。Lyra 的做法是把共用的状态转换留在主动画蓝图里，武器通过动画层提供对应姿态。
+
+后面要反复区分三件事的时序：**采集**发生在游戏线程（读速度、移动模式、装备 ID 并发布），**更新**发生在动画节点（决定时间与权重），**求值**发生在采样阶段（生成局部姿态）。为了让讨论可复算，统一用 `animationFrame` 这个帧号标识一次发布，用秒表示片段内的显式时间，用 60 FPS 即单帧 16.7 ms 作为算例基准，权重一律是 0 到 1 的混合系数。
+
+一次换枪挤出的毛病，按出现顺序是下面几个：
+
+1. **哪些节点该留下**：为什么共用状态机必须留在主蓝图，而姿态求值才值得做成可替换的层？
+2. **换成新枪后晚一帧才起步**：工作线程读到的速度来自哪一帧，`Thread Safe` 为什么不等于数据一致？
+3. **停步的起始时间被反复重选**：`On Initial Update`、`On Become Relevant`、`On Update` 三个时机各该做什么？
+4. **跨过落脚通知的那一帧，谁推进了时间**：两层同时淡入淡出时，脚步通知为什么可能报两次或一次都不报？
+5. **对照蓝图和运行中的节点**：版本不同导致节点名字对不上时，该往哪里找？
 
 ## 换武器时哪些节点应该保留
 
@@ -13,6 +23,7 @@
 *主动画蓝图、层接口与装备配置的职责分层*
 
 ```text
+// @title: 职责分层 | 规则在上、素材在下
 主动画蓝图：移动状态与层调用
   → 动画层接口：约定输入及姿态输出
   → 层实现：起步、循环、停止、瞄准的求值逻辑
@@ -43,6 +54,7 @@ flowchart LR
 *跨线程只读快照采集与动画更新求值时序（与具体 API 无关的伪代码）*
 
 ```text
+// @title: 快照采集与求值时序 | 同一帧号的状态才可一起解释
 GatherOnGameThread:
     snapshot.frame = animationFrame
     snapshot.velocity = movement.velocity
@@ -114,3 +126,4 @@ EvaluateAnimation:
 - Epic Games，[Animation in Lyra](https://dev.epicgames.com/documentation/en-us/unreal-engine/animation-in-lyra-sample-game-in-unreal-engine)，Linked Layers、Property Access与节点函数。
 - Kenny-hoho，[Lyra动画系统-框架](https://kenny-hoho.github.io/2023/12/20/Lyra动画系统复现-框架/)，按职责图追踪蓝图的写法与历史实现。
 - Kenny-hoho，[Lyra动画系统-Locomotion](https://kenny-hoho.github.io/2023/12/23/Lyra动画系统复现-Locomotion/)，显式时间与距离控制。
+- Kenny-hoho，[Unreal Engine动画系统介绍：蒙太奇、IK、Root Motion与惯性化](https://zhuanlan.zhihu.com/p/719967844)：节点更新阶段与根运动、惯性化的关系。

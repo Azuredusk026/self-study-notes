@@ -2,9 +2,19 @@
 
 *[[00_知识库说明/知识地图#动作过渡与接触|动作过渡与接触专题]]　·　入门读 [[09_动画系统/动画姿态混合|动画姿态混合]]*
 
-起步第一帧，角色碰撞体已向前移动 0.3 m，脚步动画却只走到 0.1 m 对应的姿势。即使双脚在原片段里站得很稳，放回场景也会滑动。**距离匹配**用已经走过的距离反查播放时间。
+起步第一帧，角色碰撞体已向前移动 0.3 m，脚步动画却只走到 0.1 m 对应的姿势。即使双脚在原片段里站得很稳，放回场景也会滑动。按帧率和播放率匀速推进时间的动画，天生踩不准这个节拍。**距离匹配**（Distance Matching）换了个思路：既然位移才是玩家能看见的那把尺子，那就用已经走过的距离反查播放时间。
 
 如果片段本身选错了，例如原地踏步却要急转，先用 [[09_动画系统/Motion Matching|Motion Matching]] 选到合适的动作，再在片段内对齐脚步。
+
+下面涉及的所有距离都遵循同一套约定：`d(t)` 表示曲线在时刻 `t`（单位秒）上的距离值，单位米；起点曲线存**累计水平行程**，停步曲线存**带符号的剩余距离**；查询目标记作 `d*`。曲线值、实际位移和采样轴三者必须保证同一约定、同一单位，否则下面这套反查出来的时间就毫无意义。
+
+把距离变成时间这件事，拆开来是五个会咬人的环节：
+
+1. **累计行程和净位移不是一回事**：向前 1 m 再退 1 m，净位移为零而行程为 2 m，曲线该记哪一个？
+2. **平台段与折返怎么求逆**：多个时刻对应同一个距离，逐帧查会不会一直卡在平台起点？
+3. **停步末尾的收脚为什么被跳过**：越界等号写在哪个分支，直接决定了 0.6 s 还是 0.9 s。
+4. **单帧需要的播放率可能超过上限**：想要 2.5 倍速却只给 2 倍，剩下的距离该记在哪里？
+5. **时间对齐了脚还在滑**：朝向、步幅、支撑脚锁定的误差该怎么与时间误差分开统计？
 
 ## 距离曲线与时间反求
 
@@ -29,6 +39,7 @@ $$t^*=t_i+\frac{d^*-d_i}{d_{i+1}-d_i}(t_{i+1}-t_i)$$
 *单调非降距离曲线二分求逆并线性插值（Python 片段）*
 
 ```python
+# @title: 距离曲线二分求逆 | 平台命中取最早时刻，越界取端点
 upper = bisect.bisect_left(distances, target)
 if upper == 0:
     return times[0]
@@ -107,6 +118,6 @@ UE的Sequence Evaluator可通过显式时间求值；Sequence Player按播放率
 ## 参考资料
 
 - Epic Games，[Pose Warping](https://dev.epicgames.com/documentation/en-us/unreal-engine/pose-warping-in-unreal-engine)，朝向、步幅与IK目标用途。
-
 - Epic Games，[Distance Matching](https://dev.epicgames.com/documentation/en-us/unreal-engine/distance-matching-in-unreal-engine)，曲线与节点用途。
 - Kenny-hoho，[Lyra动画系统-Locomotion](https://kenny-hoho.github.io/2023/12/23/Lyra动画系统复现-Locomotion/)，距离推进、停止与播放率的实现。
+- Kenny-hoho，[Unreal Engine动画系统介绍：蒙太奇、IK、Root Motion与惯性化](https://zhuanlan.zhihu.com/p/719967844)：起停阶段根运动与时间控制的配合。

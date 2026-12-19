@@ -2,11 +2,19 @@
 
 *[[00_知识库说明/知识地图#地形与材质绘制|专题与自测 · 地形与材质绘制]]*
 
-沿竖直方向穿过一座拱桥，可能先碰到桥面，再碰到桥下的路。**高度场** `y=h(x,z)` 在这个位置只能返回一个值。连续地表适合用高度场分块、选 LOD 和做碰撞，桥、洞顶和悬挑需要独立几何。挖洞遮罩可以移除地表，洞壁仍要另外构造。
+开放世界里的连续山坡、河床和田野，最终都要落到一张能按块流送、能查高度、能被画笔涂改的数据上。最常见的选择是**高度场**（Heightfield）：在水平方向铺一张规则网格，每个格点只记一个竖直高度，整片地形就由这一个标量函数 `y=h(x,z)` 完整描述。它省内存、好压缩、好做碰撞查询，几乎是所有大地形系统的默认起点；但它也天然带着两个边界——一个 XZ 位置只能对应一个高度，地形只能表达连续的、不自我遮挡的地表。
+
+为了把后面的公式讲清楚，先把约定固定下来：地块沿世界 X 轴长 $L_x$ 米、沿 Z 轴长 $L_z$ 米，首尾两端都放样本，因此 $N_x$ 个样本之间只有 $N_x-1$ 段；高度以 0～1 的线性数据读入，乘上米制高度范围 `heightRange` 再加基准高度还原成真实米数；所有坡度、法线、细分因子都在米制世界空间里计算，画面比较统一用同一机位、关掉纹理与光照。顺着一次地形导入到运行时着色走一遍，会依次撞上四个让山坡穿帮的具体现象：
+
+1. **两块地块拼不齐**：每块各自存 129 列，拼起来少一列地面，土路在接缝处裂开 2 m 的口子。
+2. **法线在接缝处变亮**：左右两块各自 Clamp 取样，同一条路两种朝向，一条亮线沿着边界露出来。
+3. **LOD 相邻层级之间漏光**：粗块一条边只有两个端点，细块多出中点，T 形裂缝里透出天空。
+4. **材质权重在接缝处跳色**：同一位置两侧涂了不同灰度，路面在缝上突然变暗，四层以上的叠层还会互相抢面积。
+5. **细分与材质撑不住预算**：屏幕驱动的细分因子在两边算出不同值，把裂缝重新撕开；层数一多，采样次数成倍增长。
 
 ## 一块地形需要多少个高度样本
 
-试着拼出两块相邻的山坡。每块宽 128 m，沿边每隔 1 m 放一个顶点。第一块从 0 取到 128，第二块从 128 取到 256。每块各存 129 列，拼起来只有 257 个不同的位置。若按 129 m 平移第二块，中间就会少一列地面。
+先做一次最小规模的拼装实验。试着拼出两块相邻的山坡。每块宽 128 m，沿边每隔 1 m 放一个顶点。第一块从 0 取到 128，第二块从 128 取到 256。每块各存 129 列，拼起来只有 257 个不同的位置。若按 129 m 平移第二块，中间就会少一列地面。
 
 让一条土路在 `x=128 m` 处穿过接缝。把相机压低，关掉纹理和光照，沿路看过去。假设路中心沿 X 方向三个相邻样本依次高 9、10、12 m。两块都读到中间的 10 m，脚下就没有台阶。若第二块从 12 m 开始，裂口高达 2 m，换材质也遮不住。
 
@@ -27,6 +35,8 @@
 规则网格可以分块，也可以用四叉树组织。远景减少采样后，先看粗细两块共用的边。限制相邻层级差能减少接缝的种类，还需要让两边真正落在同一条折线上。
 
 ## 采样位置与世界法线
+
+拼缝实验已经把问题定位在三个环节：样本怎么索引、法线怎么求、相邻层级怎么对齐。下面按这个顺序把每一步算式写实。
 
 ### 高度编码与采样对齐
 
@@ -53,6 +63,7 @@ $$h_x=\frac{h_{i+1,j}-h_{i-1,j}}{2dx},\quad h_z=\frac{h_{i,j+1}-h_{i,j-1}}{2dz},
 *对齐纹素中心并以中心差分求地形世界法线（HLSL 示例）*
 
 ```hlsl
+// @title: 中心差分求地形世界法线 | 把 [0,1] 网格端点映射到纹素中心
 float3 EvaluateHeightfieldNormalWS(
     Texture2D<float> heightTex,
     SamplerState linearClampSampler,
@@ -82,6 +93,8 @@ float3 EvaluateHeightfieldNormalWS(
 
 ### 同一条路，为什么到了地块边缘就变亮
 
+公式里的中心差分要求左右两侧的真实高度。一旦取不到邻居，`linearClampSampler` 就会悄悄给出一个错误答案——这正是拼缝实验里那条亮线的来源。
+
 沿 X 方向切开山坡。相邻样本相距 2 m，Z 方向没有起伏。两块都把边界点写成 4 m，先看这点左右各一次 `SampleLevel` 读到了什么。
 
 ```text
@@ -107,7 +120,7 @@ float2 sampleUV = (gridUV * (texSize - 1.0) + 1.5) * texelStep;
 
 ### 相邻层级的边界
 
-粗块一条边只有端点A与B，细块还有中点M。即使两块共享A/B，若细块的M来自原始高度而不在粗边线段上，便形成T形裂缝。Stitching可以让细侧连接关系在边界匹配粗侧，或把M约束到粗边插值高度；后者暂时牺牲边缘细节。相邻层级差限制为一级，会使需要处理的边界模式保持有限。
+解决了“邻块样本有没有”，还会剩下“邻居精度不一样”的问题。引理很简单：粗块一条边只有端点A与B，细块还有中点M。即使两块共享A/B，若细块的M来自原始高度而不在粗边线段上，便形成T形裂缝。Stitching可以让细侧连接关系在边界匹配粗侧，或把M约束到粗边插值高度；后者暂时牺牲边缘细节。相邻层级差限制为一级，会使需要处理的边界模式保持有限。
 
 Skirt则沿块边缘向下延伸一圈几何，遮住裂口。它没有让两份表面真正重合，侧视、洞口或阴影中仍可能露出裙边，因此裙长应覆盖已知高度差并纳入Bounds。相邻块高度源不一致属于数据错误，应当回到地形导出源头统一共享边高度，避免靠无限加深裙边掩盖。
 
@@ -123,6 +136,7 @@ Skirt则沿块边缘向下延伸一圈几何，遮住裂口。它没有让两份
 *约束细块边界奇数中点高度以消除 T 形裂缝（C++ 片段）*
 
 ```cpp
+// @title: 约束细块边界中点高度 | 奇数格点改取两侧平均，消除 T 形裂缝
 struct TerrainChunkSeamDesc
 {
     int     patchQuads;       // 每边偶数网格段数，如 16 或 32
@@ -147,6 +161,7 @@ float EvaluateSeamConstrainedHeight(const TerrainChunkSeamDesc& desc, const floa
 *将地形裙边深度计入块纵向包围盒 Bounds（C++ 片段）*
 
 ```cpp
+// @title: 裙边计入包围盒 | 向下扩展 minY，防止斜视时提前剔除
 struct ChunkVerticalBounds
 {
     float minY;
@@ -163,6 +178,8 @@ ChunkVerticalBounds ExpandChunkBoundsForSkirt(float rawMinY, float rawMaxY, floa
 ```
 
 ## GPU 细分地形
+
+CPU 端的样本对齐和缝合都能兜住接缝，但它们无法解决“同一块地形在不同距离下要不同密度”。把密度决策交给 GPU，就要重新检查上面那套对称性是否还成立。
 
 GPU Tessellation 可以让每个地形 Patch 根据屏幕贡献生成不同密度的三角形。细分控制阶段确定边和内部因子。固定细分器生成参数坐标，求值阶段据此采样高度图并计算顶点位置。Direct3D 对应 Hull/Domain，OpenGL 对应 Tessellation Control/Evaluation。
 
@@ -182,6 +199,7 @@ GPU Tessellation 可以让每个地形 Patch 根据屏幕贡献生成不同密�
 *仅凭共享边两端点对称求解地形边细分因子（HLSL 片段）*
 
 ```hlsl
+// @title: 对称的共享边细分因子 | 交换两端点结果不变，避免两侧算出不同密度
 struct TerrainTessFactors
 {
     float edge[4]   : SV_TessFactor;
@@ -205,6 +223,7 @@ float ComputeSharedEdgeFactor(
 *汇总地形 Patch 四边与内部细分因子（HLSL 片段）*
 
 ```hlsl
+// @title: 汇总四边与内部细分因子 | 内部因子取对边平均，保证相邻 Patch 可拼接
 TerrainTessFactors EvaluateTerrainPatchFactors(
     float3 cpWS[4], float3 cameraPosWS,
     float projScaleY, float targetTriPixels, float maxTessFactor)
@@ -221,6 +240,8 @@ TerrainTessFactors EvaluateTerrainPatchFactors(
 ```
 
 ## 地形材质分层
+
+几何对齐之后，接缝的观感取决于材质权重怎么归一。前面那次灰度对照已经示出症状，这里补上算法。
 
 Splat Map 的 RGBA 通道保存各 Terrain Layer 权重。若层数超过四个，需要多张控制图或改用索引/虚拟纹理方案。
 
@@ -239,6 +260,7 @@ $$
 *按优先级归一化 Splat 遮罩并求 Triplanar 权重（HLSL 示例）*
 
 ```hlsl
+// @title: 按优先级归一化 Splat | 自顶向下扣减剩余覆盖率，再求三向投影权重
 void EvaluateTerrainSplatAndTriplanar(
     float4 rawSplat, float3 normalWS, float triplanarSharpness,
     out float4 outLayerWeights, out float3 outTriWeights)
@@ -263,6 +285,8 @@ void EvaluateTerrainSplatAndTriplanar(
 ```
 
 ## Houdini HeightField 流程
+
+运行时的每一条约束——共享边高度、邻域一圈样本、层级差、权重归一——都要在离线生成阶段就写进资产。把这套流程落到 Houdini 里，顺序是这样的。
 
 在 Houdini 里先对连续地表做侵蚀和分层，再切块。若各块独立计算，水流到边界就失去了下游高度，事后复制一列高度也修不好河道。
 
@@ -289,11 +313,14 @@ Erode 可能依赖时间迭代。只保存最终 Height 图片无法恢复中间
 
 ## 把高度和材质还原到同一个地表点
 
+到这一步，高度、法线、权重都有了各自的算式。最后要确认它们对的是同一个地表点：碰撞系统查到的点和着色器画出的点是同一个。
+
 把同一世界位置分别送入碰撞查询与地表着色器。下面用线性高度和非负权重还原顶点位置及该点的材质。
 
 *解码地形高度并归一化材质混合权重（伪代码）*
 
 ```text
+// @title: 高度与权重还原 | 碰撞查询与着色器必须还原到同一个地表点
 y = baseHeight + sampleHeight(uv) * heightRange
 weights = max(layerWeights, 0)
 if sum(weights) == 0: weights = fallbackLayer
@@ -310,6 +337,13 @@ normal = normalize(sum(weights[i] * normalInSameSpace[i]))
 
 CPU参考`height_normal`使用不同世界间距复算解析斜坡，见 [reference.py](../examples/revision_06_08/reference.py)，运行 `python -B 知识库/examples/revision_06_08/test_reference.py`。可以先用它排除间距换算错误，再拿导入后的地块检查采样对齐和细分。
 
+---
+
+**试一试**　两块相邻地块高度完全对齐，法线却仍然在接缝处出现一条亮线。先改哪一个采样设置？
+
+> [!question]- 展开看推理
+> 高度对齐只保证位置连续，中心差分还需要读取越界外那一列真实高度。先给每块四周多存一圈邻域样本并修正 UV 映射，再对照法线朝向；若仍有差别，才继续查层级差与细分因子。
+
 ## 相关主题
 
 **按问题选读**　[[08_几何与网格/地形转网格与移动端对照实验|在移动设备上比较地形与网格]] · [[08_几何与网格/网格表面权重绘制与接缝验证|跨 UV 接缝绘制表面权重]]　·　[[00_知识库说明/知识地图#地形与材质绘制|专题自测]]
@@ -325,4 +359,6 @@ CPU参考`height_normal`使用不同世界间距复算解析斜坡，见 [refere
 
 - [SideFX，Heightfields and terrains](https://www.sidefx.com/docs/houdini/heightfields/index.html)：Houdini22.0的Overview与Limitations，高度层及二维表示限制。
 - [Microsoft，Tessellation Stages](https://learn.microsoft.com/en-us/windows/win32/direct3d11/direct3d-11-advanced-stages-tessellation)：固定参数域生成与Domain求值。
+- [Unity实现移动平台超大地形RVT](https://zhuanlan.zhihu.com/p/300731406)：超大尺度地形的分层纹理与分块流送实践。
+- [风格化场景全流程学习记录：地形与材质](https://zhuanlan.zhihu.com/p/515603213)：地形遮罩、材质分层与美术落地流程。
 - 世界采样间距、量化步长与高度梯度法线由本文公式推导，CPU解析斜坡提供独立检查。

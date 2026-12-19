@@ -2,9 +2,16 @@
 
 *[[00_知识库说明/知识地图#图像生成与条件控制|图像生成与条件控制专题]]　·　入门读 [[17_AIGC与Agent管线/扩散模型|扩散模型]]*
 
-一次出图要把模型、提示词、噪声、采样和解码按顺序接起来。**ComfyUI** 用节点和连线保存这些依赖，方便替换某一步，也让另一台机器可以按同一份执行图发起请求。
+一次出图要把模型、提示词、噪声、采样和解码按顺序接起来。**ComfyUI** 用节点和连线保存这些依赖，方便替换某一步，也让另一台机器可以按同一份执行图发起请求。对美术生产来说，它的价值不在单点功能，而在把“这张图是怎么来的”变成一份可版本化、可复现的**执行图**（Execution Graph）：换 VAE、换 LoRA、加一路控制图，都只是改一条连线。
 
-一个工作流有两个保存节点，服务器却只返回一个文件名。要判断另一张图卡在哪里，先沿连线核对两个分支的输入，再按请求编号查询执行历史，最后核对文件。界面里的连线、服务器执行记录和磁盘产物分别回答不同的问题。
+本文统一按 API 格式的执行图来讲：节点用字符串 ID 标识，每个节点记录 `class_type` 与 `inputs`，上游连接写成 `[节点ID, 输出槽位]` 这样的二元组；潜变量的空间步幅固定为 8 像素，因此 `width`、`height` 必须是 8 的倍数；时间线上只区分三个状态——服务器接纳的 Queued、设备实际开始的 Running、以及由产物校验决定的 Succeeded。下面所有排查都在这套约定下展开。
+
+一个工作流有两个保存节点，服务器却只返回一个文件名。要判断另一张图卡在哪里，先沿连线核对两个分支的输入，再按请求编号查询执行历史，最后核对文件。界面里的连线、服务器执行记录和磁盘产物分别回答不同的问题。顺着一次提交走完，会依次撞上四个坑：
+
+1. **VAE 与底模错配**：端口类型兼容，潜变量通道与缩放语义却对不上，图能出，颜色发灰发绿。
+2. **共享上游的等待计数**：一个加载器连出两条线给同一节点，按连线数计数就会永远卡在等待态。
+3. **参数与版本没锁住**：同名的权重文件被覆盖、自定义节点改了默认值，固定种子也复现不出同一张图。
+4. **回执丢失与部分产物**：`/prompt` 响应丢了、WebSocket 断了、批量只回来一半，如何区分“未知”与“失败”。
 
 ## 执行图与数据语义
 
@@ -37,6 +44,7 @@ flowchart LR
 *沿节点连线找到模型与解码器的输入（Python 片段）*
 
 ```python
+# @title: 沿连线回溯上游节点 | 把 inputs 里的 [节点ID, 槽位] 二元组解析成真实来源
 from typing import Dict, Tuple
 
 def _upstream_node(graph: Dict[str, Dict], node_id: str, input_key: str) -> Tuple[str, int]:
@@ -60,6 +68,7 @@ def verify_sampler_vae_binding(
 *检查模型与 VAE 的实际来源（Python 片段）*
 
 ```python
+# @title: 检查模型与 VAE 的实际来源 | CheckpointLoaderSimple 的 VAE 必须是同一节点的 2 号槽
     if model_slot != 0:
         raise ValueError(f"Unexpected model output slot: {model_slot}")
     ckpt_name = api_graph[ckpt_node]["inputs"]["ckpt_name"]
@@ -75,7 +84,7 @@ def verify_sampler_vae_binding(
 
 ### 一个节点连出两条线，要等几次完成
 
-把检查点加载器输出的模型和编码器交给同一个自定义节点，再接一张控制图。假设输入都必须计算且没有缓存。插槽有三个，需要等待的上游任务只有两个。
+连线查完，接着看调度器怎么数等待。把检查点加载器输出的模型和编码器交给同一个自定义节点，再接一张控制图。假设输入都必须计算且没有缓存。插槽有三个，需要等待的上游任务只有两个。
 
 ```text
 加载器 ┬─ 模型 ───┐
@@ -102,6 +111,7 @@ def verify_sampler_vae_binding(
 *定义一次生成请求所需的参数（Python 片段）*
 
 ```python
+# @title: 定义一次生成请求 | 用不可变数据类锁住尺寸、步数、CFG 与批量
 import hashlib
 import json
 from dataclasses import dataclass
@@ -124,6 +134,7 @@ class RenderRequest:
 *校验生成参数并固定工作流版本（Python 片段）*
 
 ```python
+# @title: 校验生成参数并固定工作流版本 | 尺寸须为潜空间步幅整数倍，执行图按键排序后取哈希
 def freeze_render_job(req: RenderRequest, workflow_api: Dict,
                       model_hashes: Dict[str, str], latent_stride_px: int = 8) -> Dict:
     for mid in (req.ckpt_id, req.vae_id):
@@ -151,6 +162,7 @@ def freeze_render_job(req: RenderRequest, workflow_api: Dict,
 *追踪请求编号并验证输出文件（伪代码）*
 
 ```text
+// @title: 提交与确认的状态推进 | 先落盘可重建输入，再用产物校验决定终态
 // 先保存可重建请求的输入。
 job = persist(workflowHash, inputHashes, parameters, expectedOutputNodes)
 // 服务器接收请求后返回标识。
@@ -176,6 +188,7 @@ commit output manifest, then mark job Succeeded
 *分块读取文件并计算 SHA-256（Python 片段）*
 
 ```python
+# @title: 分块读取文件并计算 SHA-256 | 大图与视频逐块更新摘要，避免一次性读入内存
 import hashlib
 from pathlib import Path
 from typing import Dict, List, Set, Tuple
@@ -193,6 +206,7 @@ def sha256_file(path: Path) -> str:
 *按请求历史逐项确认生成结果（Python 片段）*
 
 ```python
+# @title: 按历史逐项确认产物 | 每张图数量、存在性、非空与摘要全通过才返回 Succeeded
 def reconcile_history_outputs(
     history_record: Dict[str, Dict],
     expected_nodes: Set[str],
@@ -266,3 +280,4 @@ OOM 反映当前请求与设备容量不匹配。相同参数持续重试会反�
 ## 参考资料
 
 - [ComfyUI Server Routes](https://docs.comfy.org/development/comfyui-server/comms_routes)　Routes、Core API Routes、WebSocket Communication。
+- [扩散模型之 DDIM](https://zhuanlan.zhihu.com/p/565698027)　采样器内部的时间表与每步更新，解释步数与调度器为何必须一起锁定。

@@ -2,9 +2,19 @@
 
 *[[00_知识库说明/知识地图#网格与远景细节|专题与自测 · 网格与远景细节]]*
 
-一个立方体只有 8 个角。给六个面各指定一条法线，同一角就有三种朝向。常见**单索引网格**需要 24 条顶点记录，12 个三角形使用 36 个索引。导入后点数变多时，先选一个角看属性，就能知道哪些记录可以合并。
+渲染管线里，一个模型从 DCC 里导出到最终被 GPU 画出来，中间要过好几道数据关口：属性怎么摊平成顶点记录、索引缓冲怎么复用顶点、缓冲怎么上传与回收、三角形顺序怎么排、简化与烘焙怎么保证误差可控。这些环节单独看都很朴素，但每一道都会给顶点数、显存或带宽加上一个可观的系数。一个 8 个角的立方体，如果弄错其中任意一环，最终可能占掉三倍的顶点记录，或者让 Vertex Shader 白跑两遍。
+
+先把术语与度量统一：本文按“**点**（Point）／**顶点**（Vertex）／**面**（Primitive）／**细节**（Detail）”四层讨论几何数据，按字节步长讨论 Vertex Buffer，按 ACMR（每三角形平均缓存未命中次数）讨论索引顺序，按米与像素讨论 LOD 误差。一个立方体只有 8 个角。给六个面各指定一条法线，同一角就有三种朝向。常见**单索引网格**需要 24 条顶点记录，12 个三角形使用 36 个索引。导入后点数变多时，先选一个角看属性，就能知道哪些记录可以合并。顺着一次导入到绘制的完整链路，会依次出现五个典型问题：
+
+1. **DCC 里只有 8 个点，引擎里变成 24 个顶点**：硬边、UV 缝和材质边界各自会把同位置顶点拆开。
+2. **花纹被拉到另一侧**：按位置去重后索引指向了错误顶点，轮廓和深度全对但 UV 错了。
+3. **顶点布局偏移与着色器格式对不上**：结构体大小正确，Shader 却把压缩法线读成了有符号浮点。
+4. **每帧上传动态顶点导致管线停顿**：映射区间仍被在途帧占用，`glBufferSubData` 悄悄等待。
+5. **简化误差和包围盒出错**：QEM 矩阵奇异时写出远点，Bounds 没覆盖位移后物体被提前剔除。
 
 ## 从导出模型到远处的地形
+
+从最小的实验开始，看清"顶点为什么变多"。
 
 把立方体压扁当成铺路石，沿着顶面中线刻一道槽。先只在法线贴图上画槽，转动灯光，能看到一明一暗两条窄边。把镜头降到路面高度，让槽口对着天空，石头上沿依旧笔直。要让槽口透出天空，顶面和端面都得有顶点沿槽口下移。
 
@@ -17,6 +27,8 @@
 地形可以从 [[08_几何与网格/Heightfield地形|高度场地形]] 的一排高度样本开始。把山坡导成模型后，[[08_几何与网格/网格表面权重绘制与接缝验证|网格表面权重绘制与接缝验证]] 解决跨缝铺路，[[08_几何与网格/地形转网格与移动端对照实验|地形转网格与移动端对照实验]] 比较近景材质、远景纹理和碰撞成本。
 
 ## Point、Vertex 与 Primitive
+
+槽口这个例子已经说明：几何数据的"分层"决定了哪些属性可以共享。先把四层概念对齐，再谈导出。
 
 不同软件对这些词的定义不完全相同。理解时先看属性属于哪一层：
 
@@ -49,6 +61,7 @@ flowchart LR
 *按完整编码属性键展开并去重面角顶点（伪代码）*
 
 ```text
+// @title: 面角属性展开 | 用完整属性键去重，位置相同但属性不同要拆记录
 vertices = []; indices = []; lookup = {}
 for corner in triangleCorners:
     key = 完整的已转换、已编码顶点属性
@@ -61,6 +74,8 @@ for corner in triangleCorners:
 空间转换和编码应先统一。例如导出后UV不同的两个角，即使位置相同也保留两条记录；同一顶点被重复引用则共享索引。CPU实现`flatten_corners`以精确属性键处理这两种情况，工程中还需保留材质分组和拓扑映射。
 
 ## Vertex Buffer 与 Index Buffer
+
+顶点记录展开完，接下来的问题是这些记录怎么被绘制调用消费，以及 16 位索引够不够用。
 
 Vertex Buffer 以固定步长保存 Position、Normal、Tangent、UV、Color、Bone Index/Weight 等属性。Index Buffer 用索引组合三角形，使相邻三角形复用相同顶点。
 
@@ -93,6 +108,8 @@ uv_byte = 32 * vertex + 24
 
 ## 顶点布局
 
+缓冲里的字节怎么排，直接决定各个 Pass 的读取效率，也决定 Input Layout 的配置。
+
 交错布局把同一顶点的属性连续存放，适合一次绘制读取完整属性。分离布局把位置、法线、UV 放入独立 Buffer，适合只读取部分属性的 Pass，例如仅位置的 Depth Prepass。
 
 选择取决于使用方式：
@@ -111,6 +128,7 @@ uv_byte = 32 * vertex + 24
 *定义 20 字节交错顶点结构与编译期偏移断言（C++ 片段）*
 
 ```cpp
+// @title: 20 字节交错顶点 | 编译期断言锁死偏移，API 侧仍需配同格式
 struct VertexGPU
 {
     float position[3];
@@ -128,6 +146,8 @@ static_assert(sizeof(VertexGPU) == 20);
 
 ## Buffer 更新、映射与复制
 
+静态数据一次上传就够了，动态数据——例如每帧重建的实例或粒子网格——才是缓冲管理最容易出错的地方。
+
 静态 Buffer 适合创建后长期只读；每帧变化的数据应按更新范围和是否与 GPU 重叠选择路径：
 
 - `glBufferSubData` 更新明确子区，适合少量、位置稳定的修改；
@@ -140,6 +160,7 @@ static_assert(sizeof(VertexGPU) == 20);
 *使用显式异步标志向环形缓冲写入动态顶点（C++ OpenGL 片段）*
 
 ```cpp
+// @title: 环形缓冲异步映射 | UNSYNCHRONIZED 不会替你解决冲突
 void* dst = glMapBufferRange(
     GL_ARRAY_BUFFER, writeOffset, byteCount,
     GL_MAP_WRITE_BIT |
@@ -165,6 +186,8 @@ if (glUnmapBuffer(GL_ARRAY_BUFFER) == GL_FALSE) {
 
 ## 调整三角形顺序能省多少次顶点计算
 
+上传路径正确不代表顶点算得少。同一个索引缓冲，换个三角形顺序，Vertex Shader 的调用次数能差出三成。
+
 GPU 处理一个索引后，会短暂缓存 Vertex Shader 输出。如果后续三角形很快再次引用这个索引，就能复用结果。
 
 容量为 3 的最近最少使用缓存（LRU）处理 `[0,1,2,2,1,3]` 时，前 3 次访问未命中，随后命中 2 次，最后的 3 再次未命中。平均每个三角形的未命中次数（ACMR）是 `4/2=2`。若共享边两侧的 UV 不同，索引变成 `[0,1,2,4,5,3]`，ACMR 就是 3。再怎么排序也找不回复用机会。
@@ -184,6 +207,7 @@ GPU 处理一个索引后，会短暂缓存 Vertex Shader 输出。如果后续�
 *更新固定容量 LRU 顶点缓存并返回是否未命中（C++ 示例）*
 
 ```cpp
+// @title: LRU 顶点缓存 | 命中就把索引移到最近使用位置
 struct VertexCacheStats
 {
     uint32_t misses = 0;
@@ -205,6 +229,7 @@ bool AccessLruSlot(std::vector<uint32_t>& lru, size_t cacheSize, uint32_t idx)
 *统计索引序列的 Post-transform 缓存未命中与 ACMR（C++ 示例）*
 
 ```cpp
+// @title: 统计 ACMR | 未命中总数除以三角形数
 VertexCacheStats EvaluateLruPostTransformAcmr(
     const std::vector<uint32_t>& indices, size_t cacheSize)
 {
@@ -221,6 +246,8 @@ VertexCacheStats EvaluateLruPostTransformAcmr(
 
 ## 法线、硬边与 UV 缝
 
+索引与顺序之外，还有一类"看起来能省实际不能省"的顶点：硬边和 UV 缝。它们必须在数据层面拆开。
+
 平滑法线会在相邻面之间共享或平均方向。硬边需要同一位置保存不同法线，因此会拆顶点。UV 缝同理。
 
 切线空间还依赖 UV 方向和手性。引擎与烘焙器应采用兼容的切线基，例如 MikkTSpace。否则即使 Normal Map 相同，也可能在接缝处出现明暗断裂。
@@ -228,6 +255,8 @@ VertexCacheStats EvaluateLruPostTransformAcmr(
 硬边通常应配合 UV 缝。若一个顶点在几何上是硬边，却让两侧共享同一套烘焙纹理插值，Normal Map 很难稳定补偿突变。
 
 ## 简化网格的误差与数据约束
+
+顶点拆分的账算完，最后要面对"面数太多怎么办"。这一步的输入是一份数据量可控的网格，输出是误差可控的少量几何。
 
 网格简化按受约束的误差准则执行，目标是在减少几何的同时控制形状误差、轮廓、UV、法线和蒙皮误差。
 
@@ -252,12 +281,13 @@ $$
 *求值对称二次误差并在 3x3 可逆时解算最优折叠点（C++ 片段）*
 
 ```cpp
+// @title: QEM 求值与线性求解 | 3x3 行列式接近零时返回失败
 struct Vec3 { float x, y, z; };
 
 float EvalQuadric(const float q[10], Vec3 p)
 {
     return q[0]*p.x*p.x + 2.0f*q[1]*p.x*p.y + 2.0f*q[2]*p.x*p.z + 2.0f*q[3]*p.x
-         + q[4]*p.y*p.y + 2.0f*q[5]*p.y*p.z + 2.0f*q[6]*p.y + q[7]*p.z*p.z + q[8]*p.z + q[9];
+         + q[4]*p.y*p.y + 2.0f*q[5]*p.y*p.z + 2.0f*q[6]*p.y + q[7]*p.z*p.z + 2.0f*q[8]*p.z + q[9];
 }
 
 bool TrySolveLinearQem(const float q[10], Vec3& outOpt)
@@ -280,6 +310,7 @@ bool TrySolveLinearQem(const float q[10], Vec3& outOpt)
 *带奇异矩阵回退的 QEM 边折叠最优位置选择器（C++ 片段）*
 
 ```cpp
+// @title: 奇异矩阵回退 | 比较两端点与中点的二次误差取最小
 Vec3 SolveQemCollapsePosition(const float q[10], Vec3 v0, Vec3 v1, float& outError)
 {
     Vec3 opt{};
@@ -322,6 +353,8 @@ Baking 本质是从低模表面沿 Cage 或投射方向查找高模表面，再�
 
 ## 模型看得见，为什么拾取不到
 
+数据都对了，物体也可能在"该出现的时候"消失。这一节把导入后的元数据也纳入检查范围。
+
 Bounds 是剔除、LOD、流送和空间查询的基础。静态网格通常可以离线计算紧致 AABB；蒙皮、顶点位移和 GPU 程序化动画若超出导入时 Bounds，物体会在仍可见时被错误剔除。
 
 盲目放大 Bounds 会降低视锥和遮挡剔除效率。应根据动画极值、风动幅度或位移参数计算保守但有限的范围，并用运行时可视化检查。
@@ -359,6 +392,13 @@ Houdini节点网络以几何与属性构成可重复的数据流。可交付的H
 
 CPU参考`flatten_corners`、`cache_misses`和`quadric_error`分别检查UV缝拆分、LRU计数与平面平方误差，见 [reference.py](../examples/revision_06_08/reference.py)，运行 `python -B 知识库/examples/revision_06_08/test_reference.py`。显存布局和同步问题还要结合实际绘制检查。
 
+---
+
+**试一试**　同一个立方体，DCC 里 8 个点，引擎里 24 个顶点。多出来的 16 条记录分别被什么属性挡住了合并？
+
+> [!question]- 展开看推理
+> 六个面各要一条法线，同一角就有三种朝向；再加上每个面不同的 UV 与材质边界，只要完整属性键有一项不同，导出器就会另开一条顶点记录。
+
 ## 相关主题
 
 **接着读**　[[08_几何与网格/LOD选择|选择细节层级]]　·　[[00_知识库说明/知识地图#网格与远景细节|回到专题自测]]
@@ -374,3 +414,5 @@ CPU参考`flatten_corners`、`cache_misses`和`quadric_error`分别检查UV缝�
 - [Garland与Heckbert，Surface Simplification Using Quadric Error Metrics](https://www.cs.cmu.edu/~garland/Papers/quadrics.pdf)：1997论文第4节、公式(1)及奇异矩阵回退；本文两平面反例独立复算。
 - [Khronos glMapBufferRange](https://github.com/KhronosGroup/OpenGL-Refpages/blob/main/gl4/glMapBufferRange.xml)：写入、Invalidate与Unsynchronized的调用约束；应用负责避免重叠GPU使用。
 - [MikkTSpace源代码](https://github.com/mmikk/MikkTSpace)：切线空间生成实现入口，具体导出器应固定采用版本。
+- [Unity ECS 内存分配器原理详解](https://zhuanlan.zhihu.com/p/378810090)：顶点数据的分块内存布局与复用思路可互相参照。
+- [UE5渲染技术简介：Nanite篇](https://zhuanlan.zhihu.com/p/382687738)：高密度网格的组织方式，对照本文的索引与簇粒度讨论。

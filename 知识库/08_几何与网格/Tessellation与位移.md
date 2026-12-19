@@ -2,7 +2,15 @@
 
 *[[00_知识库说明/知识地图#网格与远景细节|网格与远景细节专题]]　·　入门读 [[08_几何与网格/网格数据与GPU访问|网格数据与 GPU 访问]]*
 
-把一张平面细分成上千个三角形，侧看依旧是一条直线。细分决定哪里有新顶点，位移决定这些点离开原表面多远。用一张沿中线凸起的高度图做实验，先看线框，再从侧面看轮廓，就能把两件事分开。
+城墙的砖缝、岩石的裂缝、地表的车辙，这些细节如果全部用建模做进网格，顶点数会膨胀十倍以上；完全交给法线贴图，侧看轮廓又始终是平的。**曲面细分与位移**（Tessellation + Displacement）提供第三条路：近处实时把三角形切开补点，再按高度图把新点推出表面，远看轮廓就有真实起伏，远处则退回便宜的方案。代价是细分单元吞吐、域着色器调用次数和大量亚像素三角形。
+
+先把实验条件固定：控制点与位移方向都在对象空间，位移量用对象长度单位；高度图按线性数据读取，并用 `SampleLevel` 显式指定 mip；相机、视口高度、视场角与前面几篇一致（1080 px、垂直 FOV 90°、投影缩放 540 px）。把一张平面细分成上千个三角形，侧看依旧是一条直线。细分决定哪里有新顶点，位移决定这些点离开原表面多远。用一张沿中线凸起的高度图做实验，先看线框，再从侧面看轮廓，就能把两件事分开。顺着管线走一遍，会依次撞上五个问题：
+
+1. **细分拉满 64 级，山脊却整条消失**：采样点恰好落在正弦的零点上，混叠吃掉了整个位移信号。
+2. **因子从 17.9 变成 18.1，整排新顶点突然冒出来**：`integer` 分割模式把小数部分直接进位。
+3. **两块曲面共用一条边，位移后仍有光漏出来**：共享边的端点对齐了，但细分因子、位移方向还是各算各的。
+4. **法线贴图看着正常，位移后明暗却不对劲**：位移方向用了插值法线却没重新归一化，或强度没按偏置归零。
+5. **Phong 曲面在凹陷处折叠**：切平面投影的局部近似在硬边两侧使用了不同法线。
 
 ## 从一张平面到一条凸起的棱
 
@@ -36,6 +44,8 @@ Hull Shader 的输出控制点数量可以与输入数量不同，两者均由�
 
 ## 细分因子
 
+控制点定了，接下来决定"切多密"。因子既决定生成多少三角形，也决定了后面那些采样会不会撞上混叠。
+
 Hull Shader 分为两部分。Patch Constant Function 每个 Patch 执行一次，输出边细分因子与内部细分因子；Control Point Function 每个输出控制点执行一次。
 
 因子语义随 Domain 类型变化：
@@ -64,6 +74,8 @@ $$E_{px} \le 2.16\,(18\pi/n)^2/8.$$
 
 ## 分割模式
 
+即使 n 够大，因子本身还会随相机连续变化，小数部分怎么处理又带来一类跳变。
+
 `partitioning` 决定细分因子的小数部分如何处理：
 
 - `integer`：因子向上取整。因子跨越整数边界时，新顶点整排突然出现，产生可见跳变（Popping）；
@@ -74,7 +86,7 @@ fractional 模式能缓和细分因子变化时的顶点插入。整数模式会
 
 ### 两块曲面之间为什么还有光漏出来
 
-先固定两侧分割模式和共享边因子，把位移设为零。若边仍然分开，检查控制点、边编号与方向。边方向相反时，同一点在两边的参数分别是 `t` 和 `1−t`。
+模式选对了，裂缝还可能来自两侧不一致。先固定两侧分割模式和共享边因子，把位移设为零。若边仍然分开，检查控制点、边编号与方向。边方向相反时，同一点在两边的参数分别是 `t` 和 `1−t`。
 
 再恢复位移，让两侧强制读相同的高度和 mip。若此时合拢，逐项恢复原 UV、采样级别和位移比例。若仍分开，显示位移方向。硬边两侧即使同读 2 cm 高度，沿不同法线移动也会拉开缺口。可沿共享边另存连续的位移方向，保留两套着色法线。
 
@@ -94,6 +106,7 @@ Domain Shader 对每个新顶点执行一次，用这些参数坐标在控制点
 *在 tri Domain Shader 中插值属性并采样显式 Mip 位移（HLSL 片段）*
 
 ```hlsl
+// @title: tri 域求值 + 显式 mip 位移 | 先减去零位面偏置再乘强度
 [domain("tri")]
 DomainOut DS(PatchTess patchTess,
              float3 bary : SV_DomainLocation,
@@ -129,6 +142,7 @@ Unity6.0允许通过hull/domain入口声明细分阶段，并要求对应GPU特�
 *Unity 6.0 声明细分着色器阶段的编译指示（HLSL 接口示意）*
 
 ```hlsl
+// @title: Unity 6.0 细分阶段声明 | 仅是入口示意，Pass 标签与结构需匹配目标包
 #pragma require tessellation tesshw
 #pragma vertex TessVert
 #pragma hull Hull
@@ -174,6 +188,7 @@ Phong 细分为什么能保住原来的三个顶点？设 $b$ 为重心坐标，
 *计算三顶点切平面正交投影与 Phong 曲面混合（HLSL 片段）*
 
 ```hlsl
+// @title: Phong 曲面混合 | 三个切平面投影按重心坐标加权再插值
 float3 q = bary.x*p0 + bary.y*p1 + bary.z*p2;
 float3 a = q - dot(q-p0, n0)*n0;
 float3 b = q - dot(q-p1, n1)*n1;
@@ -222,3 +237,5 @@ OpenGL的equal、fractional_even与fractional_odd分别向对应整数段数约�
 - [Boubekeur与Alexa，Phong Tessellation](https://perso.telecom-paristech.fr/boubek/papers/PhongTessellation/PhongTessellation.pdf)：2008论文第3节、公式(3)—(4)，切平面正交投影与重心混合。
 - [Microsoft，Tessellation Stages](https://learn.microsoft.com/en-us/windows/win32/direct3d11/direct3d-11-advanced-stages-tessellation)：Hull/Tessellator/Domain职责和分割范围。
 - [Unity6.0，GPU feature requirements](https://docs.unity3d.com/6000.0/Documentation/Manual/SL-Pragma-require.html)：tessellation与tesshw能力要求。
+- [UE5渲染技术简介：Nanite篇](https://zhuanlan.zhihu.com/p/382687738)：用 cluster 层级替代固定细分单元的虚拟化思路。
+- [风格化场景全流程学习记录：地形与材质](https://zhuanlan.zhihu.com/p/515603213)：位移高度图与材质分层在实际项目中的配合方式。

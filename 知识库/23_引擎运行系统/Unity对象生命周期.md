@@ -2,10 +2,20 @@
 
 *[[00_知识库说明/知识地图#场景对象与组件|场景对象与组件专题]]　·　入门读 [[23_引擎运行系统/引擎世界与对象模型|引擎世界与对象模型]]*
 
-销毁 Unity 对象后，脚本仍可能留着它的 C# 包装对象。判断原生对象能否继续使用时，要区分 Unity 的空值比较和**托管引用**检查。
+销毁 Unity 对象后，脚本仍可能留着它的 C# 包装对象。判断原生对象能否继续使用时，要区分 Unity 的空值比较和**托管引用**检查。这一点在真实项目里能坑掉整个下午：Inspector 里对象已经标成 `Missing`、`GetComponent` 也取不到东西，脚本里那句 `if (go != null)` 却仍然为真，代码继续往下跑，然后在访问属性时抛异常——而且往往在帧末、在回调里，堆栈和"谁销毁了它"完全脱节。
+
+约定：全文按 Unity 6000.0 的 `Object.operator ==` 与 `Object.Destroy` 说明；`wrapper` 指 C# 侧的托管包装对象，原生对象指它背后的引擎实例。凡说"空值检查"，默认指 Unity 重载的 `== null`，而非 `ReferenceEquals` 或 `?.`。对象池里用"借出代数" `_generation` 区分同一实例的两次借用。
 
 假设 2 个变量指向同一个游戏对象，脚本通过其中 1 个变量调用 `Destroy`。等引擎完成销毁，2 个变量都失去了可用的原生对象。
 在没有重新赋值的情况下，这 2 个变量仍引用同一个托管包装对象。此时 Unity 的 `== null` 返回真，`ReferenceEquals` 与空引用比较却返回假。
+
+顺着"创建 → 使用 → 销毁 → 复用"这条链往下走，会依次遇到五个具体问题：
+
+1. **一次 `Instantiate` 到底贵在哪**：八个环节里哪些该单独计时？GPU 上传算不算在内？
+2. **`Destroy` 之后对象还"活"了多久**：为什么同帧的 Update 里检查它依然是有效的？
+3. **销毁后的双标准空值**：`wrapper == null` 为真，`ReferenceEquals` 却为假，代码该用哪一个？
+4. **对象被池子借了又还、还了又借**：原生对象一直有效，空值检查全通过，怎么识别"这是上一轮借出的回调"？
+5. **批量销毁造成的帧末峰值**：能不能把销毁分摊到多帧，同时保证资源句柄一起归还？
 
 ## 版本与对象身份
 
@@ -19,7 +29,7 @@ Unity 特殊的 Null 比较会检查原生对象是否已被销毁。对象看�
 
 ## Instantiate 的成本
 
-设一个Prefab包含根节点、两个子节点、Renderer与用户脚本。实例化时，先要复制这组对象及序列化字段，让副本的层级和内部引用指向副本。随后对象进入相应子系统，启用回调又可能执行用户逻辑。排查一次创建的开销时，可以分开计时。
+身份搞清楚后，先看第一个环节：创建。设一个Prefab包含根节点、两个子节点、Renderer与用户脚本。实例化时，先要复制这组对象及序列化字段，让副本的层级和内部引用指向副本。随后对象进入相应子系统，启用回调又可能执行用户逻辑。排查一次创建的开销时，可以分开计时。
 
 1. 托管包装对象与脚本对象分配。
 2. 原生GameObject、Transform、Component 分配。
@@ -38,7 +48,7 @@ GPU资源是否在此刻创建或上传取决于资产与引擎状态，需结�
 
 ### 请求销毁与实际销毁
 
-Unity 的 `Destroy` 安排对象销毁。Unity 6000.0文档规定，实际销毁在当前Update循环结束以后、渲染以前发生。带延时参数时还要等待指定时间。排查销毁开销时，可以分别观察以下操作。
+创建有成本，销毁同样有。Unity 的 `Destroy` 安排对象销毁。Unity 6000.0文档规定，实际销毁在当前Update循环结束以后、渲染以前发生。带延时参数时还要等待指定时间。排查销毁开销时，可以分别观察以下操作。
 
 - `OnDisable`/`OnDestroy`。
 - 层级关系和子系统注销。
@@ -50,13 +60,14 @@ Unity 的 `Destroy` 安排对象销毁。Unity 6000.0文档规定，实际销毁
 
 ### 按帧安排销毁与句柄释放
 
-原生资产是否卸载还取决于其他引用、AssetBundle/Addressables Handle 和资源管理策略。
+`Destroy` 本身要等帧末，批量调用就会把开销堆在同一处。原生资产是否卸载还取决于其他引用、AssetBundle/Addressables Handle 和资源管理策略。
 
 以下 C# 机制片段展示按每帧配额分摊 `Object.Destroy` 并成对释放资源句柄的退场队列。输入 `maxPerFrame` 为单帧销毁上限，`releaseHandle` 负责归还关联资产句柄。
 
 *把待销毁对象和句柄释放操作一起入队（C# 片段）*
 
 ```csharp
+// @title: 退场队列条目 | 销毁目标与句柄归还操作绑成一条记录
 public sealed class BudgetedDestroyQueue
 {
     private readonly struct PendingItem
@@ -113,11 +124,12 @@ flowchart TD
 
 ### 核对原生对象和托管引用
 
-把这个协程放在持续存活的 `MonoBehaviour` 中。协程调用 `Destroy` 销毁测试对象，下一帧再用 Unity 的相等运算符和 C# 的引用比较检查同一个变量。
+图里"两个时刻"的分界，就是下面这个最小实验。把这个协程放在持续存活的 `MonoBehaviour` 中。协程调用 `Destroy` 销毁测试对象，下一帧再用 Unity 的相等运算符和 C# 的引用比较检查同一个变量。
 
 *在下一帧核对 Unity 对象的两种空值判断（C# 片段）*
 
 ```csharp
+// @title: 双标准空值探针 | 同一变量在 Unity == 与 ReferenceEquals 下结论相反
 // 保留托管引用，跨帧观察原生对象销毁。
 System.Collections.IEnumerator ProbeLifetime()
 {
@@ -134,7 +146,7 @@ System.Collections.IEnumerator ProbeLifetime()
 
 ### 复用实例与异步回调
 
-头像控件第一次借给玩家甲，归还后又借给玩家乙。甲的图片此时才下载完，控件的原生对象仍然有效，空值检查自然会通过。若在借出和归还时都更新代次，回调就能凭借出时记录的代次识别过期结果，释放图片句柄并保留乙的界面。
+空值检查能挡住"已销毁"，却挡不住"还活着但不是它"。头像控件第一次借给玩家甲，归还后又借给玩家乙。甲的图片此时才下载完，控件的原生对象仍然有效，空值检查自然会通过。若在借出和归还时都更新代次，回调就能凭借出时记录的代次识别过期结果，释放图片句柄并保留乙的界面。
 
 对象停用后，托管包装与原生对象均保持存活，仅暂停激活状态与子系统参与。池中对象因此仍占有组件和资源，复用时要重置事件订阅、动画和物理状态，并按具体API管理协程和异步请求的结束。
 
@@ -143,6 +155,7 @@ System.Collections.IEnumerator ProbeLifetime()
 *在对象池借出时更新实例代数（C# 片段）*
 
 ```csharp
+// @title: 借出代数 | 借出与归还各 +1，两次借用之间一定隔着一个新代数
 public sealed class PooledEnemyAvatar : UnityEngine.MonoBehaviour
 {
     private int _generation;
@@ -203,6 +216,7 @@ public sealed class PooledEnemyAvatar : UnityEngine.MonoBehaviour
 *创建实例并记录实例化耗时（C# 片段）*
 
 ```csharp
+// @title: 生命周期计时 | 三段 Stopwatch 分开统计创建 / 激活 / 销毁调用
 public struct LifetimeAuditSample
 {
     public double InstantiateMs, ActivateMs, DestroyCallMs;
@@ -259,3 +273,5 @@ public static class LifetimeDiagnostics
 
 - Unity 6000.0 [Object.operator ==](https://docs.unity3d.com/6000.0/Documentation/ScriptReference/Object-operator_eq.html)，Description中的托管与原生对象检查。
 - Unity 6000.0 [Object.Destroy](https://docs.unity3d.com/6000.0/Documentation/ScriptReference/Object.Destroy.html)，Description中的销毁时机、组件与子对象行为。
+- [知乎专栏：都市开放世界的跨平台优化——流送与实体管理](https://zhuanlan.zhihu.com/p/2102820525357773748)，讨论大规模实体流送与实例复用，可与本页的对象池借出代数与批量销毁配额对照。
+- [知乎专栏：Unity ECS 内存分配器原理详解](https://zhuanlan.zhihu.com/p/378810090)，解释托管/原生分离与内存布局，有助于理解本页"原生已销毁、托管包装还在"的两层身份模型。

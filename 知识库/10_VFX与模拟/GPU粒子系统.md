@@ -4,6 +4,16 @@
 
 粒子系统首先要决定哪些元素拥有独立状态。碎片各自碰撞、死亡和触发事件，需要追踪每个粒子的身份。漂浮尘埃若允许重复轨迹，可用 [[10_VFX与模拟/相机周围的空气粒子|相机周围的空气粒子]] 复用一组状态。模拟数量、提交实例数与实际覆盖像素应分别统计。
 
+在动手写 compute 之前，先把资源和单位约定说死。粒子状态用**结构化缓冲**按槽位存，容量是编译期常量，`_Counters` 的 0、4、8 三个偏移分别放空闲数、当前列表计数和下一粒子的编号。位置与速度为世界坐标下的米和米每秒，年龄与寿命用秒，`deltaTime` 也是秒；观察深度比较前一律转成沿相机前向的正米数。缓冲区状态靠 UAV 屏障衔接，模拟、排序、间接绘制各读各的字段。
+
+一颗粒子从发射到画出来会经过五个关节：
+
+1. **生命周期与身份**：发射余数、回收机制，以及为什么压紧后的数组下标不能当身份。
+2. **一颗火星怎样占用和归还显存**：固定槽池、空闲列表与原子 CAS 领取，以及数量守恒的自检方法。
+3. **存活列表怎么压紧**：双重写入、组内排他前缀和，以及走屏障时为什么不能提前 return。
+4. **画出来之前还要做什么**：排序键的位翻转技巧、间接绘制参数的回填与容量限幅。
+5. **碰撞与验证**：场景深度、SDF、Heightfield 各自的边界，以及停止发射后该看哪几个计数器。
+
 ## 粒子生命周期
 
 ### 粒子、发射器与系统
@@ -86,7 +96,7 @@ GPU 粒子通常预分配固定容量的结构化缓冲，以静态槽位池替�
 
 下面的位置用米，速度用米每秒，年龄和寿命用秒。`_Counters` 的三个偏移分别存空闲数、当前绑定列表的计数和下一粒子的编号。
 
-*定义固定槽位粒子结构体与池化缓冲绑定（HLSL 示例）*
+*// @title: 固定槽位粒子结构与池化缓冲 | 每槽自带 stableId，便于跨帧追踪*
 
 ```hlsl
 struct ParticleSlot {
@@ -103,7 +113,7 @@ RWByteAddressBuffer              _Counters; // 0: FreeCount, 4: AliveCount, 8: N
 
 多个线程可能同时看到最后一个空位。用原子比较交换尝试把空闲数减一，只有成功的线程能取走对应槽号。`stableId` 随发射递增，计数回绕时需要处理仍在使用的旧编号。并行领取的顺序不固定，需要跨次重放时可提前给发射请求编号。
 
-*无下溢 CAS 原子领取空闲槽位并初始化粒子（HLSL 示例）*
+*// @title: 无下溢 CAS 领取空闲槽 | 比较交换失败就用读回值重试*
 
 ```hlsl
 [numthreads(64, 1, 1)]
@@ -161,7 +171,7 @@ flowchart LR
 
 前面的做法只移动槽号，粒子记录留在原位。下面改为把整条存活记录从 `InputParticles` 复制到 `OutputParticles`。每帧行号可能变化，身份随记录复制。两个例子用不同的数据布局，回收方式也不同。
 
-*双缓冲粒子状态积分与存活列表压紧（HLSL 片段）*
+*// @title: 双缓冲积分与原子压紧 | 旧数组只读，新数组按计数连续写入*
 
 ```hlsl
 [numthreads(64, 1, 1)]
@@ -243,7 +253,7 @@ GPU 可生成视图深度排序键，再用基数排序、双调排序或并行�
 
 对已剔除相机后方粒子的列表，把有限非负观察深度编码成整数键。这样按键从小到大排，就能先画远处粒子。
 
-*构造半透明粒子降序视图深度排序键（HLSL 片段）*
+*// @title: 浮点深度转降序排序键 | 非负浮点位模式取反，升序即从远到近*
 
 ```hlsl
 struct ParticleSortKey { uint depthKeyDesc; uint slotIndex; };
@@ -260,7 +270,7 @@ uint FloatToDescendingSortKey(float positiveDepth)
 
 这里把 `_AliveList` 和偏移 4 的计数重新绑定到**本帧待绘制列表**。0 号线程写间接绘制参数，其他线程按槽号生成排序键。即使可见数为零，也要执行至少一组线程或预先清空实例数，否则可能沿用上帧参数。排序完成后再按排序结果取槽号绘制。
 
-*生成排序键值并限幅回填间接绘制参数（HLSL 片段）*
+*// @title: 生成排序键与间接参数 | 实例数限幅到容量，零可见也要执行*
 
 ```hlsl
 [numthreads(64, 1, 1)]
@@ -298,7 +308,7 @@ CPU Physics 对数十万粒子过贵。GPU 粒子常用：
 
 下面比较粒子和场景表面沿相机前向的深度。只有落在 `_CollisionThickness` 范围内才做反弹。深度差以米计，在斜坡上与沿表面法线的真实穿透距离不同。
 
-*将粒子投影至屏幕 UV 并计算深度穿透量（HLSL 片段）*
+*// @title: 屏幕深度穿透检测 | 相机后方与屏幕外直接拒绝*
 
 ```hlsl
 bool TryComputeDepthPenetration(float3 posWS, out float2 screenUV, out float penetration)
@@ -319,7 +329,7 @@ bool TryComputeDepthPenetration(float3 posWS, out float2 screenUV, out float pen
 
 检测到有效表面穿透后，响应函数输入世界坐标 `posWS`（米）、速度 `velWS`（米每秒）、弹性系数 `restitution` 与切向摩擦 `friction`，利用重建世界法线计算反弹并推出表面。
 
-*按重建世界法线执行粒子碰撞反弹与摩擦衰减（HLSL 片段）*
+*// @title: 反弹与摩擦衰减 | 仅对朝向表面内部的速度分量求反射*
 
 ```hlsl
 void ResolveScreenDepthCollision(inout float3 posWS, inout float3 velWS, float restitution, float friction)
@@ -384,6 +394,11 @@ VFX 通常采用低开销空间场驱动运动，以控制实时计算预算：
 
 ## 相关主题
 
+**试一试**　把 `FloatToDescendingSortKey` 里的位取反去掉，排序后烟雾为什么会「从近画到远」但看不出明显异常？
+
+> [!question]- 展开看推理
+> 去掉取反后按键升序排，远处粒子反而排到后面，透明混合顺序颠倒。烟雾贴图多为柔边、低对比，叠加结果只是显得层次发闷，不容易察觉；一旦有大片高对比烟片，前后覆盖关系就会明显错位。检查方法是找出两颗深度已知的粒子，确认先画的是较远那一颗。
+
 **接着读**　[[10_VFX与模拟/相机周围的空气粒子|相机周围的空气粒子]]　·　[[00_知识库说明/知识地图#火焰、烟雾与粒子|回到专题自测]]
 
 - [[03_Shader编程/Compute Shader|Compute Shader]]、[[03_Shader编程/GPU归约与前缀和|GPU归约与前缀和]]、[[03_Shader编程/GPU异步回读|GPU异步回读]]
@@ -394,3 +409,6 @@ VFX 通常采用低开销空间场驱动运动，以控制实时计算预算：
 ## 参考资料
 
 - [GPU Gems 3 第23章：High-Speed, Off-Screen Particles](https://developer.nvidia.com/gpugems/gpugems3/part-iv-image-effects/chapter-23-high-speed-screen-particles)：粒子覆盖与离屏合成成本；本文存活池、空闲池和槽位守恒为独立设计。
+- [Microsoft：HLSL Wave Intrinsics](https://learn.microsoft.com/en-us/windows/win32/direct3dhlsl/hlsl-shader-model-6-0-features-for-direct3d-12)：组内前缀和与屏障语义，对应文中的排他前缀压紧。
+- [ComputeShader任务调度算法：前缀和与二分搜索](https://zhuanlan.zhihu.com/p/1994516780211802863)：分组前缀和与原子追加的实现对比。
+- [Unity ECS 内存分配器原理详解](https://zhuanlan.zhihu.com/p/378810090)：固定容量池与空闲列表的通用设计思路。

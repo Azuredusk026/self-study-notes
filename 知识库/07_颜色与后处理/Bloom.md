@@ -6,6 +6,13 @@
 
 只用一个很宽的模糊核，容易把灯芯附近的细节一起抹平。**多尺度 Bloom** 把同一份亮度做成几张不同大小的图。细图保留灯芯，粗图把光送到更远处，最后按比例混合。下面跟踪黑底上一个强度为 16 的亮点，看看每一步怎样改变光晕。
 
+一次实现里会撞上四类穿帮，后面按顺序拆：
+
+1. **光晕被压缩后才提取、阈值又比错了尺度**：在色调映射之后提取，强度 16 和 4 只剩 0.94 和 0.80，两处套上同样强度的雾；阈值若按场景值定义而缓冲存的是预曝光后的值，暗灯也会起晕。
+2. **小光源在阈值临界处闪动**：硬阈值让亮度略低于阈值的像素瞬间失去全部贡献；软膝过渡能把两段接起来，但软膝宽度忘了跟着预曝光缩放，亮度会被当成减半。
+3. **降采样后峰值从 16 变 4 究竟是丢了还是被摊平**：只盯着峰值会误以为能量流失；按面积看，纹素覆盖的原图面积扩大了四倍，总量仍是 $4×4=16$。
+4. **远处光晕变成一圈方格或根本不扩散**：上采样用双线性只能影响邻近四个纹素，要形成更宽的过渡得靠帐篷核；纹素步长若误用细层尺寸，采样偏移直接缩一半。
+
 ## 先决定哪些光参与扩散
 
 ### 在高光被压缩之前取样
@@ -189,4 +196,6 @@ $$
 ## 参考资料
 
 - [Filament 的 Bloom 说明](https://google.github.io/filament/main/filament.html#imagingpipeline/physicallybasedcamera/bloom) 讨论曝光相对自发光与 Bloom 输入。
-- [LearnOpenGL 的 Physically based bloom 示例](https://github.com/JoeyDeVries/LearnOpenGL/tree/master/src/8.guest/2022/6.physically_based_bloom) 可对照多尺度降采样与上采样。本文的权重和边界处理采用上述简化模型。
+- [LearnOpenGL 的 Physically based bloom 示例](https://github.com/JoeyDeVries/LearnOpenGL/tree/master/src/8.guest/2022/6.physically_based_bloom) 可对照多尺度降采样与上采样。上面的权重和边界处理采用此处的简化模型。
+- [GPU Gems 3 第 28 章 Practical Post-Process Depth of Field](https://developer.nvidia.com/gpugems/gpugems3/part-iv-image-effects/chapter-28-practical-post-process-depth-field) 的 §28.3 讨论散焦亮点与邻近收集的尺度换算，可与多尺度扩散对照。
+- 后处理框架、Volume 混合与 Bloom/Tonemapping，《[知乎专栏](https://zhuanlan.zhihu.com/p/2069546841197241168)》（Bloom 阈值、软膝与后处理链位置）。

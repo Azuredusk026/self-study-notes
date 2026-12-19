@@ -2,9 +2,18 @@
 
 *[[00_知识库说明/知识地图#渲染资源与同步|专题与自测 · 渲染资源与同步]]*
 
-一帧画到一半，场景颜色已经写好，接下来要在角落叠一块界面。GPU 开始这次绘制时需要保留背景，结束时还要把合成结果交给后处理。若开始时清了整张图，界面画得再正确，其余区域也只剩清屏色。
+在 DX12 与 Vulkan 这类显式图形 API 里，一次绘制不再只是"把三角形画到屏幕上"：原本固定在管线里的渲染目标绑定，被换成了由应用自己描述的一组附件。Game 场景画完要叠一层 UI、透明物体要混合在已有背景之上、后处理要回头采样场景颜色、移动端 TBDR 芯片又希望整块画面的中间结果始终待在片上内存——这些诉求都压在同一个接口决定上：这次绘制开始前要读哪些旧值，结束后要把哪些新值留下。
 
-Render Pass 把一段光栅绘制使用的颜色、深度和模板目标组织在一起。这些目标叫作**附件**。选择加载和存储操作时，要分别看绘制开始前需要哪些旧值、结束后谁会读到新值。
+为了让后文描述一致，先把两个词固定下来。**附件**（Attachment）指挂到一次渲染通道上的颜色、深度和模板目标，它们由尺寸、格式、样本数和子资源切片共同定义；**加载与存储操作**（LoadOp / StoreOp）则分别回答"绘制开始前这张目标的旧内容还要不要"和"绘制结束后这张目标的新内容要不要留"两个独立问题。前一个问题归输入侧，后一个问题归输出侧，二者的选择都必须从消费者倒推，而不是从生产者猜。
+
+顺着实现往下推，会依次撞上四个让画面穿帮或白烧带宽的关口：
+
+1. **顶部叠加为什么把整屏涂黑**：UI 通道写成 `CLEAR` 还是 `LOAD`，直接决定前面画好的场景还在不在；存储侧该不该丢弃，取决于后面还有没有后处理或显示系统要读它。
+2. **局部写入为什么留下垃圾像素**：裁剪矩形、视口、深度测试和片元丢弃都会让"看起来全屏"的绘制实际只覆盖一部分，此时允许丢弃旧内容就没有可靠底色。
+3. **混合公式为什么拿不到旧值**：即使十六个像素都写了，只要混合因子读了目标色，附件就仍然是一个读者，初始化策略必须跟着改。
+4. **同一份深度为什么在一台设备上变成蓝雾**：当深度被塞进颜色槽位跨阶段传递，附件反馈（Framebuffer Fetch）的写掩码、输出槽声明和后端脏块行为就会互相牵制。
+
+下面从最基础的加载与存储选择开始，逐段把这些关口拆开。
 
 ## 附件的加载与存储
 
@@ -55,6 +64,8 @@ assert blend(0) == 0.2
 
 换成清黑时得到 0.2。若开始时直接丢弃内容，旧值没有保证，也就不能拿清黑的结果作预期。要保留上一通道的背景，先让它保存结果，本通道再加载。只有所有需要的通道和样本都被独立覆盖，才能靠覆盖省掉旧内容。表中的加载与存储描述内容要求，外存访问还受片上保留、压缩与驱动实现影响。
 
+到这里，附件语义已经能用手算验证：谁读旧值、谁写新值、有没有漏写。接下来要看这些语义怎样落到具体 API 上——同样是"清除并保留颜色"，Vulkan 与 OpenGL 的表达方式不同，但都必须把布局、同步和完整性校验说清楚。
+
 ## 后端表达
 
 ### Vulkan 动态渲染示例
@@ -64,6 +75,7 @@ assert blend(0) == 0.2
 *在 Vulkan 动态渲染中清除并保留颜色附件（C++ 片段）*
 
 ```cpp
+// @title: Vulkan 动态渲染启用颜色附件 | 先转布局，再显式声明 load/store
 VkRenderingAttachmentInfo color{};
 color.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
 color.imageView = colorView;
@@ -91,6 +103,7 @@ OpenGL 帧缓冲绑定颜色和深度附件，DSA 接口直接指定修改对象
 *创建 OpenGL 帧缓冲并检查附件完整性（C++ 片段）*
 
 ```cpp
+// @title: OpenGL 4.5 DSA 帧缓冲 | 绑定附件后必须查完整性状态
 GLuint framebuffer = 0;
 glCreateFramebuffers(1, &framebuffer);
 glNamedFramebufferTexture(framebuffer, GL_COLOR_ATTACHMENT0, colorTexture, 0);
@@ -105,6 +118,8 @@ if (status != GL_FRAMEBUFFER_COMPLETE)
 ```
 
 纹理尺寸、样本数和附件能力需兼容。DSA 接口改善了 CPU 侧的对象状态管理并减少隐式绑定误操作，绘制仍需设置 viewport、clear、深度和混合状态。写入后的采样遵循资源访问规则，附件带宽与 GPU 同步开销保持不变。
+
+接口层面的差异清楚了，真正决定性能的下一个变量是屏幕外的物理内存往返。同一份 Load/Store 语义在独立显卡和移动端分块芯片上代价完全不同，这就引出平台与采样的问题。
 
 ## 平台与采样
 
@@ -121,6 +136,7 @@ MSAA resolve 把多样本结果转换为单样本资源。普通颜色 resolve�
 *设置多样本颜色附件与单样本解析目标（C++ 片段）*
 
 ```cpp
+// @title: 片上 MSAA Resolve | 零碎写入源丢弃，只留单样本目标
 bool BeginTileFriendlyMsaaPass(VkCommandBuffer cmd, VkExtent2D targetExtent, VkRect2D renderArea,
                                VkImageView msaaColorView, VkImageView resolveColorView,
                                VkImageView msaaDepthView, bool keepDepthForLater, float depthClear)
@@ -146,6 +162,7 @@ bool BeginTileFriendlyMsaaPass(VkCommandBuffer cmd, VkExtent2D targetExtent, VkR
 *配置临时深度附件并开始渲染（C++ 片段）*
 
 ```cpp
+// @title: 瞬态多样本深度 | keepDepthForLater 决定是否写回外存
     VkRenderingAttachmentInfo depth{ VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO };
     depth.imageView               = msaaDepthView;
     depth.imageLayout             = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
@@ -161,6 +178,8 @@ bool BeginTileFriendlyMsaaPass(VkCommandBuffer cmd, VkExtent2D targetExtent, VkR
     return true;
 }
 ```
+
+附件的身份和生命周期安排妥当后，只剩一种情况会把上面的推算全部推翻：同一次绘制既要读附件、又要写附件。
 
 ## 采样快照与反馈回路
 
@@ -194,6 +213,11 @@ Pixel 6 的 Mali-G78 上有一组可辨认的反例。场景被蓝雾覆盖，�
 - 将可丢弃附件改为保留，确认输出相同，并比较目标设备带宽。
 - 测试 XR 数组切片、相机堆栈和动态分辨率，检查附件尺寸和生命周期。
 
+**试一试**　一张深度附件只在本通道做深度测试，后面没有任何通道读取，可以设成 `DONT_CARE` 吗？
+
+> [!question]- 展开看推理
+> 可以。但前提是确认后续通道、深度拷贝与回读路径都没有消费者；一旦有 SSAO 或 SSR 要采样这张深度，就必须改回 `STORE`，否则读到的内容没有任何保证。
+
 ## 相关主题
 
 **接着读**　[[13_渲染架构/GPU资源绑定|GPU 资源绑定]]　·　[[00_知识库说明/知识地图#渲染资源与同步|回到专题自测]]
@@ -208,3 +232,4 @@ Pixel 6 的 Mali-G78 上有一组可辨认的反例。场景被蓝雾覆盖，�
 
 - [Khronos，Render Pass](https://docs.vulkan.org/spec/latest/chapters/renderpass.html)　附件加载/存储操作、动态渲染与局部读取。
 - [Khronos，Subpasses](https://docs.vulkan.org/samples/latest/samples/performance/subpasses/README.html)　片上保留与依赖条件的官方示例。
+- [理解 FrameGraph](https://zhuanlan.zhihu.com/p/639001043)　从图的角度看附件加载与存储怎样被统一描述和裁剪。

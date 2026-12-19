@@ -1,0 +1,61 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 366" width="960" height="366" role="img" aria-labelledby="ts1">
+<title id="ts1">观察变换的逆向对齐与视锥齐次近平面裁剪</title>
+<defs>
+  <marker id="sArrB" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#2c5b78"/></marker>
+  <marker id="sArrR" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#9e4736"/></marker>
+  <marker id="sArrK" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#49453e"/></marker>
+</defs>
+<rect width="960" height="366" fill="#fbf9f4"/>
+<g font-family="Microsoft YaHei, PingFang SC, Noto Sans CJK SC, sans-serif">
+<text x="246" y="36" text-anchor="middle" fill="#1c1c1c" font-size="15.5" font-weight="600">观察变换：相机连同布景一起搬回标准原点</text>
+<text x="714" y="36" text-anchor="middle" fill="#1c1c1c" font-size="15.5" font-weight="600">投影与齐次裁剪：除法前在 z_c = 0 截断跨近面线段</text>
+<rect x="30" y="54" width="432" height="264" fill="#f4f0e6" stroke="#bfb8a8" stroke-width="1.2" rx="5"/>
+<line x1="66" y1="274" x2="188" y2="274" stroke="#9e9789" stroke-width="1.4" marker-end="url(#sArrK)"/>
+<line x1="66" y1="274" x2="66" y2="112" stroke="#9e9789" stroke-width="1.4" marker-end="url(#sArrK)"/>
+<text x="192" y="278" fill="#5b564d" font-size="11.5">+X_w</text>
+<text x="58" y="104" text-anchor="middle" fill="#5b564d" font-size="11.5">+Z_w</text>
+<text x="66" y="294" text-anchor="middle" fill="#5b564d" font-size="11.5">世界原点</text>
+<circle cx="124" cy="224" r="5.5" fill="#2c5b78"/>
+<line x1="124" y1="224" x2="156" y2="176" stroke="#2c5b78" stroke-width="2" marker-end="url(#sArrB)"/>
+<line x1="124" y1="224" x2="172" y2="256" stroke="#9e4736" stroke-width="2" marker-end="url(#sArrR)"/>
+<text x="116" y="244" text-anchor="end" fill="#2c5b78" font-size="12" font-weight="600">相机 e</text>
+<text x="148" y="168" fill="#2c5b78" font-size="11.5">前轴 f</text>
+<text x="178" y="262" fill="#9e4736" font-size="11.5">右轴 r</text>
+<circle cx="176" cy="134" r="6.5" fill="#b9964d" stroke="#1c1c1c" stroke-width="1.2"/>
+<text x="176" y="121" text-anchor="middle" fill="#1c1c1c" font-size="12" font-weight="600">柱子 P_w</text>
+<line x1="124" y1="224" x2="176" y2="134" stroke="#49453e" stroke-width="1.2" stroke-dasharray="3 3"/>
+<path d="M 212 184 Q 254 152 294 184" fill="none" stroke="#49453e" stroke-width="1.5" stroke-dasharray="4 3" marker-end="url(#sArrK)"/>
+<rect x="206" y="138" width="96" height="22" rx="4" fill="#fbf9f4" stroke="#d8d2c5"/>
+<text x="254" y="153" text-anchor="middle" fill="#49453e" font-size="11.5" font-weight="600">p_v = Rᵀ(p_w − e)</text>
+<line x1="342" y1="256" x2="438" y2="256" stroke="#9e4736" stroke-width="1.8" marker-end="url(#sArrR)"/>
+<line x1="342" y1="256" x2="342" y2="108" stroke="#2c5b78" stroke-width="1.8" marker-end="url(#sArrB)"/>
+<circle cx="342" cy="256" r="5.5" fill="#2c5b78"/>
+<text x="444" y="274" text-anchor="end" fill="#9e4736" font-size="11.5">+X_v (右)</text>
+<text x="342" y="98" text-anchor="middle" fill="#2c5b78" font-size="11.5">+Z_v (前)</text>
+<text x="322" y="276" text-anchor="middle" fill="#2c5b78" font-size="11.5">相机归零</text>
+<circle cx="368" cy="152" r="6.5" fill="#b9964d" stroke="#1c1c1c" stroke-width="1.2"/>
+<line x1="368" y1="152" x2="368" y2="256" stroke="#9e9789" stroke-width="1.1" stroke-dasharray="3 2"/>
+<line x1="342" y1="152" x2="368" y2="152" stroke="#9e9789" stroke-width="1.1" stroke-dasharray="3 2"/>
+<text x="378" y="156" fill="#1c1c1c" font-size="12" font-weight="600">P_v</text>
+<text x="246" y="342" text-anchor="middle" fill="#5b564d" font-size="12.5">先减相机位置 e，再与右、上、前三根单位轴做点积（等价于乘 Rᵀ）</text>
+<rect x="498" y="54" width="432" height="264" fill="#f4f0e6" stroke="#bfb8a8" stroke-width="1.2" rx="5"/>
+<polygon points="614,166 878,86 878,314 614,234" fill="#2c5b78" fill-opacity="0.11" stroke="#2c5b78" stroke-width="1.5"/>
+<line x1="548" y1="200" x2="614" y2="166" stroke="#9e9789" stroke-width="1.2" stroke-dasharray="3 3"/>
+<line x1="548" y1="200" x2="614" y2="234" stroke="#9e9789" stroke-width="1.2" stroke-dasharray="3 3"/>
+<line x1="532" y1="200" x2="906" y2="200" stroke="#cfc8b8" stroke-width="1.2" stroke-dasharray="4 3"/>
+<line x1="614" y1="136" x2="614" y2="266" stroke="#9e4736" stroke-width="2.8"/>
+<text x="614" y="126" text-anchor="middle" fill="#9e4736" font-size="12" font-weight="600">近裁剪面 z = 1 (z_c = 0)</text>
+<circle cx="548" cy="200" r="5.5" fill="#1c1c1c"/>
+<text x="548" y="222" text-anchor="middle" fill="#1c1c1c" font-size="12" font-weight="600">眼睛 (z=0)</text>
+<line x1="581" y1="200" x2="614" y2="192.4" stroke="#c4513d" stroke-width="3" stroke-dasharray="4 3"/>
+<line x1="614" y1="192.4" x2="862" y2="136" stroke="#2c5b78" stroke-width="3.2"/>
+<circle cx="581" cy="200" r="4.8" fill="#c4513d"/>
+<text x="576" y="186" text-anchor="middle" fill="#8c2d1d" font-size="11.5" font-weight="600">A (z=0.5)</text>
+<circle cx="614" cy="192.4" r="5.2" fill="#b9964d" stroke="#1c1c1c" stroke-width="1.3"/>
+<text x="626" y="212" fill="#49453e" font-size="11.5" font-weight="600">齐次交点 I (t = 1/9)</text>
+<circle cx="862" cy="136" r="5" fill="#2c5b78"/>
+<text x="854" y="123" text-anchor="end" fill="#2c5b78" font-size="11.5" font-weight="600">B (z=5, x=1)</text>
+<text x="742" y="252" text-anchor="middle" fill="#2c5b78" font-size="12" font-weight="600">视锥内部保留区：0 ≤ z_c ≤ w_c</text>
+<text x="742" y="272" text-anchor="middle" fill="#5b564d" font-size="11.5">裁剪后再统一除以 w_c 进入 NDC，避免跨过 w_c = 0 翻折</text>
+<text x="714" y="342" text-anchor="middle" fill="#5b564d" font-size="12.5">齐次裁剪让几何端点与纹理坐标 U 共用三维真实比例 t = 1/9</text>
+</g></svg>

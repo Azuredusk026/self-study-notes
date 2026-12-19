@@ -2,10 +2,20 @@
 
 *[[00_知识库说明/知识地图#场景对象与组件|场景对象与组件专题]]　·　入门读 [[23_引擎运行系统/引擎世界与对象模型|引擎世界与对象模型]]*
 
-缓存里还存着 UObject 的地址，一次垃圾回收后再访问却可能崩溃。要判断对象能否存活，先沿 GC 能追踪的**强引用**查找可达路径。
+缓存里还存着 UObject 的地址，一次垃圾回收后再访问却可能崩溃。要判断对象能否存活，先沿 GC 能追踪的**强引用**查找可达路径。麻烦之处在于 Unreal 里同时跑着两套内存管理：C++ 的 RAII 与智能指针管普通对象，反射系统的 GC 管 `UObject`；把其中一套的规矩用到另一套上，既不会编译报错，也不会立刻出事——直到某次 GC 之后，指针变成了悬垂地址。
+
+约定：全文以 Unreal Engine 5.6 的对象指针与垃圾回收（GC）规则为准。凡说"可达"，指的是从 **Root 集合**出发、沿引擎能识别的引用边能走到的对象；凡说"会话"，指由世界代次与玩法代次共同界定的当前运行阶段。代码片段运行在游戏线程，模块头与 `GENERATED_BODY` 由工程提供。
 
 例如缓存里有 2 个普通裸指针指向同一资产，两者均未登记到 GC，能从这两项找到的强引用路径就是 0 条。
 若存活的宿主通过 1 个受 GC 追踪的强引用字段持有资产，回收器就能沿这条路径找到它。玩法退出后是否还能接受回调，则要另查请求所属的会话。
+
+顺着"谁能让它活下来"往下推，会依次撞上五个崩溃或泄漏点：
+
+1. **裸指针存着 `UObject*` 就不该被回收吗**：什么样的引用边才算"引擎能追踪到的"，`UPROPERTY`、`AddReferencedObjects` 与 `TObjectPtr` 各管哪一段？
+2. **构造成功了，但玩法还没就绪**：`PostLoad`、`PostActorCreated`、`BeginPlay` 是不同入口，同一个实例并不保证都走一遍。订阅与计时器该在哪挂？
+3. **增量标记期间新加的引用被漏掉**：扫描过 A 之后 A 才指向 B，而 B 还未标记，回收器会把可达对象当垃圾吗？
+4. **对象其实还在内存里，玩法早已结束**：流式关卡卸载又快速加载，`BeginPlay` 会被重新调用，成员变量可能还留着上一轮的值。
+5. **`BeginDestroy` 里直接释放渲染资源**：渲染线程的命令队列里还用着它。谁来等、等多久？
 
 ## 版本与GC模型
 
@@ -36,6 +46,7 @@ Unreal 在 C++ 之上为 `UObject` 建立了一套独立的自动内存管理，
 *向垃圾回收器登记普通 C++ 缓存持有的资产（C++ 片段）*
 
 ```cpp
+// @title: FGCObject 显式登记 | 普通 C++ 缓存把自己持有的资产加入引用图
 class FNonUObjectAssetCache final : public FGCObject
 {
 public:
@@ -84,6 +95,7 @@ UObject 的存活由 GC 引用图管理。原生共享指针独立计算引用�
 *建立强弱引用并解除对象的强引用（C++ 片段）*
 
 ```cpp
+// @title: 强弱引用对照 | 反射字段是强边，弱指针只观察
 UPROPERTY()
 TObjectPtr<UObject> OwnedObject;
 TWeakObjectPtr<UObject> ObservedObject;
@@ -105,7 +117,7 @@ void ReleaseOwned()
 
 ## 创建、加载与玩法就绪
 
-构造成功仅完成对象实例本身的数据建立，世界注册、组件初始化与玩法依赖的就绪状态须在后续初始化阶段确认。普通UObject通过NewObject进入引擎对象系统，Actor由世界的SpawnActor路径创建。用NewObject创建Actor无法代替世界注册、组件初始化和玩法启动。构造阶段建立类的默认属性与默认子对象，依赖具体世界、玩家或关卡对象的逻辑放到相应的实例初始化或BeginPlay阶段。
+即便引用关系写对了，也不等于对象已经可用。构造成功仅完成对象实例本身的数据建立，世界注册、组件初始化与玩法依赖的就绪状态须在后续初始化阶段确认。普通UObject通过NewObject进入引擎对象系统，Actor由世界的SpawnActor路径创建。用NewObject创建Actor无法代替世界注册、组件初始化和玩法启动。构造阶段建立类的默认属性与默认子对象，依赖具体世界、玩家或关卡对象的逻辑放到相应的实例初始化或BeginPlay阶段。
 
 UE5.6中，磁盘加载Actor在反序列化后走PostLoad，用于数据版本修正。运行时生成Actor则走PostActorCreated与构造流程。二者是不同入口，不能假定同一实例必定都执行一遍。组件完成初始化后，Actor进入PostInitializeComponents，世界准备开始或生成条件满足时才进入BeginPlay。PIE还存在复制编辑器对象到运行世界的入口，因此缓存中的世界身份要与当前运行世界匹配。
 
@@ -115,7 +127,7 @@ UE5.6中，磁盘加载Actor在反序列化后走PostLoad，用于数据版本�
 
 ## 增量标记与写屏障
 
-GC把可达性扫描分散到多帧以后，游戏逻辑可能在两段扫描之间新增引用。假设A已经扫描，后来A又引用B，而B还没有标记。若GC看不到这次赋值，就可能把本来可达的B当成垃圾。`TObjectPtr`写屏障把这种新增关系通知给回收器，维持扫描期间的可达性。
+订阅该挂在哪已经清楚，再回头看回收器那一侧：单帧标记如果被拆到多帧，还有别的问题。GC把可达性扫描分散到多帧以后，游戏逻辑可能在两段扫描之间新增引用。假设A已经扫描，后来A又引用B，而B还没有标记。若GC看不到这次赋值，就可能把本来可达的B当成垃圾。`TObjectPtr`写屏障把这种新增关系通知给回收器，维持扫描期间的可达性。
 
 图中的循环与原生引用计数也要区分，仅由反射强字段互相连接的UObject A、B，若根再也到不了二者，标记阶段不会把它们标成可达，循环本身不阻止回收。某非UObject宿主持续持有TStrongObjectPtr则相当于另一个保活来源，必须释放它才能断开该来源。GC图与独立强持有不能混为同一类循环。
 
@@ -134,7 +146,7 @@ GC把可达性扫描分散到多帧以后，游戏逻辑可能在两段扫描之
 
 ### 核对加载请求与会话
 
-角色退出关卡后，资源管理器还可能持有角色引用。旧请求的弱指针能解析成功，回调却属于上一场游戏。将请求编号、世界代次和玩法会话分别核对，就能让过期加载只释放自己的句柄。
+内存能否保住是一件事，业务能不能执行是另一件事。角色退出关卡后，资源管理器还可能持有角色引用。旧请求的弱指针能解析成功，回调却属于上一场游戏。将请求编号、世界代次和玩法会话分别核对，就能让过期加载只释放自己的句柄。
 
 软引用只保存资产定位信息。教学流程先保留TSoftObjectPtr路径，发起异步加载并保存请求句柄。回调在游戏线程检查宿主弱引用和本次请求代次。若玩家已切换选择，请求代次落后，即使资产加载成功也不安装。接受结果时写入存活宿主的UPROPERTY TObjectPtr强字段，随后按加载系统契约释放请求句柄。否则只拿到临时裸指针，后续GC仍可能回收资产。
 
@@ -155,6 +167,7 @@ GC把可达性扫描分散到多帧以后，游戏逻辑可能在两段扫描之
 *校验宿主和请求代数后安装加载结果（C++ 片段）*
 
 ```cpp
+// @title: 三重代次校验 | 宿主弱指针 + 请求/世界/玩法代次全中才安装资产
 struct FLoadRequestToken {
     uint64 RequestGen = 0, WorldGen = 0, PlayGen = 0;
     TSharedPtr<FStreamableHandle> Handle;
@@ -201,7 +214,7 @@ flowchart TD
 
 ### 退出玩法与释放原生资源
 
-GC 检查对象可达性，玩法系统检查当前会话是否仍在运行。Actor收到Destroy后先进入玩法退出流程，EndPlay先使玩法代次失效，再解绑事件、停止计时器并取消或释放旧代次的请求句柄，底层内存由后续生命周期处理。异步回调除弱引用有效性外，还要检查本任务仍允许在当前世界和玩法状态执行。直接delete UObject绕过引擎生命周期。在GC阶段做跨世界玩法操作也容易访问已经退出的对象。
+业务回调被拒之后，还有一层更底层的收尾。GC 检查对象可达性，玩法系统检查当前会话是否仍在运行。Actor收到Destroy后先进入玩法退出流程，EndPlay先使玩法代次失效，再解绑事件、停止计时器并取消或释放旧代次的请求句柄，底层内存由后续生命周期处理。异步回调除弱引用有效性外，还要检查本任务仍允许在当前世界和玩法状态执行。直接delete UObject绕过引擎生命周期。在GC阶段做跨世界玩法操作也容易访问已经退出的对象。
 
 EndPlay处理玩法退出。BeginDestroy开始底层资源释放，例如向渲染线程提交代理清理。若其他线程仍使用资源，IsReadyForFinishDestroy返回未就绪，等完成信号后才允许FinishDestroy及最终内存释放。
 
@@ -212,6 +225,7 @@ EndPlay处理玩法退出。BeginDestroy开始底层资源释放，例如向渲�
 *等待渲染线程清理完成后释放原生状态（C++ 片段）*
 
 ```cpp
+// @title: 跨线程销毁 | BeginDestroy 投递代理清理，栅栏完成后才 FinishDestroy
 void UCustomRenderAsset::BeginDestroy()
 {
     Super::BeginDestroy();
@@ -260,3 +274,4 @@ void UCustomRenderAsset::FinishDestroy()
 
 - Epic Games，[UE5.6 Object Pointers](https://dev.epicgames.com/documentation/en-us/unreal-engine/object-pointers-in-unreal-engine?application_version=5.6)，指针对照表、TObjectPtr、TWeakObjectPtr、TSoftObjectPtr与TStrongObjectPtr。
 - Epic Games，[UE5.6 Incremental Garbage Collection](https://dev.epicgames.com/documentation/en-us/unreal-engine/incremental-garbage-collection-in-unreal-engine?application_version=5.6)，Incremental Reachability Analysis、Enable Incremental Reachability Analysis。用于说明写屏障支持及实验状态。本项目尚未执行实际引擎GC运行时实验。
+- [知乎专栏：都市开放世界的跨平台优化——流送与实体管理](https://zhuanlan.zhihu.com/p/2102820525357773748)，讨论流式加载下的实体与资源生命周期，可与本页的玩法代次与会话失效一节对照。

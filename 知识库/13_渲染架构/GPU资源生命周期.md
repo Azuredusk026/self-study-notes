@@ -2,9 +2,18 @@
 
 *[[00_知识库说明/知识地图#渲染资源与同步|渲染资源与同步专题]]　·　入门读 [[13_渲染架构/Render Pass与附件|渲染通道与附件]]*
 
-一帧结束时，模糊用的临时纹理已经没有读者，时间抗锯齿的**历史纹理**却要留给下一帧。相机突然切换又会让历史颜色失去意义，即使纹理的尺寸和格式都没有变化。
+一帧结束时，模糊用的临时纹理已经没有读者，时间抗锯齿的**历史纹理**却要留给下一帧。相机突然切换又会让历史颜色失去意义，即使纹理的尺寸和格式都没有变化。在 DX12 与 Vulkan 这种由应用自己管显存的 API 里，没有任何运行时替你做这件事：显存什么时候可以重用、CPU 写入的字节什么时候真正被 GPU 看见、一张纹理什么时候才能真的销毁，全都要靠完成的记录链说清楚。
 
-决定怎样处理一张纹理，需要分别问两个问题。后续画面还需要这份内容吗？已经录制或提交的命令还会访问这块内存吗？第一个答案决定能否沿用历史，第二个决定何时可以覆盖或释放。
+为了后文定义一致，先把生命周期拆成两个互不替代的判定。**内容有效性**（Content Validity）回答"后续画面还需要这份内容吗"，它由分辨率、格式、相机身份和帧连续性共同决定；**完成边界**（Completion Boundary）回答"已经录制或提交的命令还会访问这块内存吗"，它只能由队列完成值或栅栏表达。前者错了画面会糊或跳，后者错了会让正在被 GPU 读写的内存被覆盖。
+
+顺着实现往下推，会让画面出现脏数据或卡顿的四个关节是：
+
+1. **历史纹理的换与被换**：分辨率变化、格式变化、相机切换时，旧分配要延迟回收，新分配要重新创建；采样历史前还得判断内容是否仍然可信。
+2. **上传内存的三个原点**：非一致内存按 `nonCoherentAtomSize` 对齐刷新，描述符偏移、内存偏移和映射指针偏移各有各的起点，错一个就会写进别人的记录。
+3. **环形上传区间什么时候能回绕**：区间在分配时就要保留、提交时附完成值、完成时才释放；只看读写游标会让两个记录线程拿到同一块位置。
+4. **池复用与堆别名的回收前提**：CPU 侧没有持有者不等于 GPU 已经用完；别名还要证明寿命不重叠并处理首用初始化。
+
+下面按"内容与完成边界 → 数据传输 → 分配与复用"的顺序展开。
 
 ## 内容与完成边界
 
@@ -19,6 +28,7 @@
 *保存历史纹理的描述、帧号和完成值（C++ 片段）*
 
 ```cpp
+// @title: 历史纹理所有者 | 描述、帧号与 GPU 完成值分开记
 struct HistoryDesc {
     uint32_t width = 0, height = 0, format = 0, cameraId = 0;
     bool operator==(const HistoryDesc& rhs) const = default;
@@ -37,6 +47,7 @@ struct HistoryTextureOwner {
 *判定历史纹理能否继续采样（C++ 片段）*
 
 ```cpp
+// @title: 逐帧准备历史纹理 | 描述变化才重建，帧不连续或切镜就停读
     GpuTextureHandle PrepareForFrame(const HistoryDesc& req, uint64_t frameIndex,
                                      bool cameraCut, DeferredDestroyQueue& retireQueue,
                                      bool& outCanSampleHistory)
@@ -72,6 +83,8 @@ flowchart LR
 
 *图 1　逻辑资源经过首次写入和后续读取，CPU 在确认最后一次 GPU 访问完成后回收分配。*
 
+内容是否还能用、内存何时能回收，这两个判定分开之后，下一个问题是数据怎样进入这块内存。
+
 ## 数据传输
 
 ### 上传与回读
@@ -87,6 +100,7 @@ Vulkan 非 coherent 内存的 CPU 写入需按规范 flush，对齐范围涉及 
 *按非一致性原子大小对齐映射范围（C++ 片段）*
 
 ```cpp
+// @title: 非一致内存范围对齐 | 起点向下取整，终点向上取整并截断
 VkMappedMemoryRange MakeAlignedMemoryRange(VkDeviceMemory memory,
                                            VkDeviceSize offset, VkDeviceSize size,
                                            VkDeviceSize totalMemSize, VkDeviceSize atomSize)
@@ -110,6 +124,7 @@ VkMappedMemoryRange MakeAlignedMemoryRange(VkDeviceMemory memory,
 *处理非一致性映射的上传与读回（C++ 片段）*
 
 ```cpp
+// @title: 刷新区间与失效区间 | 写后 flush，读前 invalidate
 VkResult FlushNonCoherentUpload(VkDevice dev, VkDeviceMemory mem, VkDeviceSize offset,
                                 VkDeviceSize size, VkDeviceSize totalSize, VkDeviceSize atomSize)
 {
@@ -132,6 +147,7 @@ VkResult InvalidateNonCoherentReadback(VkDevice dev, VkDeviceMemory mem, VkDevic
 *按完成顺序回收环形上传区间（伪代码）*
 
 ```text
+// @title: 环形上传三态流程 | 保留 → 提交 → 完成才释放
 Allocate(bytes, alignment):
     begin = AlignUp(writeCursor, alignment)
     region = FindFreeRange(begin, bytes)
@@ -161,6 +177,7 @@ Collect(completedValue):
 *在环形缓冲中预留对齐的上传区间（C++ 片段）*
 
 ```cpp
+// @title: 环形上传预留 | 窗口不足就环回，与在途区间重叠则拒绝
 struct RingRange { size_t offset; size_t size; uint64_t fenceValue; bool submitted; };
 
 class RingUploadAllocator {
@@ -189,6 +206,7 @@ public:
 *登记上传区间的提交状态与完成条件（C++ 片段）*
 
 ```cpp
+// @title: 提交后附完成值 | 只有已提交且完成值达标才可弹出
     void MarkSubmitted(size_t offset, uint64_t fenceValue) {
         for (auto& r : active_)
             if (!r.submitted && r.offset == offset) { r.submitted = true; r.fenceValue = fenceValue; break; }
@@ -204,6 +222,7 @@ public:
 设缓冲共 256 字节，游标在 224，开头 `[0,64)` 还在被读取，`[64,224)` 也已占用。末尾只剩 32 字节。现在请求连续 48 字节，按 16 字节对齐。绕回零点后落在 `[0,48)`，仍与第一段相交。
 
 ```python
+# @title: 区间重叠判定 | 半开区间相交即冲突
 def overlaps(a, b):
     return a[0] < b[1] and b[0] < a[1]
 
@@ -212,6 +231,8 @@ assert not overlaps((0, 48), (64, 224))
 ```
 
 第一段完成后即可从零开始，不必等第二段。若管理器只用读写两个游标顺序回收，绕回时还要记住末尾跳过的 32 字节，读游标走到那里才能跳回起点。否则下一圈可能把空隙误算成尚未完成的上传。
+
+数据能安全地进出了，剩下的问题是这些内存本身怎么被重复利用。
 
 ## 分配与复用
 
@@ -235,6 +256,7 @@ assert not overlaps((0, 48), (64, 224))
 *从池中选择描述匹配且已空闲的纹理（C++ 片段）*
 
 ```cpp
+// @title: 瞬态纹理池申请 | 描述匹配且 GPU 已完成后才复用
 struct TextureDesc { uint32_t width, height, format, usageFlags; };
 struct PooledTexture { TextureDesc desc; GpuTextureHandle handle; uint64_t lastUsedFence; bool inUse; };
 
@@ -260,6 +282,7 @@ public:
 *归还纹理并清理已完成的销毁请求（C++ 片段）*
 
 ```cpp
+// @title: 归还与延迟销毁 | 提交后回写完成值，达标才 Destroy
     void ReleaseAfterSubmit(GpuTextureHandle handle, uint64_t submitFence) {
         for (auto& e : pool_)
             if (e.handle == handle) { e.inUse = false; e.lastUsedFence = submitFence; return; }
@@ -290,6 +313,11 @@ public:
 - 改变分辨率、相机数量和历史格式，检查旧历史是否被安全替换。
 - 异步回读附帧号，确认 CPU 不把延迟结果用于错误的当前帧。
 
+**试一试**　一张纹理的 CPU 引用计数已经归零，能不能立刻调用销毁？
+
+> [!question]- 展开看推理
+> 不能。引用计数归零只表示宿主侧释放了句柄，资源物理销毁必须等关联队列的 GPU 完成值达成，否则可能释放掉 GPU 仍在读写的内存。
+
 ## 相关主题
 
 **接着读**　[[13_渲染架构/GPU同步与屏障|GPU 同步与屏障]]　·　[[00_知识库说明/知识地图#渲染资源与同步|回到专题自测]]
@@ -302,3 +330,5 @@ public:
 ## 参考资料
 
 - [Khronos，Memory Allocation](https://docs.vulkan.org/spec/latest/chapters/memory.html)　Host Access to Device Memory 与 VkMappedMemoryRange，映射、flush/invalidate 和 nonCoherentAtomSize 对齐。
+- [Vulkan Synchronization](https://docs.vulkan.org/spec/latest/chapters/synchronization.html)　完成值、栅栏与跨提交依赖，决定资源何时可以回收。
+- [理解 FrameGraph](https://zhuanlan.zhihu.com/p/639001043)　渲染图如何统计资源寿命并在编译期安排分配。

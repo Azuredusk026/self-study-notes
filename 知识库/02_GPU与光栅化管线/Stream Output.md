@@ -2,15 +2,25 @@
 
 *[[00_知识库说明/知识地图#着色器与绘制状态|着色器与绘制状态专题]]　·　入门读 [[03_Shader编程/Shader接口与数据流|着色器接口与数据流]]*
 
-一群火花每帧都要更新位置和速度。GPU 算完这一帧后，下一帧还要把结果当作顶点输入。能否让处理过的顶点直接留在 GPU 上，省掉读回 CPU 再上传的过程？
+一群火花每帧都要更新位置和速度。GPU 算完这一帧后，下一帧还要把结果当作顶点输入。能否让处理过的顶点直接留在 GPU 上，省掉读回 CPU 再上传的过程？每次回读都要等 GPU 把前面排队的活干完，一张粒子表来回搬两趟，帧时间就被撕成几段。
 
-Direct3D 的 **Stream Output** 和 OpenGL 的 **Transform Feedback** 都能把光栅化前的顶点属性写入缓冲。更新粒子时可以准备两块缓冲，这一帧读 A 写 B，下一帧交换用途。能否顺利接着读，取决于每条记录的布局和实际写入数量。
+Direct3D 的 **Stream Output** 和 OpenGL 的 **Transform Feedback** 都能把光栅化前的顶点属性写入缓冲。更新粒子时可以准备两块缓冲，这一帧读 A 写 B，下一帧交换用途。能否顺利接着读，取决于每条记录的布局和实际写入数量——这两处任何一处算错，都会表现为"粒子越跑越少"或者"读出来的是上一帧的残渣"。
+
+规定几条贯穿全文的计量规则：一条**记录**指一个顶点在输出缓冲里占据的连续字节，步长 `stride` 严格等于声明字段的分量数乘 4（都是 32 位分量），不含任何对齐填充；缓冲容量按字节计，写入位置从绑定偏移开始累加；"图元数"指写入的完整图元数量，由统计查询给出，而非输入顶点数。
+
+顺着"写进去—确认写全了—读回来"三步，全文依次拆解这四个坑：
+
+1. **stride 到底填 36 还是 48**：声明只捕获 4+3+2 个 32 位分量，CPU 结构体的 `sizeof` 里那点对齐填充会让下一条记录整体错位。
+2. **4 个顶点怎么会写出 6 条记录**：条带在流输出阶段被展开成独立完整图元，按输入顶点数算容量必然不够。
+3. **只分配 144 字节时到底写进去几条**：第二个三角形放不下时，D3D11 是写一半还是整个丢掉，答案决定了溢出查询怎么读。
+4. **两个输出槽各自留多大**：槽 0 够、槽 1 不够时，同一条流的所有槽在同一个完整图元处停下，需要换算回字节才知道该补哪个槽。
 
 ## 流输出声明
 
 先用网格说明布局。假设要保存齐次位置、法线和 UV，Direct3D 通过语义名指定各字段，把它们写进同一个输出槽。
 
 ```cpp
+// @title: D3D11 流输出声明 | 4+3+2 个 32 位分量 = 36 字节紧凑布局
 D3D11_SO_DECLARATION_ENTRY decl[] = {
     { 0, "SV_POSITION", 0, 0, 4, 0 },   // 流编号, 语义名, 索引, 起始分量, 分量数, 输出槽
     { 0, "NORMAL",      0, 0, 3, 0 },
@@ -25,6 +35,7 @@ OpenGL 用 `glTransformFeedbackVaryings` 在链接程序前指定变量名列表
 GLSL 4.4 也可以直接在着色器里标出各变量的字节偏移和 36 字节步长。
 
 ```glsl
+// @title: GLSL xfb 布局限定符 | xfb_stride=36 与 D3D 声明一致
 #version 440 core
 
 layout(location = 0) in vec3 inPos;
@@ -73,7 +84,7 @@ flowchart LR
 在 D3D11 中，缓冲创建时同时指定 `D3D11_BIND_STREAM_OUTPUT` 和 `D3D11_BIND_VERTEX_BUFFER`。写完后先解除输出绑定，再用匹配的布局读取。
 
 ```text
-
+# @title: 写入到回用的状态切换序列 | 先解 SO 绑定再当顶点缓冲
 declaration = [(stream=0, semantic=POSITION, components=3)]
 stride = 12
 bindStreamOutput(buffer, offset=0)
@@ -89,6 +100,7 @@ drawCapturedGeometry()
 统计查询返回所需图元数和写入图元数。下面用同步等待展示如何比较这两个数。实际连续绘制时，可以给查询留出几帧时间，避免 CPU 一直等 GPU。捕获用的几何着色器可在创建时指定 `D3D11_SO_NO_RASTERIZED_STREAM`，单独关闭像素着色器仍可能发生深度写入。
 
 ```cpp
+// @title: 捕获并校验溢出 | PrimitivesStorageNeeded <= NumPrimitivesWritten
 bool CaptureStreamOutput(ID3D11DeviceContext* ctx, ID3D11Buffer* soVertexBuf,
                          ID3D11Query* soStatsQuery, UINT inputVertexCount) {
     UINT zeroOffset = 0;
@@ -120,6 +132,7 @@ bool CaptureStreamOutput(ID3D11DeviceContext* ctx, ID3D11Buffer* soVertexBuf,
 流输出已在 GPU 上记录顶点数。调用 `DrawAuto` 时只需把输出缓冲放到顶点槽 0，并按三角形列表解释。开始重绘前还要恢复绘制所用的输入布局和着色器。
 
 ```cpp
+// @title: 校验通过后 DrawAuto 重放 | 由 GPU 侧记录数决定顶点数
 bool ReplayStreamOutputDrawAuto(ID3D11DeviceContext* ctx, ID3D11Buffer* soVertexBuf,
                                 ID3D11Query* soStatsQuery, UINT inputVertexCount) {
     if (!CaptureStreamOutput(ctx, soVertexBuf, soStatsQuery, inputVertexCount)) {
@@ -162,3 +175,5 @@ bool ReplayStreamOutputDrawAuto(ID3D11DeviceContext* ctx, ID3D11Buffer* soVertex
 - [Khronos ARB_enhanced_layouts](https://github.com/KhronosGroup/OpenGL-Registry/blob/main/extensions/ARB/ARB_enhanced_layouts.txt)
 - [Microsoft Stream-Output Stage](https://learn.microsoft.com/en-us/windows/win32/direct3d11/d3d10-graphics-programming-guide-output-stream-stage)
 - [D3D11_SO_DECLARATION_ENTRY](https://learn.microsoft.com/en-us/windows/win32/api/d3d11/ns-d3d11-d3d11_so_declaration_entry)
+- [Fabian Giesen: A trip through the Graphics Pipeline](https://fgiesen.wordpress.com/2011/07/09/a-trip-through-the-graphics-pipeline-2011-index/) 说明流输出在顶点管线中的位置及其与光栅化阶段的先后关系。
+- [深入探索GPU图形架构笔记](https://zhuanlan.zhihu.com/p/545569145) 从硬件视角解释顶点重用与后变换缓存的取舍。

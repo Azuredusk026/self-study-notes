@@ -4,7 +4,14 @@
 
 画一辆行驶的车时，CPU 先把车身变换写进上传缓冲，再记录绑定缓冲和绘制网格的**命令**。**Command Buffer** 保存这些操作，提交后由 GPU 队列执行。命令引用的内存还得保留到 GPU 读完。
 
-如果 CPU 已经开始准备下一帧，直接写回同一地址，上一帧的车就可能跳到新位置。**帧槽**把一起复用的命令存储、上传区间和描述符放在一起管理。
+全文以 D3D12 风格的显式 API 为例，约定如下：完成值用单调递增的 `uint64_t` 计数器表达，`UINT64_MAX` 是设备移除的哨兵值而非合法完成值；一条命令列表绑定一个分配器，分配器重置会回收它发出的所有命令内存，因此必须在这些命令全部完成后才能重置；上传区间、描述符页与材质版本都由某个完成值保护；交换链图像索引与 CPU 帧资源槽位是两套独立编号，互不通用。
+
+如果 CPU 已经开始准备下一帧，直接写回同一地址，上一帧的车就可能跳到新位置。**帧槽**把一起复用的命令存储、上传区间和描述符放在一起管理。顺着实现往下推，会依次遇到四个必须处理的关节：
+
+1. **帧号轮换不等于「这个槽可以重写」**：帧号只能告诉你该查哪个槽，真正决定能不能写的是上次提交时登记的完成值。
+2. **失败路径比成功路径长得多**：`Reset` 失败、`Close` 失败、`Signal` 失败、设备移除，这四种情况各自该不该销毁列表、能不能复用槽位？
+3. **多线程录制怎么保证提交顺序**：阴影线程比主光照线程晚录完，凭什么保证主光照不会先提交、读到上一帧的深度？
+4. **CPU 该等多久才算等到**：等待会截断 CPU/GPU 并行，但不等就只能延迟几帧读回——延迟读回的结果怎么和原始帧号对齐？
 
 ## 命令记录与完成
 
@@ -167,6 +174,8 @@ bool TryCancelBeforeSubmit(RecordedBatch& batch)
 }
 ```
 
+两个函数都以 `expected = Recorded` 做一次 CAS，只有一个能把它推离 `Recorded`：抢到 `Submitting` 的那方负责提交并在之后释放引用，抢到 `Cancelled` 的那方负责销毁列表。注意 `outSubmitRefs = batch.retainedRefs` 是先复制再清空——如果反过来先清空再复制，交接窗口里就会出现一段无人持有的空档。
+
 ## 记录与排队策略
 
 ### 多线程记录
@@ -242,6 +251,8 @@ std::vector<ID3D12CommandList*> BuildOrderedSubmitPlan(std::vector<SubmitNode>& 
 }
 ```
 
+`while (changed)` 的收敛轮数上限等于依赖链长度，配置里出现环路时会在这里自旋——上线前应加一次性环检测，或给迭代次数封顶并把环当作配置错误上报。后半段的前序遍历同时起「去重」和「拓扑排序」两个作用：`emitted` 保证每个批次只入队一次，递归先发前驱再发自己，才得到满足依赖的提交顺序。
+
 ### 在途帧数量
 
 更多在途帧能让 CPU 和 GPU 重叠，也增加未呈现工作的排队量、内存和潜在输入延迟。实际输入延迟由帧资源环大小、交换链缓冲数、present 模式和引擎限帧策略共同决定，单凭“缓冲数为三”无法直接换算为三帧输入延迟。
@@ -293,6 +304,8 @@ bool PollCompletedReadback(ID3D12Fence* copyFence, std::vector<ReadbackSlot>& ri
 }
 ```
 
+这里每次轮询只取一个就绪槽位，其余留在环里等下一次；如果改成一次性清空所有就绪槽位，调用方就分不清哪份结果对应哪一帧，所以必须随结果一起交出 `sourceFrameId`。
+
 ## 引擎的提交入口
 
 Unity `ScriptableRenderContext.Submit` 提交已组织的渲染工作，资源释放应交给对应生命周期接口。Unreal 渲染线程和 RHI 命令列表将平台无关请求转交后端。两者的 CPU 标记时间需与 GPU 时间区分。
@@ -326,3 +339,6 @@ Unity `ScriptableRenderContext.Submit` 提交已组织的渲染工作，资源�
 - [D3D12 Command Queues and Lists](https://learn.microsoft.com/en-us/windows/win32/direct3d12/command-queues-and-command-lists)。
 - [Vulkan Command Buffers](https://docs.vulkan.org/spec/latest/chapters/cmdbuffers.html)，pending 状态与重用限制。
 - [Vulkan Frames in Flight](https://docs.vulkan.org/tutorial/latest/03_Drawing_a_triangle/03_Drawing/03_Frames_in_flight.html)。
+
+- [理解 FrameGraph](https://zhuanlan.zhihu.com/p/639001043)　命令批次、依赖排序与资源回收在渲染图层中的组织方式。
+- [剖析虚幻渲染体系（11）- RDG](https://zhuanlan.zhihu.com/p/101149903)　引擎侧多队列提交、完成值追踪与资源回收的工程实现。

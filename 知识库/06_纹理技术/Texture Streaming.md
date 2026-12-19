@@ -2,13 +2,20 @@
 
 *[[00_知识库说明/知识地图#纹理压缩和显存|纹理压缩和显存专题]]　·　入门读 [[06_纹理技术/纹理压缩格式|纹理压缩格式]]*
 
-相机已经停在招牌前，字却还糊着。等几帧会变清楚吗？有时高分辨率纹理正在上传，有时系统压根没打算加载它。
+相机已经停在招牌前，字却还糊着。等几帧会变清楚吗？有时高分辨率纹理正在上传，有时系统压根没打算加载它。这两种情况在画面上表现一模一样——都是糊——但排查方向完全相反：一个是**预算问题**（显存不够、优先级排在自己后面），另一个是**时序问题**（已经决定加载，但异步读盘、解码、上传还没跑完）。
 
-把同一张纹理的三个 Mip 编号放在一起看。`desired` 表示画面需要哪一级，`target` 表示预算允许加载到哪一级，`resident` 表示着色器眼下能读到哪一级。沿着一次靠近招牌的过程，就能看出清晰度卡在哪一步。
+把同一张纹理的三个 Mip 编号放在一起看，就能把这两件事分开。`desired` 表示画面需要哪一级，`target` 表示预算允许加载到哪一级，`resident` 表示着色器眼下能读到哪一级。沿着一次靠近招牌的过程，就能看出清晰度卡在哪一步。全文约定：mip 编号 0 为基级，编号越大越粗；字节数均指按块向上取整后的块载荷，不含上传对齐与驱动元数据；文中算例的层级与预算都按「可采样最细层」这一单一编号记账。
+
+沿着一帧一帧的时间线，有四个环节会依次卡住清晰度：
+
+1. **需求估计为什么会错**：UV 平铺倍率一变，`log2(rho)` 就要跟着挪两级；只看包围盒估密度会低估局部需求。
+2. **预算分配为什么偏心**：一个按优先级排序的贪心算法，如何把 22 字节的余额全给排在前面的那张招牌，另一张永远只能读最粗一级。
+3. **优先级反复横跳**：两张招牌体积交替领先一点点，预算同样合规，上传字节却一直在烧——滞回阈值要花多少清晰度时间去买。
+4. **旧纹理什么时候敢释放**：已录制未提交的命令可能还引用旧视图，`recordingRefCount` 和 GPU Fence 两个条件缺一不可。
 
 ## 需求层级与实际驻留
 
-mip编号0表示基级，编号越大越粗。本文把“**驻留mip**”定义为可采样的最细层r，r之后的粗层连续保留；这是一种按完整mip流送的模型。按页处理的系统见[[06_纹理技术/Virtual Texture|Virtual Texture]]。
+mip编号0表示基级，编号越大越粗。本页把“**驻留mip**”定义为可采样的最细层r，r之后的粗层连续保留；这是一种按完整mip流送的模型。按页处理的系统见[[06_纹理技术/Virtual Texture|Virtual Texture]]。
 
 设一段表面的世界长度为L米，UV跨度为q，纹理横向宽度为W纹素，这段表面投影为P像素，则每屏幕像素约覆盖 `rho = q*W/P` 个纹素，需求层级约为 `log2(rho)`。例如1024纹素覆盖256屏幕像素，需求为mip2。实现可向更细一侧取整并限制到有效范围；三线性过滤还要使相邻层可用。
 
@@ -63,6 +70,7 @@ used = sum(bytes[i][target[i]])
 *纹素密度需求层级估算与优先级预算分配（Python 示例）*
 
 ```python
+# @title: 需求估算 + 优先级预算 | 先保回退层，再按优先级逐级加到 desired
 import math
 
 def estimate_desired_mip(uv_span: float, tex_width: int, screen_px: float, max_mip: int) -> int:
@@ -97,7 +105,7 @@ def allocate_mip_targets(textures: list[dict], budget_bytes: int) -> dict[int, i
 
 ### 目标确定后，什么时候能读到新层级
 
-走近招牌时，屏幕上的字先变大，纹理需求随之改变。即使立刻分到了预算，新数据也得经过读取、解码和 GPU 上传。走远时顺序不同，系统要先让后续绘制改用粗层，再等先前的绘制用完细层。
+预算定下 `target` 之后，还隔着一次异步搬运。走近招牌时，屏幕上的字先变大，纹理需求随之改变。即使立刻分到了预算，新数据也得经过读取、解码和 GPU 上传。走远时顺序不同，系统要先让后续绘制改用粗层，再等先前的绘制用完细层。
 
 ```mermaid
 flowchart LR
@@ -127,6 +135,7 @@ flowchart LR
 *流送上传去重键与待回收资源记录（C++ 片段）*
 
 ```cpp
+// @title: 去重键与回收记录 | 内容版本参与去重，回收同时盯录制引用与 Fence
 struct StreamUploadKey {
     uint64_t resourceId;
     uint32_t targetMip;
@@ -146,6 +155,7 @@ struct RetiredAllocation {
 *流送峰值显存账本与安全回收检查（C++ 片段）*
 
 ```cpp
+// @title: 峰值账本与安全回收 | 升级前把在途暂存与待回收都算进峰值，回收要过两道关
 struct StreamingBudgetLedger {
     uint64_t budgetBytes = 0;
     uint64_t residentBytes = 0;
@@ -184,6 +194,7 @@ struct StreamingBudgetLedger {
 *三态层级差值屏幕诊断着色（HLSL 示例）*
 
 ```hlsl
+// @title: 三态诊断着色 | 蓝青=上传滞后，黄红=预算受限，紫=驻留比需求更细
 float3 VisualizeStreamingState(int desiredMip, int targetMip, int residentMip)
 {
     int budgetGap = targetMip - desiredMip;   // >0 表示预算不足，目标层粗于需求层
@@ -210,6 +221,11 @@ float3 VisualizeStreamingState(int desiredMip, int targetMip, int residentMip)
 
 ## 相关主题
 
+**试一试**　两张招牌在镜头里几乎一样大，投影面积每帧只差一两个像素。为什么显存没超预算，上传带宽却一直在抖？
+
+> [!question]- 展开看推理
+> 优先级排序每帧都在换位，被挤掉的层级立即丢弃，下一帧又要重新取回（见 22 字节的算例：$16+4=20$ 字节来回复传）。给排序加滞回阈值或延迟回收窗口，用「清晰得晚一点」换掉这笔抖动。
+
 **接着读**　[[06_纹理技术/Virtual Texture|虚拟纹理]]　·　[[00_知识库说明/知识地图#纹理压缩和显存|回到专题自测]]
 
 - [[23_引擎运行系统/资源依赖与异步加载|资源依赖与异步加载]]
@@ -218,5 +234,7 @@ float3 VisualizeStreamingState(int desiredMip, int targetMip, int residentMip)
 
 ## 参考资料
 
-- [Unity 6.0，Mipmap streaming](https://docs.unity3d.com/6000.0/Documentation/Manual/TextureStreaming-introduction.html)：2026-10-22核读纹理内存预算、所需层级与流送限制；本文优先级算法为独立教学模型，与Unity内部实现区分。
+- [Unity 6.0，Mipmap streaming](https://docs.unity3d.com/6000.0/Documentation/Manual/TextureStreaming-introduction.html)：2026-10-22核读纹理内存预算、所需层级与流送限制；本页优先级算法为独立教学模型，与Unity内部实现区分。
 - [Epic，Streaming Virtual Texturing，UE5.6](https://dev.epicgames.com/documentation/en-us/unreal-engine/streaming-virtual-texturing-in-unreal-engine?application_version=5.6)：传统整mip流送与基于可见页反馈的粒度区别。
+- [浅谈 Virtual Texture](https://zhuanlan.zhihu.com/p/138484024)：整 Mip 流送的下一步——把粒度缩到页，同样的预算与驻留三段账照旧成立。
+- [Unity实现移动平台超大地形RVT](https://zhuanlan.zhihu.com/p/300731406)：运行时按需绘制而非读盘时的流送时序差异。

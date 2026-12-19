@@ -2,9 +2,17 @@
 
 *[[00_知识库说明/知识地图#资产制作与构建|资产制作与构建专题]]　·　入门读 [[15_资产与工具管线/资产构建与发布|资产构建与发布]]*
 
-制作软件（**DCC**）保存的是可继续编辑的场景。引擎需要其中的几何、骨架、材质和动画，却很难在运行时重建整套建模历史。两边用交换文件传递这些数据，还要约定每个数值的含义。
+制作软件（**DCC**）保存的是可继续编辑的场景。引擎需要其中的几何、骨架、材质和动画，却很难在运行时重建整套建模历史。两边用交换文件传递这些数据，还要约定每个数值的含义。跨工具管线里半数以上的疑难杂症都出在这里：**Blender 里一个 1.8 米的角色，导进引擎躺倒在地、放大一百倍**，原因往往是坐标系手性、上轴与长度单位这三件事里漏了一支。
 
-一扇门宽 100 cm，铰链离中心 50 cm。换到以米计量的场景里，两者应分别变成 1 m 和 0.5 m。若只换算顶点，门看上去大小合适，播放动画时却会绕着 50 m 外的轴旋转。顺着这扇门的制作、导出和导入过程，可以查到换算遗漏在哪一步。
+名词先定：**交换文件**指 FBX、glTF 或 USD 这类中间格式；**制作源**指 `.ma`、`.blend`、`.hip` 这类保留历史的文件；**枢轴**（pivot）是对象的旋转与摆放基准；**切线标架**指法线与切线构成的局部坐标系，MikkTSpace 是其中一种常见生成器；长度单位统一约定为米，源端厘米到目标端米取 `unitScale = 0.01f`。下文所有矩阵算例都用**列向量**约定，转换矩阵 $C$ 取正交基变换，$C^{-1}=C^{T}$。
+
+一扇门宽 100 cm，铰链离中心 50 cm。换到以米计量的场景里，两者应分别变成 1 m 和 0.5 m。若只换算顶点，门看上去大小合适，播放动画时却会绕着 50 m 外的轴旋转。顺着这扇门的制作、导出和导入过程，可以查到换算遗漏在哪一步。这条链上有五个关节：
+
+1. **谁负责换算**：导出做一次、导入又做一次，尺寸就被改了两遍；怎样判断单位与轴向该在哪一端处理。
+2. **节点变换为什么不能只转顶点**：位置按 $Cp$ 变换，矩阵却要按 $CMC^{-1}$ 变换，少这一层动画就会绕错轴。
+3. **一边是左手系一边是右手系**：只改一个轴符号会翻转手性，绕序、法线贴图 Y 通道和切线 $w$ 分量要分别处理。
+4. **交换文件里的数字长什么样**：glTF 用 `bufferView` 加 `accessor` 描述数据，步幅填错时第一条法线正确、第二条读到的却是位置。
+5. **不同工具的数据模型差异**：Houdini 的 Point 属性与顶点属性分属两层，UV 放错层就丢掉整条 UV 接缝。
 
 ## 制作源、交换格式与运行时格式
 
@@ -50,6 +58,7 @@ flowchart LR
 *定义换轴和单位换算矩阵（C++ 片段）*
 
 ```cpp
+// @title: 换轴与单位换算 | M_dst = C·M_src·C⁻¹ 只缩放平移分量
 struct AxisConversion {
     Mat3 C;               // 正交基转换矩阵（源空间 -> 目标空间），C^-1 == transpose(C)
     float unitScale;      // 长度单位换算系数，例如 cm -> m 取 0.01f
@@ -69,6 +78,7 @@ Mat4 ConvertNodeTransform(const Mat4& srcM, const AxisConversion& conv) {
 *按目标坐标系转换网格属性与绕序（C++ 片段）*
 
 ```cpp
+// @title: 网格属性转换 | 法线切线归一化，负行列式时翻绕序与切线 w
 void ConvertMeshGeometry(std::vector<Vec3>& positions, std::vector<Vec3>& normals,
                          std::vector<Vec4>& tangents, std::vector<uint32_t>& indices,
                          const AxisConversion& conv) {
@@ -212,6 +222,7 @@ Assimp 的 `aiScene` 保存根节点、网格数组、材质数组和动画。�
 *递归累积节点变换并访问网格实例（C++ 片段）*
 
 ```cpp
+// @title: 场景节点递归 | 父世界矩阵左乘本节点变换再下传
 void VisitNode(const aiScene& scene, const aiNode& node,
                const Matrix4& parentToRoot)
 {
@@ -242,7 +253,7 @@ Houdini 的程序化流程常把几何组织为带属性的数据。点、顶点
 | 图元 | 单个面或曲线 | 材质名、分组标记 |
 | Detail | 整个几何体 | 全局参数、统计量 |
 
-Point 与顶点的区别直接影响导出结果。Point 保存位置，也能保存法线、颜色等任意点属性。顶点表示图元上的角，能为共享同一 Point 的各个角保存不同 UV 与法线。硬边和 UV 接缝正是靠“多个顶点共享一个 Point 但携带不同法线或 UV”来表达的。把 UV 放在 Point 层会丢失接缝信息。
+Point 与顶点的区别直接影响导出结果。Point 保存位置，也能保存法线、颜色等任意点属性。顶点表示图元上的角，能为共享同一 Point 的各个角保存不同 UV 与法线。硬边和 UV 接缝正是靠「多个顶点共享一个 Point 但携带不同法线或 UV」来表达的。把 UV 放在 Point 层会丢失接缝信息。
 
 属性可以在层级间提升或下降。从 Point 提升到图元需要一个聚合规则（取最大、平均等），这个过程是有损的。
 
@@ -257,6 +268,7 @@ VEX 是逐元素并行执行的表达式语言。Wrangle 节点根据运行模�
 *根据阈值把点分配到两个组（VEX 片段）*
 
 ```c
+// @title: 按阈值分组 | 两个组必须同时赋值，避免残留双重归属
 // 输入 a 是当前元素的标量属性。
 // 界面参数和属性采用同一尺度。
 // 按阈值分组，阈值由界面参数控制
@@ -303,6 +315,7 @@ Houdini 数字资产（HDA）把一个节点网络封装成可复用资产，只
 交换文件旁可以保存一份 JSON 清单，供导入器核对导出版本、坐标约定和纹理用途。
 
 ```json
+// @title: 交换附属清单 | 坐标契约与产物哈希随导出文件一起交付
 { "schema_version": "1.2",
   "asset_id": "chr_hero_01",
   "asset_type": "skeletal_mesh",
@@ -368,3 +381,5 @@ DCC 场景、插件与交换格式都存在版本。新版本保存的源文件�
 
 - [SideFX Geometry attributes](https://www.sidefx.com/docs/houdini/model/attributes.html)　Point、Vertex、Primitive、Detail 属性层级。
 - [SideFX VEX language reference](https://www.sidefx.com/docs/houdini/vex/lang.html)　VEX 类型、函数及参数规则。正文 @ 属性绑定针对支持该语法的节点上下文。
+- [Khronos glTF 2.0 Specification](https://registry.khronos.org/glTF/specs/2.0/glTF-2.0.html)　accessor 与 bufferView 的步幅、偏移与范围规则，支撑交错顶点算例。
+- [Pixar OpenUSD Introduction](https://openusd.org/release/intro.html)　层、引用、Payload 与 Variant 的组合语义。

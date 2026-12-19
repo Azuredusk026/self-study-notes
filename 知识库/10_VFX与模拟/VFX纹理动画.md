@@ -4,6 +4,15 @@
 
 爆炸要从火球长成烟团，可以把形状变化画进一张**多帧图集**。河水要不停绕过石头，可以让纹理沿流向移动。前者怕选错帧，后者怕周期结束时整片跳回原位。
 
+先把几组量和约定说明白。图集把 $F=C\times R$ 帧按 $C$ 列、$R$ 行铺在一张贴图里，帧索引 $f$ 从 0 开始；`frameFloat` 是连续的帧号，整数部分选帧、小数部分做帧间混合。流向图用 RG 两通道保存把方向编码到 $[0,1]$ 的二维流速，`cycleTime` 以周期计，`flowStrength` 是每周期移动的 UV 距离。所有采样都在线性空间进行，纹理原点方向需要和导出工具核对一次。
+
+从一张会动的贴图推到整片会流动的水面，有四道关口：
+
+1. **图集里当前帧和下一帧怎么算**：单次播放与循环播放的间隔数不同，算错会让爆炸将熄时闪一下。
+2. **帧号正确、缩小后却冒出黑线**：内缩 `padUV` 只在基础级有效，Mip 越粗越不够。
+3. **环形与流向动画的坐标怎么选**：极坐标要绕开角度接缝，流向图要配合双相采样。
+4. **流水回到起点时怎样藏住跳变**：两份错半周期的采样配三角权重，权重之和必须恒为 1。
+
 ## 从图集里找到当前帧和下一帧
 
 拿 [[10_VFX与模拟/VFX效果组合|贴着砖墙的火焰]] 做一段只播一次的动画。给图集的 16 格标上从 0 到 15 的数字，规定第 0 秒看到第一格，第 1 秒恰好到最后一格。两端之间共 15 个间隔，半秒时连续帧号为 `0.5×15=7.5`。改成每秒一圈的循环火焰，最后一格还要接回第一格，共 16 个间隔，半秒时就该读第 8 格。
@@ -26,7 +35,7 @@ $$
 
 下例从左上角开始排，`gridSize` 是列数和行数，`padUV` 是相对单格宽高的内缩比例。所有格子都参与循环。若一场爆炸只播一次，把 `frameFloat` 限制到 `[0,帧数−1]`，下一帧也钳到末帧，避免快消散的烟突然混入第一帧火光。
 
-*采样左上起点 Flipbook 图集并混合相邻帧（HLSL 片段）*
+*// @title: 图集相邻帧混合 | 两组 UV 各采一次，不插值 UV 而是插值颜色*
 
 ```hlsl
 float4 SampleFlipbookBlended(
@@ -89,7 +98,7 @@ float4 SampleFlipbookBlended(
 
 环形纹理首尾相接，角度坐标却会从接近 1 突然跳到 0。直接算屏幕导数会误以为一个像素跨过了整张图，接缝因此变糊。下例把角度错开半圈再算一次导数，选没有跨缝的结果。中心点方向不确定，用遮罩隐藏。
 
-*极坐标 UV 冲击波映射与接缝 Mip 导数保护（HLSL 片段）*
+*// @title: 极坐标冲击波采样 | 错位半圈取导数，规避接缝触发高级 Mip*
 
 ```hlsl
 float4 SamplePolarShockwave(
@@ -147,7 +156,7 @@ flowchart LR
 
 `time` 以周期计，`flow` 是每周期移动的 UV 距离。
 
-*计算双相流向偏移与互补三角权重（伪代码）*
+*// @title: 双相流向采样 | 一相回绕时另一相权重为 1*
 
 ```text
 phase0 = frac(time)
@@ -167,7 +176,7 @@ color = c0*weight0 + c1*weight1
 
 流向图用线性 RG 通道把两个方向编码到 `[0,1]`。解码后乘 `flowStrength` 得到每周期的偏移，再用乘过频率的 `cycleTime` 取相位。
 
-*解码流向图 RG 通道并执行双相三角混合（HLSL 示例）*
+*// @title: 流向图解码与双相混合 | 权重归一化兜底，防浮点误差导致亮度起伏*
 
 ```hlsl
 float4 SampleDualPhaseFlow(
@@ -201,6 +210,11 @@ float4 SampleDualPhaseFlow(
 
 ## 相关主题
 
+**试一试**　双相流向采样里把权重换成 `sin` 曲线，画面在周期交替时亮度为什么会忽明忽暗？
+
+> [!question]- 展开看推理
+> 两路权重的和必须恒为 1，才能保证换相时画面幅度不跳。正弦权重在相位 0.25 与 0.75 附近会出现和不为 1 的区间，等价于整体亮度被调制。用纯白贴图替换原纹理，若亮度仍在起伏，就能确认问题出在权重而不是纹理本身。
+
 **接着读**　[[10_VFX与模拟/溶解材质|溶解材质]]　·　[[00_知识库说明/知识地图#火焰、烟雾与粒子|回到专题自测]]
 
 - [[06_纹理技术/纹理图集|纹理图集]]
@@ -213,3 +227,6 @@ float4 SampleDualPhaseFlow(
 ## 参考资料
 
 - [Microsoft：frac](https://learn.microsoft.com/en-us/windows/win32/direct3dhlsl/dx-graphics-hlsl-frac)：周期小数部分；正文双相流权重与回绕连续性为独立推导。
+- [Microsoft：SampleGrad](https://learn.microsoft.com/en-us/windows/win32/direct3dhlsl/dx-graphics-hlsl-sampler-sg)：显式导数采样，用于规避极坐标角度接缝触发高级 Mip。
+- [Valve：Improved Alpha-Tested Magnification for Vector Textures and Special Effects (SIGGRAPH 2007)](https://steamcdn-a.akamaihd.net/apps/valve/2007/SIGGRAPH2007_AlphaTestedMagnification.pdf)：显式求导与屏幕导数插值在动画纹理中的推广用法。
+- [后处理框架、Volume 混合与 Bloom/Tonemapping](https://zhuanlan.zhihu.com/p/2069546841197241168)：动画纹理与后处理链路的采样约定。

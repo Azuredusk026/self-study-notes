@@ -2,11 +2,20 @@
 
 *[[00_知识库说明/知识地图#在引擎中加入效果|在引擎中加入效果专题]]　·　入门读 [[22_渲染引擎实现/引擎渲染扩展导读|引擎渲染扩展导读]]*
 
-Unity 里的一帧可以由多台相机共同画成。主相机先画场景，另一台相机叠上武器或界面，编辑器还可能单独绘制场景视图。给管线加一个全屏效果，就要先确定它属于其中哪一步。
+Unity 里的一帧可以由多台相机共同画成。主相机先画场景，另一台相机叠上武器或界面，编辑器还可能单独绘制场景视图。给管线加一个全屏效果，就要先确定它属于其中哪一步。URP 的相机堆栈、Renderer Feature 与 Render Graph 三层结构把这件本该清楚的事拆成了三个独立的决策点，走错任何一层，效果不是重复执行一次，就是被后处理覆盖。
+
+为后文统一用词，先把三层分开：**相机**（Camera）决定这一帧有哪些视图、每个视图用哪套参数；**渲染器**（Renderer）决定每个视图依次要跑哪些阶段，以及各阶段需要哪些输入；**通道**（Pass）决定某一步具体读什么写什么。下文以 Unity 6.0（6000.0）和 URP 17 为版本前提，查看源码时用项目锁定的包版本定位相应实现。
 
 在 URP 的**相机堆栈**里，Base 和 Overlay 都可能是游戏相机。只按相机类型筛选，同一个 Renderer Feature 就可能为两台相机各加入一次通道。若效果只该作用于场景，就要进一步按相机角色筛选。
 
-下面用 Unity 6.0（6000.0）和 URP 17 说明相机如何取得渲染器。查看源码时，用项目锁定的包版本定位相应实现。
+顺着实现往下推，会让"编辑器里能看到、真机上却不对"的四个关节是：
+
+1. **可见不等于被绘制**：`Cull` 只完成视锥与遮挡剔除，是否真的进绘制列表还由 Layer Mask、Render Queue 与 LightMode 标签共同决定。
+2. **颜色输入还没被生产**：前向和延迟路径产生深度、颜色和法线的时间不同，`ConfigureInput` 声明需求后，渲染器才可能触发预通道或拷贝。
+3. **注入时机决定颜色含义**：同一请求放在后处理之前和之后，0.5 这个数值代表的亮度完全不同。
+4. **有效视口比分配尺寸小**：动态分辨率下 RTHandle 宽度 1920 而只写了前 1536 列，横向 UV 扫到 1 就会把未写入的填充列采样进来。
+
+下面从资产与相机渲染的整体链路开始。
 
 ## 资产与相机渲染
 
@@ -46,6 +55,7 @@ flowchart TD
 *根据相机参数剔除不可见对象（C# 片段）*
 
 ```csharp
+// @title: 视锥剔除入口 | 取得剔除结果并设置相机属性
 using UnityEngine;
 using UnityEngine.Rendering;
 
@@ -67,6 +77,7 @@ static void RenderOpaqueSubset(ScriptableRenderContext context, Camera camera,
 *筛选着色器通道与可绘制对象（C# 片段）*
 
 ```csharp
+// @title: 组装绘制列表 | LightMode + 队列区间 + 图层掩码三重过滤
     var drawingSettings   = new DrawingSettings(new ShaderTagId("UniversalForward"), sortingSettings);
     var filteringSettings = new FilteringSettings(RenderQueueRange.opaque, layerMask, renderingLayerMask);
 
@@ -117,6 +128,7 @@ Built-in 通过 Camera Event 与 CommandBuffer 等入口组织相机工作，`On
 *声明不透明阶段所需的颜色和深度（C# 片段）*
 
 ```csharp
+// @title: 声明颜色/深度需求 | 让渲染器在消费前产出可采样目标
 using UnityEngine;
 using UnityEngine.Rendering;
 using UnityEngine.Rendering.RenderGraphModule;
@@ -137,6 +149,7 @@ class OpaqueColorContractPass : ScriptableRenderPass
 *校验当前相机的颜色纹理（C# 片段）*
 
 ```csharp
+// @title: 记录期核对输入契约 | 后缓冲或未产出时直接早退
     public override void RecordRenderGraph(RenderGraph graph, ContextContainer frameData)
     {
         var camData = frameData.Get<UniversalCameraData>();
@@ -179,6 +192,7 @@ Base/Overlay、反射、预览和 Scene View 相机可能重复触发 feature。
 *将 XR 颜色采样限制在有效视口内（HLSL 片段）*
 
 ```hlsl
+// @title: 有效视口内收钳位 | 避免未写入填充列被双线性采样渗入
 #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Core.hlsl"
 #include "Packages/com.unity.render-pipelines.core/Runtime/Utilities/Blit.hlsl"
 
@@ -220,6 +234,11 @@ half4 FragSampleActiveViewport(Varyings input) : SV_Target
 
 Development 构建用于定位，发布配置用于最终成本测量。记录包版本、图形 API、设备、画质和捕获日期。
 
+**试一试**　动态分辨率把宽度降到 1536，但 RTHandle 仍按 1920 分配，为什么直接把 UV 从 0 扫到 1 会出现右边缘脏边？
+
+> [!question]- 展开看推理
+> 右侧 384 列没有被写入，双线性采样在 0.8 附近会同时取到有效列 1535 和无效列 1536 的中点值，需要把采样范围钳到有效视口并再内收半个纹素。
+
 ## 相关主题
 
 **接着读**　[[22_渲染引擎实现/URP Render Graph自定义Pass|URP 渲染图的自定义通道]]　·　[[00_知识库说明/知识地图#在引擎中加入效果|回到专题自测]]
@@ -235,3 +254,4 @@ Development 构建用于定位，发布配置用于最终成本测量。记录�
 - [Unity ScriptableRenderContext](https://docs.unity3d.com/6000.0/Documentation/ScriptReference/Rendering.ScriptableRenderContext.html)。
 - [Unity 6000.0 Render Graph通道声明](https://docs.unity3d.com/6000.0/Documentation/Manual/urp/render-graph-write-render-pass.html)，`UseTexture`、`SetRenderAttachment`与执行回调。
 - Unity Graphics 包源码，`UniversalRenderPipeline.cs`、`UniversalRenderer.cs`、`ScriptableRenderer.cs`。
+- [Unity 6 URP Render Graph](https://docs.unity3d.com/6000.0/Documentation/Manual/urp/render-graph.html)　记录与执行模型、相机资源的交接方式。

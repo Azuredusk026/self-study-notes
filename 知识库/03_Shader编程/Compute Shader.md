@@ -2,9 +2,19 @@
 
 *[[00_知识库说明/知识地图#GPU 并行计算|专题与自测 · GPU 并行计算]]*
 
-要把一张图片缩小，先得让许多像素各自读取一小块原图。要找出整张图最亮的地方，这些像素又得把各自找到的亮度合起来。GPU 怎样把工作分出去，又怎样让不同线程交换结果？
+要把一张图片缩小，先得让许多像素各自读取一小块原图。要找出整张图最亮的地方，这些像素又得把各自找到的亮度合起来。GPU 怎样把工作分出去，又怎样让不同线程交换结果？在传统光栅管线里，这一切都得由"顶点—三角形—片元"的固定流程牵着走；一旦想把工作摊到任意大小的二维网格上、并且让线程之间直接交换中间结果，光栅化就不再合适了。
 
-**计算着色器**（Compute Shader）让程序直接指定要启动多少组线程。每个线程根据自己的编号找到负责的数据。同组线程可以共享一块内存，跨组合作则要安排好结果的写入和读取顺序。先从最简单的图像复制开始。
+**计算着色器**（Compute Shader）让程序直接指定要启动多少组线程。每个线程根据自己的编号找到负责的数据。同组线程可以共享一块内存，跨组合作则要安排好结果的写入和读取顺序。它脱离了固定光栅管线：没有顶点输入、没有图元装配、没有光栅化，只有一个由 `Dispatch` 定尺寸的三维线程网格，以及组内共享内存和组屏障这套协作工具。先从最简单的图像复制开始。
+
+先把三层层级定清楚，后文所有名字都按它来：**线程**（Thread）是独立执行单元；**线程组**（Thread Group）是 `Dispatch` 的最小提交单位，尺寸由 `[numthreads(x,y,z)]` 在编译期固定、运行时改不了，组内可共享 `groupshared` 内存并参与组屏障；**硬件执行批次**（Wave/Warp，DirectX 称 Wave、NVIDIA 称 Warp、AMD 文档也用 Wavefront）是真正一起发射指令的一层，宽度可能是 32、64 或其他值，一个线程组可以横跨多个 Wave。三者不是同一件事，混淆它们会算错索引、算错同步、也算错性能模型。
+
+顺着"派发—取数—协作—同步"这条路径，全文依次拆解五个环节：
+
+1. **17×9 的图派发 3×2 组之后，153 个线程里有 384 个**：越界线程必须判掉，`SV_GroupIndex` 与 `SV_DispatchThreadID` 混用则会让不同组写同一批像素。
+2. **边界那一项要的是邻居不是零**：组内右邻与跨组的 halo 怎么补，为什么越界线程在有屏障的内核里仍要走到 `GroupMemoryBarrierWithGroupSync()`。
+3. **预览图平均出来是 1/45 而不是 1/153**：输出代表的面积不均是怎样被一个全局总和 + 一次除法修正的。
+4. **多个线程往同一个数组追加**：原子加只保证位置不冲突，不保证输入顺序，组内聚合申请与全局原子各自的取舍。
+5. **组大小从 64 改成 128 之后可能更慢**：Wave 宽度、占用率、访存合并与寄存器溢出共同决定了速度，而不是线程数本身。
 
 ## Dispatch 和线程索引
 
@@ -42,6 +52,7 @@ $$
 例如要复制 17×9 的图像，每组 8×8 个线程，需要 3×2 组。实际启动 384 个线程，其中 153 个有对应像素。这个内核没有组内同步，越界线程可以直接退出。
 
 ```hlsl
+// @title: 逐像素复制内核 | 8×8 组，越界直接返回
 Texture2D<float4> InputTexture : register(t0);
 RWTexture2D<float4> OutputTexture : register(u0);
 
@@ -65,6 +76,7 @@ void CopyKernel(uint3 id : SV_DispatchThreadID)
 CPU 分别对宽高向上取整，传给 `Dispatch` 的是组数。
 
 ```cpp
+// @title: 商与余数上取整 | 避免 width + 7 的整数溢出
 // 采用商与余数做上取整，避免 width + 7 整数溢出
 uint groupsX = width / 8 + (width % 8 != 0);
 uint groupsY = height / 8 + (height % 8 != 0);
@@ -98,6 +110,7 @@ commandList.Dispatch(groupsX, groupsY, 1);
 若要跨越分组边界连续滤波，组末线程还需要下一组的第一项。各组执行顺序不固定，一个组也不能读另一个组的共享内存。解决办法是让每组从全局数组额外读一个右邻元素。
 
 ```hlsl
+// @title: 组内 Tile + 跨组 Halo | 末线程多读一个右邻，全员先过屏障再写回
 StructuredBuffer<float>   InputData  : register(t0);
 RWStructuredBuffer<float> OutputData : register(u0);
 cbuffer FilterParams : register(b0) { uint ElementCount; uint3 _FilterPad; };
@@ -135,7 +148,7 @@ void AverageWithHalo(uint3 gid : SV_GroupID, uint lane : SV_GroupIndex)
               └──取平均──┘
 ```
 
-第 1 组线程 1 算得全局下标 65，`min(65,64)` 使它读入末元素。线程 0 越过屏障后才能用这个值算出 $(64+64)/2=64$。若把越界线程的输入填零，会得到 32。零适用于求和，这里要按“复制边缘”补齐。空数组可以由调用端跳过派发，输入和输出要用不同缓冲，防止另一组提前改写正在读取的值。
+第 1 组线程 1 算得全局下标 65，`min(65,64)` 使它读入末元素。线程 0 越过屏障后才能用这个值算出 $(64+64)/2=64$。若把越界线程的输入填零，会得到 32。零适用于求和，这里要按"复制边缘"补齐。空数组可以由调用端跳过派发，输入和输出要用不同缓冲，防止另一组提前改写正在读取的值。
 
 碰到别的算法，先问补进去的值会不会改变答案。[归约例程](../examples/revision/shader_models.py)的 `blocked_minmax` 把同一批数据分成两份，求最小时补正无穷，求最大时补负无穷。把第 65 项改为 −3，其余 64 项都改为 −5。用零补齐会凭空冒出最大值 0，补负无穷才能留下 −3。
 
@@ -146,6 +159,7 @@ void AverageWithHalo(uint3 gid : SV_GroupID, uint lane : SV_GroupIndex)
 下面先在组内分配位置，每个非空组只向全局计数器申请一次连续空间。调用前将 `DrawArgs` 偏移 4 字节处的实例数清零，输出数组至少能容纳全部候选。`IsInstanceVisible` 要先排除超出实例数的索引。
 
 ```hlsl
+// @title: 组内聚合后全局原子追加 | 每组只向全局计数器申请一次
 RWStructuredBuffer<uint> VisibleInstances : register(u0);
 RWByteAddressBuffer DrawArgs : register(u1); // [0]=IndexCount, [4]=InstanceCount
 groupshared uint s_GroupCount;
@@ -280,9 +294,16 @@ Wave Intrinsic 可以直接做 Lane 间求和、投票、广播和前缀操作�
 - [[03_Shader编程/GPU归约与前缀和|GPU归约与前缀和]]
 - [[03_Shader编程/GPU异步回读|GPU异步回读]]
 
+**试一试**　`ElementCount=65`、组大小 64 的内核里，第 1 组的线程 1 越界了，它为什么不能直接 `return`？
+
+> [!question]- 展开看推理
+> 因为组内有 `GroupMemoryBarrierWithGroupSync()`，要求全组线程一致到达。越界线程提前退出会让屏障只有部分线程参与，行为未定义。正确写法是参与同步、跳过共享内存与输出的读写，最后再统一退出。
+
 ## 参考资料
 
 - [Microsoft GroupMemoryBarrierWithGroupSync](https://learn.microsoft.com/en-us/windows/win32/direct3dhlsl/groupmemorybarrierwithgroupsync)
 - [CUDA Best Practices 13.4 §11.1](https://docs.nvidia.com/cuda/cuda-c-best-practices-guide/index.html#occupancy)
 - [Microsoft：Typed UAV loads](https://learn.microsoft.com/en-us/windows/win32/direct3d12/typed-unordered-access-view-loads)，按格式查询 UAV 读取支持。
 - [Microsoft：Resource barriers](https://learn.microsoft.com/en-us/windows/win32/direct3d12/using-resource-barriers-to-synchronize-resource-states-in-direct3d-12)，Read/write resource state restrictions 小节规定读写状态与只读状态的组合限制。
+- [在Compute Shader上手搓一个Reduce算子](https://zhuanlan.zhihu.com/p/1886373627806605933) 用可运行的内核演示线程组协作与 Occupancy 取舍。
+- [Microsoft HLSL Wave Intrinsics](https://learn.microsoft.com/en-us/windows/win32/direct3dhlsl/hlsl-shader-model-6-0-features-for-direct3d-12) 说明 Wave 级内建的适用范围与 Shader Model 约束。

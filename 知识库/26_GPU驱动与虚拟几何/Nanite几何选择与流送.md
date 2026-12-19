@@ -2,9 +2,15 @@
 
 *[[00_知识库说明/知识地图#网格与远景细节|网格与远景细节专题]]　·　入门读 [[08_几何与网格/网格数据与GPU访问|网格数据与 GPU 访问]]*
 
-远看一面石墙，只要轮廓和大的凹凸正确，刻出每一道石缝的三角形就几乎不会改变画面。走到墙边，同一道缝会占据许多像素。若整面墙一起切换细节等级，镜头旁边的一小块就可能让远处也画出大量细节。
+高模资产一旦真的拿到运行时，就碰到一个两难：整块资产只能按一个精度画。远看一面石墙，只要轮廓和大的凹凸正确，刻出每一道石缝的三角形就几乎不会改变画面。走到墙边，同一道缝会占据许多像素。若整面墙一起切换细节等级，镜头旁边的一小块就可能让远处也画出大量细节。
 
-Nanite 是 Unreal 的**虚拟化几何系统**。它预先把高密度网格分成小块，称为簇（Cluster），再为同一片表面准备不同精度的表示。运行时依据视图选择要画的簇，细节数据按页载入。[[26_GPU驱动与虚拟几何/GPU-Driven Rendering|GPU-Driven Rendering]] 介绍 GPU 如何筛选可见几何并生成绘制工作。
+Nanite 是 Unreal 的**虚拟化几何系统**。它预先把高密度网格分成小块，称为簇（Cluster），再为同一片表面准备不同精度的表示。运行时依据视图选择要画的簇，细节数据按页载入。[[26_GPU驱动与虚拟几何/GPU-Driven Rendering|GPU-Driven Rendering]] 介绍 GPU 如何筛选可见几何并生成绘制工作。为了让后面的数字能互相比对，先约定度量：误差与包围体一律在物体空间以米记录，屏幕误差统一按像素计；投影近似式沿用竖直视场角 90°、视口高 1080 px；下面所有"帧 1／帧 2／帧 3"都指同一机位的连续三帧。顺着一次挂墙近看的过程，会依次出现五个问题：
+
+1. **简化后的两块石头沿共享边裂开**：簇边界被锁死，远处反而留着大量本可删除的三角形。
+2. **父级被判为足够精细，子层却还要求细分**：父子误差沿层级不单调，切面出现空洞或重叠。
+3. **近处需要细簇，但那一页还没装进来**：只能退回粗层并回退父级，否则画面缺一块。
+4. **粗层和细层同时被画出来**：替换以"整组页面"为单位，组内缺一页就不能替换。
+5. **微三角形在硬件光栅器上大量浪费**：按投影尺寸分流到 Compute 软件光栅化，并用 64 位原子写同时更新深度与图元号。
 
 ## Nanite的几何预算
 
@@ -32,11 +38,14 @@ Nanite 是 Unreal 的**虚拟化几何系统**。它预先把高密度网格分�
 
 ### 向父级传递误差和包围范围
 
+层级建起来后，父节点必须忠实地覆盖子节点，否则运行时判断会互相打架。
+
 父级包围球必须包住所有子球，父级记录的简化误差也要大于或等于子级误差。否则父级可能被判为足够精细，细层却仍要求继续细分。下面的 C++ 示例在物体空间计算，两种长度都用米表示。
 
 *定义簇组节点并处理空子节点集合（C++ 片段）*
 
 ```cpp
+// @title: 簇组节点 | 物体空间记录包围球、误差上界与页面索引
 struct Vec3 { float x, y, z; };
 
 struct alignas(16) ClusterDagNode {
@@ -81,6 +90,8 @@ void FinalizeGroupParentBoundsAndError(
 
 ## 屏幕误差与层级切面
 
+层级对了，接下来决定"画到哪一层"。这是整个系统里最容易被近似式坑到的一步。
+
 ### 估算投影误差
 
 每个节点记录简化误差和包围范围。对透视相机，一个便于理解的近似是`errorPixels ≈ errorWorld * H / (2*z*tan(fovY/2))`，`H`为像素高度，`z`为沿相机前向轴测得的正视空间深度，`fovY`为竖直视场角。这个公式假定误差相对距离很小。保守实现要用误差包围体、最近距离与近裁剪条件，不能仅用中心点距离作为保证。
@@ -109,6 +120,8 @@ void FinalizeGroupParentBoundsAndError(
 
 ## Nanite剔除与光栅化
 
+选层决定"画多细"，剔除决定"画哪些簇"，光栅化路径决定"用什么画"。三者串在同一条管线上。
+
 ### 排除不可见的簇
 
 运行时先用层级包围体减少需要检查的簇，再做实例与簇的视锥、背面和遮挡剔除。
@@ -124,6 +137,7 @@ void FinalizeGroupParentBoundsAndError(
 *按屏幕跨度选择光栅路径并排除退化三角形（HLSL 片段）*
 
 ```hlsl
+// @title: 光栅路径分流 | 屏幕跨度不超过阈值就走软件光栅化
 RWTexture2D<uint64_t> gVisDepthBuffer; // 高32位 Reverse-Z 深度，低32位可见性载荷
 
 bool ShouldUseSoftwareRaster(float2 v0, float2 v1, float2 v2, float swMaxSpanPx)
@@ -163,6 +177,8 @@ void SoftwareRasterWriteTri(
 ```
 
 ## 页面流送与虚拟化
+
+到这里，选层、剔除、光栅化都是纯计算；真正的困难在于数据不一定在手边。
 
 ### 调度页面请求
 
@@ -210,6 +226,7 @@ GPU 反馈的每条请求包含页号 `pageId` 和由屏幕误差决定的优先
 *合并同页请求并保留最高优先级（C++ 片段）*
 
 ```cpp
+// @title: 请求去重与优先级刷新 | 同页多视图按最大优先级合并
 struct PageState {
     uint32_t parentPageId;     // 根页无父页依赖时记为 UINT32_MAX
     uint64_t lastTouchedFrame;
@@ -238,6 +255,7 @@ void SubmitOrRefreshPageRequest(
 *检查父页并更新整组就绪状态（C++ 片段）*
 
 ```cpp
+// @title: 安装页面并刷新组就绪位 | 父页未驻留时拒绝安装子页
 bool TryInstallPageAndUpdateGroup(
     std::vector<PageState>& pages, ClusterGroupResidency& group, uint32_t pageId)
 {
@@ -280,6 +298,7 @@ draw, request = select_cut(nodes, 'R', set(nodes) - {'B'}, 1)
 *按屏幕误差和驻留状态选择绘制节点（伪代码）*
 
 ```text
+// @title: 层级切面选择 | 缺页时保留粗层回退，绝不省略表面
 Select(node, view):
     if ConservativelyInvisible(node.bounds, view): return
     error = ProjectError(node.error, node.bounds, view)
@@ -301,6 +320,7 @@ Select(node, view):
 *用包围球最近深度估计像素误差（C++ 片段）*
 
 ```cpp
+// @title: 保守像素误差 | 用包围球最近深度，避免用球心低估近处误差
 struct ClusterCutInput {
     float clusterErrorWS, parentErrorWS;
     float boundCenterZ, boundRadiusWS;
@@ -324,6 +344,7 @@ float ProjectErrorPixelsConservative(
 *比较两级误差并决定绘制或继续细分（C++ 片段）*
 
 ```cpp
+// @title: 切面决策 | 父级已达标就跳过，子级未齐就回退父级并请求缺页
 CutDecision EvaluateClusterCut(
     const ClusterCutInput& n, float nearZ,
     float viewportHeightPx, float tanHalfFovY, float thresholdPx)
@@ -341,6 +362,8 @@ CutDecision EvaluateClusterCut(
 ```
 
 ## 材质、透明与动态几何
+
+数据与层级都安排好了，最后要交代这套系统画不了什么。
 
 高密度可见性管线对不透明/Masked 几何最自然。透明排序、像素深度偏移、任意顶点位移和复杂变形会破坏预计算包围体、层级与可见性假设。
 
@@ -367,6 +390,7 @@ UE5.4文档的Materials节支持Opaque与Masked，并规定不支持的混合类
 *定义光栅化计数器和缺页请求队列（HLSL 片段）*
 
 ```hlsl
+// @title: 诊断计数器 | 分开统计光栅分流、缺页回退与请求溢出
 struct NaniteDiagStats {
     uint traversedNodes;    // 层级遍历访问节点总数
     uint culledClusters;    // 视锥、背面锥与 Hi-Z 拒绝簇数
@@ -386,6 +410,7 @@ RWStructuredBuffer<uint>            gPageRequestQueue;
 *统计光栅分流、缺页回退与请求溢出（HLSL 片段）*
 
 ```hlsl
+// @title: 记录簇结局 | 回退时申请请求槽位，超容量另计一次溢出
 void RecordClusterOutcome(bool useSwRaster, bool isFallback, uint missingPageId, uint reqCap)
 {
     if (useSwRaster) InterlockedAdd(gDiagStats[0].swRasterClusters, 1u);
@@ -429,3 +454,5 @@ void RecordClusterOutcome(bool useSwRaster, bool isFallback, uint missingPageId,
 
 - Brian Karis、Rune Stubbe、Graham Wihlidal，[Nanite: A Deep Dive](https://advances.realtimerendering.com/s2021/Karis_Nanite_SIGGRAPH_Advances_2021_final.pdf)，SIGGRAPH 2021。PDF第30页流送切面，第34—35页交替组边界，第65—70页单调误差与局部LOD选择，第122—127页组完整性与请求，第129、138、140页双表示、GPU转码和父页引用。
 - Epic Games，[UE5.4 Nanite Virtualized Geometry](https://dev.epicgames.com/documentation/en-us/unreal-engine/nanite-virtualized-geometry-in-unreal-engine?application_version=5.4)，Supported Features、Nanite Stats Command、Controlling Nanite Streaming Pool Size。
+- [UE5渲染技术简介：Nanite篇](https://zhuanlan.zhihu.com/p/382687738)：簇层级、切面选择与虚拟化几何的中文梳理。
+- [从零开始的 GPU Driven 管线——GPU Culling篇](https://zhuanlan.zhihu.com/p/2047974403409983425)：簇剔除与间接绘制的实现细节，可与本文的层级遍历对照。

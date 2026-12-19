@@ -2,9 +2,16 @@
 
 *[[00_知识库说明/知识地图#语言与跨模块调用|语言与跨模块调用专题]]　·　入门读 [[16_编程与数据结构/C++工程边界|C++ 工程边界]]*
 
-C# 从源代码到运行中的对象要经过编译、程序集加载和执行。编辑器能通过反射找到某个类型，打包时的代码裁剪却可能删除它。反过来，场景里已经看不到的对象，也可能因为订阅了事件而一直占用内存。
+在 Unity 或编辑器工具链里，C# 源代码到真正跑起来的对象中间隔着一整条流水线：编译成程序集与中间语言，由运行时 JIT 或提前编译成机器码，再由垃圾回收器管理对象的生死。这条流水线上有两类完全相反的故障让人焦头烂额——编辑器里用反射能查到的类型，打完包却被代码裁剪删掉了；反过来，场景里早就看不见的对象，因为挂了事件订阅而一直留在堆上不释放。两者都表现为"代码没错但行为不对"，只能靠理解运行时模型来定位。
 
-排查这两类问题要追踪不同的引用。构建期间，工具根据可见的调用关系和保留规则判断哪些代码会用到。运行期间，垃圾回收器从仍可访问的对象出发，沿引用寻找存活对象。
+下面的讨论统一约定：语义以 .NET 运行时（CLR）为准，Unity 侧差异单独标出；示例要求 .NET 7 及以上，Unity 的 Mono / IL2CPP 是否支持某个 API 要按目标构建实测。术语上把堆分配对象叫**托管对象**，把 `struct` 这类直接内联在栈或数组里的叫**值类型**。代码片段围绕一个具体场景：配置表里三种处理器，最后一种靠字符串反射创建。
+
+沿着"类型在哪儿被找到、对象在哪儿被分配、资源在哪儿被释放"这条线，全文要解决四个具体问题：
+
+1. **反射可达的代码为什么会被裁掉**：构建期靠哪些保留规则决定类型的留存，AOT 对环境又加了哪些额外限制？
+2. **`struct` 为什么改不动**：从列表里取出来的那份值是副本，赋值后原元素为什么没变，什么时候必须用 `ref`？
+3. **装箱和 GC 压力从哪儿来**：隐式装箱藏在哪些调用路径里，热循环里的分配怎样把 GC 尖峰抬起来？
+4. **明确要释放的资源怎么才释放得掉**：`IDisposable` 与终结器的分工，`async` 状态机在等待期间持有什么，流的所有权该覆盖到哪一刻？
 
 ## 编译与程序集
 
@@ -37,7 +44,7 @@ Unity 程序集定义（Assembly Definition）固定一组源码的编译与依�
 
 `class` 是引用类型，变量保存对象引用。`struct` 是值类型，赋值和传参可能复制。
 
-大结构体频繁复制会产生 CPU 成本。可变结构体也容易出现“修改了副本”的错误。小型、不可变、表达单值的数据更适合结构体。
+大结构体频繁复制会产生 CPU 成本。可变结构体也容易出现"修改了副本"的错误。小型、不可变、表达单值的数据更适合结构体。
 
 ### 装箱与拆箱的类型检查
 
@@ -51,11 +58,12 @@ Unity 程序集定义（Assembly Definition）固定一组源码的编译与依�
 
 执行`list[0] = copy`才变成 0。反之列表存类实例时，两变量指向同一实例，修改字段可见于另一引用。判断错误先画出两份值还是两个指向同一对象的引用。装箱则把值复制进一个独立托管对象，随后修改原值仅作用于原变量，已装箱副本保持旧值。
 
-检查这两类错误时先追踪“哪一份数据被写入”，再讨论分配成本。
+检查这两类错误时先追踪"哪一份数据被写入"，再讨论分配成本。
 
 再让结构体里同时保存生命值和一个 `List<int>`。初值为 10，列表只含数字 1。把结构体复制到局部变量后，把局部生命值改为 0，再向局部变量的列表添加 2。回看原结构体，生命值仍为 10，列表却有两项。
 
 ```text
+// @title: 浅复制结构体 | 值字段各自独立，引用字段仍指向同一堆对象
 原结构体    hp 10    items ─┐
 局部副本    hp  0    items ─┴─→ 同一个列表 [1, 2]
 ```
@@ -81,6 +89,7 @@ LINQ 提高表达力，但许多操作使用延迟执行、迭代器、委托和
 *按对象标识和代次定义相等性与哈希（C# 片段）*
 
 ```csharp
+// @title: 值类型复合键 | Slot + Gen 双字段定义相等性与哈希
 using System;
 using System.Collections.Generic;
 
@@ -96,11 +105,14 @@ public readonly struct AssetKey : IEquatable<AssetKey>
 }
 ```
 
+注意 `Equals(object? obj)` 这一行：它让 `AssetKey` 在多态比较或放进非泛型集合时也能正确工作，代价是那条路径会装箱。热路径里应优先使用 `EqualityComparer<AssetKey>.Default` 或 `IEquatable<AssetKey>` 的泛型比较，避免走到这个 `object` 重载。
+
 判断两个标识是否相同后，还要区分取出结构体副本和直接引用数组元素这两种更新方式。
 
 *通过数组元素引用更新结构体字段（C# 片段）*
 
 ```csharp
+// @title: ref 局部引用数组槽位 | 写入直接落回原存储，不产生副本
 public struct UnitStats { public int Hp; }
 
 public static class ValueSemanticsDemo
@@ -115,6 +127,8 @@ public static class ValueSemanticsDemo
         where TKey : struct, IEquatable<TKey> => map.TryGetValue(key, out val);
 }
 ```
+
+`ref UnitStats target = ref units[index];` 里第一个 `ref` 声明这个局部是引用，第二个 `ref` 说明右侧取的是"槽位"而不是"值"。`List<T>` 的索引器是方法，返回的是值，所以对 `List<T>` 得用 `CollectionsMarshal.AsSpan` 拿到 `Span<T>` 再取 `ref`——这也是为什么后文会提到 `Span<T>` 在热路径上的价值。
 
 | 语义与机制 | 读写与共享行为 | 分配与 GC 影响 | 典型风险与排查方式 |
 |---|---|---|---|
@@ -159,6 +173,7 @@ flowchart TD
 *打开异步流并准备分块读取缓冲区（C# 片段）*
 
 ```csharp
+// @title: 异步流与分块缓冲 | await using 把释放时机绑到方法退出
 using System;
 using System.IO;
 using System.Threading;
@@ -175,11 +190,14 @@ public static class AsyncConfigReader
         byte[] chunk = new byte[4096];
 ```
 
+这里 `useAsync: true` 让读取真正走操作系统的异步路径，否则 `ReadAsync` 只会在同步 IO 外面套一层 Task。`await using` 与普通 `using` 的区别在于它调的是 `DisposeAsync`，状态机需要在挂起前后都保证释放能被执行。
+
 每次读取都以实际返回的字节数为准。流的所有权要覆盖整个等待过程，直到读完、取消或超出长度上限。
 
 *按字节上限累计读取结果并响应取消（C# 片段）*
 
 ```csharp
+// @title: 有界读取循环 | 每次以实际返回字节数为准，超限直接抛
         while (true)
         {
             int read = await stream.ReadAsync(chunk.AsMemory(), ct).ConfigureAwait(false);
@@ -193,6 +211,8 @@ public static class AsyncConfigReader
 }
 ```
 
+`ConfigureAwait(false)` 表示这次等待不需要回到原来的同步上下文，续体可以落在任意线程池线程上——对配置读取这种不碰 UI 的流程，它减少了一次上下文切换，也避免了在单线程上下文里被阻塞的风险。
+
 ## 读取与确定性释放
 
 `IDisposable` 用于确定性释放文件句柄、原生缓冲、锁等非托管资源。`using`/`using var` 会在作用域结束时调用 `Dispose`。终结器的执行时间由运行时决定，等待终结还会增加 GC 成本。安全封装原生句柄时优先使用 `SafeHandle`。
@@ -202,6 +222,7 @@ C#机制片段使用 IDisposable 宿主，读取失败或正常退出都由 usin
 *读取指定长度的数据并释放文件（C# 片段）*
 
 ```csharp
+// @title: 固定长度读取 | using 保证异常路径也释放流
 // 输入路径指向可读的普通文件。
 // 示例要求读取期间文件内容稳定。
 // 作用域结束时释放流。
@@ -229,6 +250,11 @@ stream.ReadExactly(bytes);
 > [!question]- 展开看推理
 > 其他引用仍能让对象存活，回收时刻也无法据此确定。需要按时关闭的资源应显式释放。
 
+**试一试**　为什么 `ref UnitStats target = ref units[index]` 能改到原元素，而 `List<UnitStats>` 的索引器不行？
+
+> [!question]- 展开看推理
+> 数组索引是语言内建的槽位访问，`ref` 能直接指向那块存储；`List<T>` 的索引器是一个返回 `T` 的方法，返回的是副本，方法调用不可能成为可赋值的引用。要引用语义，就用 `CollectionsMarshal.AsSpan` 拿到 `Span<T>` 再取 `ref`，或者自己暴露 `ref T At(int)`。
+
 [[00_知识库说明/知识地图#语言与跨模块调用|返回专题，选择其他读法]]
 
 - [[16_编程与数据结构/对象生命周期|对象生命周期]]
@@ -242,3 +268,4 @@ stream.ReadExactly(bytes);
 - [Microsoft异步编程场景](https://learn.microsoft.com/en-us/dotnet/csharp/asynchronous-programming/async-scenarios)　状态机、Task、IO与CPU工作区别。
 - [Microsoft Boxing and Unboxing](https://learn.microsoft.com/en-us/dotnet/csharp/programming-guide/types/boxing-and-unboxing)　装箱复制与拆箱类型。
 - [Microsoft Stream.ReadExactly](https://learn.microsoft.com/en-us/dotnet/api/system.io.stream.readexactly)　完整读取与EndOfStreamException。目标运行时需核对API可用性。
+- [Unity ECS 内存分配器原理详解](https://zhuanlan.zhihu.com/p/378810090)　托管与原生内存边界上的分配器设计对照。

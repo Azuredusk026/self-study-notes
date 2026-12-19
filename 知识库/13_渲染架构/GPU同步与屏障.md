@@ -2,9 +2,18 @@
 
 *[[00_知识库说明/知识地图#渲染资源与同步|渲染资源与同步专题]]　·　入门读 [[13_渲染架构/Render Pass与附件|渲染通道与附件]]*
 
-粒子系统先用计算着色器更新位置，再由顶点着色器把粒子画出来。命令写在同一条队列里，流水线的不同阶段仍能重叠。若读取赶在写入完成前发生，画面就可能混入旧位置。
+粒子系统先用计算着色器更新位置，再由顶点着色器把粒子画出来。命令写在同一条队列里，流水线的不同阶段仍能重叠。若读取赶在写入完成前发生，画面就可能混入旧位置。DX12 的显式资源屏障与 Vulkan 的 `synchronization2` 都把这件事交给应用：GPU 不会替你把"计算写完再顶点读"的顺序猜对，写少了是脏数据，写多了是白等。
 
-**屏障**把访问同一份数据的两次操作联系起来。先找出谁写了哪些字节，再查谁会以什么方式读取。执行依赖约束先后，内存依赖让写入结果对指定的读取可见。
+**屏障**把访问同一份数据的两次操作联系起来。先找出谁写了哪些字节，再查谁会以什么方式读取。执行依赖约束先后，内存依赖让写入结果对指定的读取可见。下文把依赖分成两类：**执行依赖**（Execution Dependency）规定两个访问的阶段先后，**内存依赖**（Memory Dependency）在此基础上再让写的结果对指定读取可见；图像布局转换与队列所有权转移属于另一类约束，即使两侧都是只读也仍然需要。
+
+顺着实现往下推，异步计算与跨队列的场景会依次撞上四个关节：
+
+1. **屏障选对阶段却漏了字节范围**：模拟只更新后四项，屏障只覆盖前半段，读到的后半段仍是旧值。
+2. **图像布局转换把旧内容写没了**：`UNDEFINED` 等价于允许丢弃旧内容，历史或部分更新场景下不能这么写；mip 与数组层的子资源范围也容易漏。
+3. **队列之间只建立了顺序，没建立所有权**：semaphore 管 GPU 提交间的先后，独占资源的 release/acquire 和布局转换仍要显式录取。
+4. **异步计算没有把时间藏起来**：等待阶段放早了、提交边界太粗、或者两条队列争抢带宽，都可能让并行后的整帧反而更长。
+
+下面从依赖类型本身开始。
 
 ## GPU访问依赖
 
@@ -32,6 +41,7 @@ Vulkan 的 stage mask 选择相关执行阶段，access mask 选择读写类型�
 *让计算写入对顶点着色器读取可见（C++ 片段）*
 
 ```cpp
+// @title: 写后读屏障 | 计算写阶段 → 顶点读阶段
 VkBufferMemoryBarrier2 barrier{};
 barrier.sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2;
 barrier.srcStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
@@ -65,6 +75,7 @@ vkCmdPipelineBarrier2(commandBuffer, &dependency);
 *根据内容保留需求填写图像源状态（C++ 片段）*
 
 ```cpp
+// @title: 颜色附件转采样布局 | 丢弃旧内容才允许写 UNDEFINED
 void TransitionColorAttachmentToSampled(VkCommandBuffer cmd, VkImage image,
                                         uint32_t baseMip, uint32_t mipCount,
                                         uint32_t baseLayer, uint32_t layerCount,
@@ -86,6 +97,7 @@ void TransitionColorAttachmentToSampled(VkCommandBuffer cmd, VkImage image,
 *设置只读布局并提交图像屏障（C++ 片段）*
 
 ```cpp
+// @title: 子资源范围与布局提交 | mip/层范围必须覆盖采样访问
     imgBarrier.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
     imgBarrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
     imgBarrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
@@ -101,6 +113,8 @@ void TransitionColorAttachmentToSampled(VkCommandBuffer cmd, VkImage image,
     vkCmdPipelineBarrier2(cmd, &dep);
 }
 ```
+
+同队列内的依赖清楚了，再往外一层就是队列与宿主之间的交接。
 
 ## 提交与队列
 
@@ -144,6 +158,7 @@ Vulkan 独占资源跨 queue family 使用时，通常还需要匹配的 release
 *提交计算命令并发出时间线信号（C++ 片段）*
 
 ```cpp
+// @title: 计算队列发信号 | 信号值附带 COMPUTE_SHADER 阶段
 VkResult SubmitComputeThenGraphics(VkQueue computeQueue, VkCommandBuffer computeCmd,
                                    VkQueue graphicsQueue, VkCommandBuffer graphicsCmd,
                                    VkSemaphore timelineSem, uint64_t computeDoneVal,
@@ -170,6 +185,7 @@ VkResult SubmitComputeThenGraphics(VkQueue computeQueue, VkCommandBuffer compute
 *让图形提交在读取前等待计算结果（C++ 片段）*
 
 ```cpp
+// @title: 图形队列等信号 | 等待阶段精确限定到顶点着色器
     VkSemaphoreSubmitInfo gfxWait = computeSignal;
     gfxWait.stageMask = VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT;
     VkSemaphoreSubmitInfo gfxSignal = computeSignal;
@@ -198,6 +214,7 @@ VkResult SubmitComputeThenGraphics(VkQueue computeQueue, VkCommandBuffer compute
 *确定缓冲传输两端的访问阶段（C++ 片段）*
 
 ```cpp
+// @title: 传输两端的目的阶段 | 顶点读 + 间接参数读同时覆盖
 void RecordExclusiveBufferTransfer(VkCommandBuffer computeCmd, VkCommandBuffer graphicsCmd,
                                    VkBuffer buffer, VkDeviceSize offset, VkDeviceSize size,
                                    uint32_t computeFamily, uint32_t graphicsFamily)
@@ -219,6 +236,7 @@ void RecordExclusiveBufferTransfer(VkCommandBuffer computeCmd, VkCommandBuffer g
 *记录同队列屏障或配对的所有权转移（C++ 片段）*
 
 ```cpp
+// @title: 所有权转移 | 同族退化为单屏障，跨族在两端配对录取
     VkBufferMemoryBarrier2 b{ VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2 };
     b.srcStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
     b.srcAccessMask = VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
@@ -247,6 +265,11 @@ void RecordExclusiveBufferTransfer(VkCommandBuffer computeCmd, VkCommandBuffer g
 
 若串行执行能消除闪烁，逐项恢复并行。先保留完整资源范围，再收窄到更新区间，最后调整等待阶段。哪一步让旧帧标记重新出现，就从对应的范围或依赖查起。
 
+**试一试**　计算写完粒子位置，顶点着色器要读，屏障的源阶段和目标阶段该怎么填？
+
+> [!question]- 展开看推理
+> 源阶段选 `COMPUTE_SHADER` 加存储写访问，目标阶段选 `VERTEX_SHADER` 加存储读访问；如果同一个缓冲还存放间接绘制参数，目标阶段必须一并覆盖 `DRAW_INDIRECT` 与间接命令读访问。
+
 ## 相关主题
 
 **接着读**　[[13_渲染架构/Render Graph|Render Graph]]　·　[[00_知识库说明/知识地图#渲染资源与同步|回到专题自测]]
@@ -260,3 +283,4 @@ void RecordExclusiveBufferTransfer(VkCommandBuffer computeCmd, VkCommandBuffer g
 - [Vulkan Synchronization](https://docs.vulkan.org/spec/latest/chapters/synchronization.html)，执行、内存、semaphore 与 fence。
 - [Khronos Synchronization Examples](https://github.com/KhronosGroup/Vulkan-Docs/wiki/Synchronization-Examples)，实际访问的屏障对应。
 - [D3D12 Resource Barriers](https://learn.microsoft.com/en-us/windows/win32/direct3d12/using-resource-barriers-to-synchronize-resource-states-in-direct3d-12)。
+- [理解 FrameGraph](https://zhuanlan.zhihu.com/p/639001043)　由读写声明自动推导屏障与资源状态的思路。

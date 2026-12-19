@@ -2,9 +2,19 @@
 
 *[[00_知识库说明/知识地图#界面与文字|专题与自测 · 界面与文字]]*
 
-滚动背包列表后，按钮只露出上半截，点下面被遮住的区域却仍能选中物品。绘制用了父容器的裁剪范围，输入还在按按钮的完整矩形判断，两者看到的界面就不同了。
+滚动背包列表后，按钮只露出上半截，点下面被遮住的区域却仍能选中物品。绘制用了父容器的裁剪范围，输入还在按按钮的完整矩形判断，两者看到的界面就不同了。这类"看着点不到、摸着却选中"的错位，几乎全出在同一份 UI 数据会被三套系统各取一份：布局算一遍、输入判一遍、渲染再合一遍批。任何一方偷偷换了个矩形，界面就会自相矛盾。
+
+约定：坐标默认是**布局单位**（Layout Unit），带 `dpiScale` 之后才是物理帧缓冲像素；矩形一律用左闭右开区间 `[L, T, R, B)` 表示；绘制命令按画家顺序（Painter's Order）生成，合批只能在不改变这个顺序的前提下进行。三套系统共用同一份布局结果与有效裁剪区，不允许各自再算一遍。
 
 控件树先算布局和可见区域。输入系统用它判断点击，渲染器用它生成绘制命令，再按显示顺序合并相邻批次。滚动时只要更新受影响的布局、裁剪和网格，静态控件仍可复用。
+
+顺着"点一下"这条路径往下走，会依次遇到五个让界面穿帮的问题：
+
+1. **文字多排一行，下面所有行的按钮都错位了**：按钮画在哪里、点在哪里，这两个答案能不能来自同一次计算？
+2. **边框被压扁时四边形翻面**：九宫格的目标宽度小于两侧边框之和，中心段该拉伸还是该收缩？
+3. **被裁掉的控件还在响应点击**：Scissor 挡住的是像素，不是命中测试。两者怎样共用同一个交集？
+4. **A、B、A 三条命令被合成一批**：两条 A 共用同一张纹理，中间那个 B 被跨过去，重叠处颜色就错了。
+5. **16 位索引爆了、DPI 又缩放了两次**：索引叠加基址怎么算，布局单位到物理像素的转换该在哪一层做一次？
 
 ## 控件树与绘制列表
 
@@ -22,7 +32,7 @@
 
 在上层纸开一个窗口，纵向从 20 到 100，露出下面的背包清单。清单第一行从 20 到 60，第二行从 60 到 100。每行都是一个按钮，约定上边算在按钮内，下边归下一行。这里用界面布局单位量距离，暂时只看水平方向正好落在按钮中间的点击。
 
-把第一行的“药水”换成“可恢复体力的药水”。如果[[25_UI与文本/文字渲染|文字排版]]量出一行放不下，再加一行需要 20 个单位，第一行底边就移到 80。让手指一直指着 70 的位置，先猜它会点到什么，再移动下层纸。
+把第一行的"药水"换成"可恢复体力的药水"。如果[[25_UI与文本/文字渲染|文字排版]]量出一行放不下，再加一行需要 20 个单位，第一行底边就移到 80。让手指一直指着 70 的位置，先猜它会点到什么，再移动下层纸。
 
 | 清单的变化 | 第一行占据的范围 | 第二行在窗口里露出的范围 | 点在 70 会选中谁 |
 |---|---|---|---|
@@ -67,6 +77,7 @@ flowchart LR
 *计算九宫格单轴切分坐标与归一化 UV（C++ 示例）*
 
 ```cpp
+// @title: 九宫格单轴切分 | 目标过窄时等比收缩双边框，中心段归零防翻转
 struct SliceAxis {
     float pos[4]; // 目标控件单轴 4 个切分点 (像素)
     float uv[4];  // 对应源纹理单轴 4 个归一化 UV [0, 1]
@@ -94,13 +105,14 @@ SliceAxis ComputeNineSliceAxis(float origin, float targetSize,
 
 ### 有效裁剪与命中
 
-沿用背包按钮，先求子控件与父容器的交集，再把同一个结果交给命中测试和矩形裁剪。若按钮还带圆角或透明遮罩，矩形只能做第一轮筛选。
+边框画对之后，要防止它画到窗口外面去。沿用背包按钮，先求子控件与父容器的交集，再把同一个结果交给命中测试和矩形裁剪。若按钮还带圆角或透明遮罩，矩形只能做第一轮筛选。
 
 例如父裁剪区域为 `[0, 0, 100, 80)`、子控件请求 `[30, -10, 150, 20)` 时，实际可绘制区域是交集 `[30, 0, 100, 20)`。区间使用左闭右开，边界相接但没有面积时直接跳过绘制。以下像素坐标伪代码输入父级与子级边界，输出交集裁剪矩形并跳过空区域。
 
 *计算父子左闭右开裁剪交集并剔除空矩形（像素坐标伪代码）*
 
 ```text
+// @title: 裁剪交集 | 左闭右开区间求交，无面积立即跳过
 clip.left   = max(parent.left, child.left)
 clip.top    = max(parent.top, child.top)
 clip.right  = min(parent.right, child.right)
@@ -115,6 +127,7 @@ if clip.left >= clip.right or clip.top >= clip.bottom: skip
 *计算有效裁剪交集并执行同区命中测试（C++ 示例）*
 
 ```cpp
+// @title: 有效裁剪与命中同源 | 用同一个交集驱动绘制可见性与点击判定
 struct RectF { float left, top, right, bottom; }; // 布局坐标，左闭右开 [L, T, R, B)
 
 bool IntersectClip(RectF parent, RectF child, RectF& outClip) {
@@ -136,6 +149,7 @@ bool HitTestClipped(float px, float py, RectF effectiveClip) {
 *将布局裁剪区单次缩放到 OpenGL 左下原点 Scissor（C++ 示例）*
 
 ```cpp
+// @title: 布局裁剪区转 Scissor | 单次 DPI 缩放 + 左下原点 Y 翻转
 struct ScissorGL { int x, y, w, h; };
 
 bool ToOpenGLScissor(RectF clipLayout, float viewportOriginX, float viewportOriginY,
@@ -152,7 +166,7 @@ bool ToOpenGLScissor(RectF clipLayout, float viewportOriginX, float viewportOrig
 
 ### 批处理和网格生成
 
-背包底图与高亮框共用纹理 A，中间夹着文字纹理 B。若把两条 A 命令排在一起，高亮框可能被文字盖住。允许透明重叠时，先固定画家顺序，再尝试合并相邻命令。
+可见性算清楚了，剩下的开销在提交次数上。背包底图与高亮框共用纹理 A，中间夹着文字纹理 B。若把两条 A 命令排在一起，高亮框可能被文字盖住。允许透明重叠时，先固定画家顺序，再尝试合并相邻命令。
 
 普通字形可以用四个顶点、六个索引表示。CPU 先把同一图集页、材质、裁剪状态和层级范围内的 Quad 写入动态 Buffer，再成批提交。
 
@@ -171,6 +185,7 @@ bool ToOpenGLScissor(RectF clipLayout, float viewportOriginX, float viewportOrig
 *按画家顺序与状态键合并相邻绘制批次（伪代码）*
 
 ```text
+// @title: 相邻合批 | 状态键完全相同且缓冲有余量才合并
 for command in paintOrder:
     key = (texture, material, blend, scissor, stencil, depth)
     if currentBatch.key == key and buffersHaveCapacity:
@@ -189,6 +204,7 @@ flush currentBatch
 *定义 UI 顶点格式与合批状态键结构（C++ 示例）*
 
 ```cpp
+// @title: 顶点格式与状态键 | 6 维批次键决定能否合并
 struct UiVertex { float x, y, u, v; uint32_t rgba; };
 struct BatchKey {
     uint32_t textureId, materialId, blendMode, stencilRef, depthState;
@@ -206,6 +222,7 @@ struct UiDrawBatch {
 *按画家顺序合并 Quad 并处理 16 位索引上限拆批（C++ 示例）*
 
 ```cpp
+// @title: Quad 入批 | 重定位批次内索引，顶点数触顶时强制拆批
 void AppendQuadPainterOrder(const BatchKey& key, const UiVertex quad[4],
                             std::vector<UiVertex>& vtxBuf, std::vector<uint16_t>& idxBuf,
                             std::vector<UiDrawBatch>& batches) {
@@ -239,9 +256,10 @@ DPI缩放在布局单位到帧缓冲像素的转换处执行一次。OpenGL常�
 
 #### 两个半透明像素能不能交换顺序
 
-在黑色背景上依次画红色和蓝色矩形，二者不透明度都为一半。只看重叠处，在线性颜色空间用预乘颜色合成。上层覆盖比例为 $a$，下层只剩 $1-a$ 能透过，所以输出颜色是 $C_{上}+(1-a)C_{下}$，这里的 $C_{上}$ 已乘过不透明度。
+上一张表里"半透明画家序"这一行值得单独立个算例，因为最容易误判"不透明度一样就能合并"。在黑色背景上依次画红色和蓝色矩形，二者不透明度都为一半。只看重叠处，在线性颜色空间用预乘颜色合成。上层覆盖比例为 $a$，下层只剩 $1-a$ 能透过，所以输出颜色是 $C_{上}+(1-a)C_{下}$，这里的 $C_{上}$ 已乘过不透明度。
 
 ```python
+# @title: 预乘 Alpha 合成 | 交换 A/B 顺序会改变主色
 def over(src, alpha, dst):
     return tuple(s + (1-alpha)*d for s, d in zip(src, dst))
 
@@ -284,6 +302,11 @@ DPI 缩放应作用于布局单位，再映射到物理像素。文字基线和�
 
 ## 相关主题
 
+**试一试**　父容器把某块区域裁掉了，输入系统还用子控件的完整矩形做命中测试，会出现什么现象？
+
+> [!question]- 展开看推理
+> 画面里看不到的区域仍然能点。绘制在像素阶段被 Scissor 挡住，命中测试却按完整矩形通过，用户会在"空白处"选中隐藏的按钮。正确做法是先把父子矩形求交，再把同一个交集同时交给绘制与命中。
+
 **接着读**　[[25_UI与文本/文字渲染|文字渲染]]　·　[[00_知识库说明/知识地图#界面与文字|回到专题自测]]
 
 切换语言后按钮宽度不对时，从 [[25_UI与文本/文字渲染|文字渲染]] 查塑形后的前进量。批次过多时，结合 [[13_渲染架构/Draw Call与合批|Draw Call与合批]] 检查状态与顺序限制。
@@ -291,3 +314,5 @@ DPI 缩放应作用于布局单位，再映射到物理像素。文字基线和�
 ## 参考资料
 
 - Dear ImGui [v1.91.9b OpenGL后端](https://github.com/ocornut/imgui/blob/v1.91.9b/backends/imgui_impl_opengl3.cpp)，`ImGui_ImplOpenGL3_RenderDrawData`中的裁剪坐标转换、空矩形检查、纹理绑定与索引偏移。该源码展示了一种真实渲染后端的实现方式，不同UI框架的布局模型各自独立。
+- [Dear ImGui v1.91.9b 绘制命令合并 `_TryMergeDrawCmds`](https://github.com/ocornut/imgui/blob/v1.91.9b/imgui_draw.cpp#L529-L543)，裁剪矩形、纹理、顶点偏移与索引连续性四项合批前提，正是"仅合并相邻且状态键兼容命令"的落地依据。
+- [知乎专栏：SDF 文字绘制原理](https://zhuanlan.zhihu.com/p/651108382)，讨论 UI 文本图集与采样方式，可与本页的图集页/纹理绑定打断合批一节对照阅读。

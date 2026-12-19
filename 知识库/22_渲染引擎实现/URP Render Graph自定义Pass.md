@@ -2,11 +2,20 @@
 
 *[[00_知识库说明/知识地图#在引擎中加入效果|在引擎中加入效果专题]]　·　入门读 [[22_渲染引擎实现/引擎渲染扩展导读|引擎渲染扩展导读]]*
 
-要把相机画面调暗，可以让全屏材质采样当前颜色 A，写出较暗的颜色 B。即使这次绘制完全正确，如果后处理仍读取 A，屏幕也不会变暗。
+要把相机画面调暗，可以让全屏材质采样当前颜色 A，写出较暗的颜色 B。即使这次绘制完全正确，如果后处理仍读取 A，屏幕也不会变暗。在 Unity 6.0 的 URP 17 Render Graph 路径里，这句话背后是两套完全分离的记录：一套决定"哪些相机要跑这个通道"，另一套决定"这个通道读写的纹理句柄指向谁"。任何一套没接好，画面都不会变。
+
+为了术语一致，下文把三件事分开称呼：**通道声明**（记录读写与回调，`RecordRenderGraph` 的职责）、**通道执行**（回调里真正下发绘制）、**颜色交接**（把 `cameraColor` 指向新纹理，让后续消费者读到新结果）。这三者分别出错时，现象分别是"通道被剔除""画面花或过暗""最终画面没变"。
 
 在 Unity 6.0 的 URP 17 Render Graph 路径中，**Renderer Feature** 决定给哪些相机加入通道，`ScriptableRenderPass` 说明这次绘制要读写哪些资源。写出 B 以后，还要让接下来的相机处理从 B 取色。
 
 先按 [[22_渲染引擎实现/Unity渲染帧组织|Unity渲染帧组织]] 找到颜色已经可供采样的阶段。下面的 C# 片段分别放在 Feature 和 Pass 类中，材质与生命周期管理由项目提供。
+
+顺着实现往下推，会让效果"变暗没生效"的四个关节是：
+
+1. **谁给这个通道入队**：`CameraType.Game` 同时命中 Base 和 Overlay，两次 0.5 乘法会得到 0.25，参数正确也会显得过暗。
+2. **输出句柄要交回相机资源**：B 写完之后若不把 `cameraColor` 指向 B，后续通道仍然沿句柄读到 A。
+3. **输入要能采样**：`isActiveTargetBackBuffer` 为 true 时颜色还指向交换链，早退分支意味着这一帧没有效果，必须能区分这两种情况。
+4. **逐视图参数要快照**：录制与执行之间另一台相机改了材质参数，回调就会用到不属于本次视图的值。
 
 先保留调暗材质，找一块线性颜色为 0.8 的灰片，设材质把 RGB 乘以 0.5。在通道前后直接查看纹理，忽略显示变换，A 中的 0.8 应在 B 中变成 0.4。若在相机堆栈末尾读到 0.2，检查基础相机和叠加相机是否对同一份颜色各处理了一次。
 
@@ -37,6 +46,7 @@ Unity 6.0 / URP17的Feature在Create建立Pass，在AddRenderPasses按相机类�
 *创建渲染通道并按相机条件入队（C# 片段）*
 
 ```csharp
+// @title: Feature 生命周期 | Create 建通道，AddRenderPasses 按相机入队
 /// <summary>Creates the pass owned by this feature.</summary>
 public override void Create()
 {
@@ -64,6 +74,7 @@ public override void AddRenderPasses(
 *读取相机颜色并创建独立输出纹理（C# 片段）*
 
 ```csharp
+// @title: 记录阶段拆源与目标 | 从相机颜色复制描述再建独立纹理
 public override void RecordRenderGraph(RenderGraph graph, ContextContainer frameData)
 {
     UniversalResourceData resources = frameData.Get<UniversalResourceData>();
@@ -83,6 +94,7 @@ public override void RecordRenderGraph(RenderGraph graph, ContextContainer frame
 *让后续通道读取全屏绘制的结果（C# 片段）*
 
 ```csharp
+// @title: 声明采样与附件写入 | 最后把 cameraColor 指向新纹理
     using (IRasterRenderGraphBuilder builder =
         graph.AddRasterRenderPass<PassData>("CustomColor", out PassData data))
     {
@@ -146,6 +158,7 @@ A 0.8 ─────────────────→ 加亮 → C 0.9
 *筛选目标相机并准备逐视图参数（C# 片段）*
 
 ```csharp
+// @title: 逐视图通道数据 | 相机角色过滤 + 单采样校验
 class PerViewPassData {
     public TextureHandle Source;
     public Material Material;
@@ -169,6 +182,7 @@ public override void RecordRenderGraph(RenderGraph graph, ContextContainer frame
 *在回调中绑定独立的视图参数（C# 片段）*
 
 ```csharp
+// @title: 回调只用快照参数 | MaterialPropertyBlock + DrawProcedural
     using (var builder = graph.AddRasterRenderPass<PerViewPassData>("PerViewColor", out var data)) {
         data.Source = resData.activeColorTexture;
         data.Material = m_material;
@@ -224,4 +238,6 @@ Frame Debugger 展示绘制、附件和结果，图查看器展示逻辑通道�
 
 - [Unity 6 Write a Render Pass](https://docs.unity3d.com/6000.0/Documentation/Manual/urp/render-graph-write-render-pass.html)。
 - [Unity 6 Render Graph](https://docs.unity3d.com/6000.0/Documentation/Manual/urp/render-graph.html)。
+- [Unity 6 URP Blit](https://docs.unity3d.com/6000.0/Documentation/Manual/urp/render-graph-blit.html)　含 Avoid blitting back 一节，说明写完新纹理后怎样交接相机颜色。
 - Unity Graphics 包源码，`ScriptableRenderPass.cs`、`UniversalResourceData.cs`、`DrawObjectsPass.cs`。复现时锁定 URP 17 源码。
+- [理解 FrameGraph](https://zhuanlan.zhihu.com/p/639001043)　逻辑资源句柄与消费者依赖，解释通道为何会被剔除。

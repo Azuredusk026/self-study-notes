@@ -2,9 +2,16 @@
 
 *[[00_知识库说明/知识地图#间接光与环境遮蔽|间接光与环境遮蔽专题]]　·　入门读 [[05_光照阴影与GI/GI方案选择|全局光照方案选择]]*
 
-打开走廊尽头的门，隔壁屋的灯把地板照亮了。转过身，门离开画面，地上的反光为什么也消失了？关上门后，墙角为什么还亮了几帧？
+打开走廊尽头的门，隔壁屋的灯把地板照亮了。转过身，门离开画面，地上的反光为什么也消失了？关上门后，墙角为什么还亮了几帧？前一个问题暴露的是**场景表示**的局限：屏幕空间只有相机看见的那一层深度，一旦遮挡物出了画面，追踪就失去了数据来源。后一个问题暴露的是**时间滞后**：探针是分批更新的，新结果还要和历史混合。
 
-沿着一条反弹光路往回找，先要知道它碰到了什么，再取出那里的光照。屏幕深度、体素和距离场能回答的部分各不相同。若把结果存在探针里供多帧共用，还要考虑这份光照是哪一帧算出来的。
+**动态 GI**（Dynamic Global Illumination）要处理的正是这两类失效。全文按统一的追踪模型展开：从着色点出发、沿一条方向走若干步，直到命中某个表面，再取那里的辐亮度作为一次间接贡献。射线、步长、命中距离都使用世界空间的米为单位，辐亮度是线性 HDR 数值，命中后累加时按前到后的透射率 $T$ 逐级加权。
+
+沿着「射线怎么走 → 命中后读什么 → 读到的数据怎么复用」这条线，会依次遇到四个具体问题：
+
+1. **屏幕空间追踪为什么一出画就失效**：单层深度没保存实体厚度，穿越判定只能给候选区间，离屏后算法直接没有数据。
+2. **薄门板为什么挡不住光**：体素粗层把薄板平均成接近零的不透明度，缩短步长也只是反复读到同一份低不透明度。
+3. **距离场步长凭什么可以跳这么大**：精确欧氏距离保证沿单位方向走 $d$ 不会越过最近表面，近似距离就未必。
+4. **探针插值出来的光为什么偏亮**：距离矩只保留一二阶统计量，卢比权重 $\sigma^2/(\sigma^2+(r-\mu)^2)$ 在双峰分布下会系统性高估可见比例。
 
 ## 屏幕空间追踪
 
@@ -17,6 +24,7 @@ SSGI可把着色点P附近的偏移起点与半球方向D组成射线`P+tD`，�
 *观察空间 SSGI 线性步进与厚度容差命中判定（HLSL 片段）*
 
 ```hlsl
+// @title: 屏幕空间射线步进 | 深度穿越 + 厚度容差双重条件才算命中
 bool TraceScreenSpaceRay(
     float3 originVS, float3 dirVS, float stepSize, float thickness, uint maxSteps,
     float4x4 projMatrix, Texture2D<float> linearDepthTex, SamplerState pointClamp, out float2 hitUV)
@@ -45,7 +53,7 @@ bool TraceScreenSpaceRay(
 
 ## 体素锥追踪
 
-体素锥追踪先保存体素化表面的辐亮度与不透明度，再按更大的覆盖尺度预过滤。距离起点t处、半角theta的锥直径约为`2t tan(theta)`；基础体素边长s时，用`log2(diameter/s)`估计查询层级，并限制到可用范围。沿锥前到后累积`C += T*alpha*color`、`T *= 1-alpha`，不透明度逐步减少后方贡献。两个样本分别为红色alpha=0.5、蓝色alpha=1时，结果是半份红加半份蓝，剩余T=0。
+屏幕空间失效之后，第一替代方向是把场景整体体素化，让射线在世界空间里有东西可查。体素锥追踪先保存体素化表面的辐亮度与不透明度，再按更大的覆盖尺度预过滤。距离起点t处、半角theta的锥直径约为`2t tan(theta)`；基础体素边长s时，用`log2(diameter/s)`估计查询层级，并限制到可用范围。沿锥前到后累积`C += T*alpha*color`、`T *= 1-alpha`，不透明度逐步减少后方贡献。两个样本分别为红色alpha=0.5、蓝色alpha=1时，结果是半份红加半份蓝，剩余T=0。
 
 关上门还漏光，沿锥多采几次有用吗？先看锥在门板处读的是哪一级体素。薄门板在粗体素里只占很小一部分，平均后的不透明度接近零。缩短步长只会反复读到这份低不透明度。
 
@@ -56,6 +64,7 @@ bool TraceScreenSpaceRay(
 *各向同性体素锥层级步进与前到后透射率累积（HLSL 片段）*
 
 ```hlsl
+// @title: 体素锥追踪 | log2(直径/体素) 选层级，前到后累积透射率
 float4 TraceVoxelCone(
     float3 originWS, float3 dirWS, float tanHalfAngle, float voxelSize, float maxDist,
     float3 volumeMinWS, float3 volumeInvExtent, float maxMip,
@@ -81,13 +90,14 @@ float4 TraceVoxelCone(
 
 ## 距离场追踪
 
-**距离场追踪**改为读取世界空间场`d(X)`。若它是到最近表面的精确欧氏距离，沿单位方向前进d不会跨过最近表面；设当前位置离平面x=3有距离2、射线沿+X，就可从x=1一步走到3。离散插值SDF、非均匀缩放或近似距离可能高估安全步长，需使用保守距离、步长缩放和最大迭代数。仅有SDF还不能返回材质辐亮度，命中后需要表面数据或光照缓存。距离场改变的是相交求值表示，命中后仍需执行表面照明积分。
+体素网格的代价是内存随分辨率立方增长，于是有了另一条路线：只存一张到最近表面的距离标量场。**距离场追踪**改为读取世界空间场`d(X)`。若它是到最近表面的精确欧氏距离，沿单位方向前进d不会跨过最近表面；设当前位置离平面x=3有距离2、射线沿+X，就可从x=1一步走到3。离散插值SDF、非均匀缩放或近似距离可能高估安全步长，需使用保守距离、步长缩放和最大迭代数。仅有SDF还不能返回材质辐亮度，命中后需要表面数据或光照缓存。距离场改变的是相交求值表示，命中后仍需执行表面照明积分。
 
 下面沿单位方向做球面追踪。`stepScale` 缩短每一步，给距离估计误差留出余量。命中后用 `hitDist` 还原位置，再查该处的表面光照。
 
 *带保守步长缩放的世界空间全局 SDF 球面追踪（HLSL 示例）*
 
 ```hlsl
+// @title: 全局 SDF 球面追踪 | 每步前进 d*stepScale，用 hitEpsilon 判定表面命中
 bool TraceGlobalSDF(
     float3 originWS, float3 dirWS, float maxDist, float hitEpsilon, float stepScale, uint maxSteps,
     float3 sdfMinWS, float3 sdfInvExtent, Texture3D<float> globalSdfTex,
@@ -161,6 +171,7 @@ $$
 *DDGI 距离矩切比雪夫可见性权重与时间滞后混合（HLSL 示例）*
 
 ```hlsl
+// @title: 切比雪夫可见性 + 历史混合 | 距离矩算单侧上界，失效历史直接采用新值
 float ComputeChebyshevVisibility(float distToProbe, float2 depthMoments)
 {
     float mean = depthMoments.x;
@@ -242,3 +253,4 @@ float3 BlendProbeIrradiance(
 - [Epic：Lumen Technical Details，Unreal 5.6](https://dev.epicgames.com/documentation/en-us/unreal-engine/lumen-technical-details-in-unreal-engine?application_version=5.6)，场景表示、Surface Cache与追踪路径。
 - [NVIDIA RTXGI：Irradiance.hlsl](https://raw.githubusercontent.com/NVIDIAGameWorks/RTXGI-DDGI/main/rtxgi-sdk/shaders/ddgi/Irradiance.hlsl)，距离矩与查询权重；本页展示简化数学模型。
 - [Majercik 等：DDGI](https://morgan3d.github.io/articles/2019-04-01-ddgi/)，探针成本、时间滞后和薄墙限制。
+- 知乎专栏，《[Unity URP 实现屏幕空间反射（SSR）](https://zhuanlan.zhihu.com/p/650035462)》：屏幕空间追踪的步进、深度穿越与离屏回退工程细节，与本文 SSGI 一路同源。

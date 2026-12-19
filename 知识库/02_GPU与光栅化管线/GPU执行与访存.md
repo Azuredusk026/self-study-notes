@@ -4,7 +4,14 @@
 
 给一百万个粒子更新位置，两段着色器都只读一个位置、一个速度，再写回结果。把粒子的访问顺序打乱以后，算式一点没变，耗时却可能增加。要理解这个差异，得把一起执行的线程和它们访问的地址放到一起看。
 
-GPU 同时处理很多线程。线程等数据时，调度器可以改做别的计算。相邻线程需要的数据挨在一起时，硬件还有机会用一次内存访问满足多个请求。
+GPU 同时处理很多线程。线程等数据时，调度器可以改做别的计算。相邻线程需要的数据挨在一起时，硬件还有机会用一次内存访问满足多个请求。这两件事分别叫**延迟隐藏**与**访问合并**，它们解释了绝大多数"改了循环顺序帧率就变"的现场。本文的测算都建立在一组显式参数上：一个 Wave 的宽度（32 或 64 个 Lane）、单个计算单元的 32 位寄存器总量与分配粒度、共享内存容量、每个内存事务的粒度（算例取 32 字节、首地址按 32 字节对齐）。这些数字随微架构与架构代次变化，文中的取值只用于算例，实测前需查对应设备的手册。
+
+顺着"线程怎么排—数据怎么摆—流量怎么算"这条线，全文依次拆解四个问题：
+
+1. **同一批里一半线程闲着**：四颗活火花和四颗死火花落在同一 Wave 时，两条分支都要走一遍，为什么把活着的挪到最左边也省不下时间。
+2. **寄存器多加一个就掉了一个常驻 Wave**：65536 个寄存器、每线程 64 个、每 Wave 32 线程对应的 32 这个上界，是怎样被分配粒度一点点吃掉的。
+3. **32 个地址乱序发出去仍然只碰 4 个事务段**：为什么"打乱"有时候完全免费，有时候代价翻八倍。
+4. **一行数据按列读时的存储体冲突**：行跨度 32 与 33 在存储体编号上差在哪一步，多花的 128 字节值不值。
 
 ## Wave、延迟隐藏与占用率
 
@@ -12,7 +19,7 @@ GPU 同时处理很多线程。线程等数据时，调度器可以改做别的�
 
 假设 wave A 读一次内存要等 100 个周期，下一条指令又必须用到读取结果。调度器可以趁这段时间执行 B 和 C 的算术指令。这就是**延迟隐藏**。若所有 wave 都在等同一条已经满载的内存总线，多安排几个 wave 也无法提升带宽。
 
-占用率描述实际驻留的 wave 数相对于硬件上限的比例。寄存器和共享内存有限，单组用得越多，同时驻留的组就可能越少。
+**占用率**（Occupancy）描述实际驻留的 wave 数相对于硬件上限的比例。寄存器和共享内存有限，单组用得越多，同时驻留的组就可能越少。
 
 占用率也受离散资源分配限制。假设某计算单元有65536个32位寄存器，每线程用64个、每wave32线程，仅按寄存器上限可驻留32个wave；增加到65个后，上界降为31，实际分配粒度还可能进一步降低。减少寄存器若造成溢出访存，总耗时反而可能增加，因此观察编译统计后还需测关键路径。
 
@@ -29,6 +36,7 @@ GPU 同时处理很多线程。线程等数据时，调度器可以改做别的�
 先列出单个计算单元的资源总量和分配粒度。
 
 ```cpp
+// @title: 计算单元硬件上限与占用率结果 | 纯数据结构，用于估算常驻 Wave
 struct CuHardwareLimits {
     uint32_t waveSize;            // 单 Wave 的 lane 数 (如 32 或 64)
     uint32_t maxWavesPerCu;       // 单计算单元最大驻留 Wave 数
@@ -48,6 +56,7 @@ struct OccupancyEstimate {
 下面分别算出各项资源允许的线程组数，取其中最小值。这个上界只描述能同时容纳多少工作。即使容得下更多 wave，也可能因为寄存器溢出或带宽饱和而变慢。
 
 ```cpp
+// @title: 占用率上界估算 | 对 wave/寄存器/共享内存三项取最小，并报告瓶颈
 OccupancyEstimate EstimateCuOccupancy(
     const CuHardwareLimits& hw, uint32_t threadsPerGroup,
     uint32_t regsPerThread, uint32_t sharedBytesPerGroup)
@@ -80,6 +89,7 @@ OccupancyEstimate EstimateCuOccupancy(
 如果每个粒子还要读取左右邻居，64 个线程可以一起读入 64 个位置，再由首尾线程各补一个边界位置。假设至少有一个粒子，数组末端不足一组时用末尾值补齐。
 
 ```hlsl
+// @title: 共享内存 Tile + Halo | 首尾线程各补一个边界位置
 cbuffer DispatchParams : register(b0) { uint g_Count; float g_Dt; };
 StructuredBuffer<float4>   g_PosIn  : register(t0); // SoA: 连续 float4 位置(世界空间, m)
 StructuredBuffer<float4>   g_VelIn  : register(t1); // SoA: 连续 float4 速度(m/s)
@@ -101,6 +111,7 @@ void LoadPosTileWithHalo(uint tidX, uint gtid, uint last)
 所有线程都到达组内屏障后，每个有效线程就可以从共享内存读取左、中、右三个位置。这样减少了重复读取，也增加了一次同步。如果缓存本来就能满足大部分请求，这笔交换未必划算。
 
 ```hlsl
+// @title: 合并访存的粒子积分 | 从共享内存读左右邻居，避免重复全局读
 [numthreads(64, 1, 1)]
 void IntegrateCoalescedCS(uint3 tid : SV_DispatchThreadID, uint gtid : SV_GroupIndex)
 {
@@ -152,6 +163,7 @@ flowchart TD
 以 1920×1080 的 RGBA16F 图像为例，每个像素 8 字节。全屏读一次再写一次，每秒重复 60 次，先算一遍程序要求读写的字节数。
 
 ```python
+# @title: 全屏 RGBA16F 逻辑流量 | 1920×1080×8B×2 次×60 fps
 width, height = 1920, 1080
 bytes_per_pixel = 8
 read_bytes = width * height * bytes_per_pixel
@@ -184,10 +196,15 @@ print(traffic_per_second / 1_000_000_000)
 - [[14_性能分析与优化/帧瓶颈诊断|帧瓶颈诊断]]
 - [[13_渲染架构/Render Pass与附件|Render Pass 与附件]]
 
+**试一试**　把 32 个连续地址打乱了顺序发给 32 个线程，事务数为什么不变？什么样的"打乱"才会变贵？
+
+> [!question]- 展开看推理
+> 只要这批线程读到的地址集合仍是同一段 128 字节，落入的事务段就是那 4 段，硬件合并的是地址集合而非顺序。只有把取值来源换成百万级数组里的随机索引，才会让 32 个请求落到 32 个不同事务段。
+
 ## 参考资料
 
 - [Arm Tile-based GPUs](https://developer.arm.com/documentation/102546/latest)，分块渲染和带宽。
 - NVIDIA Nsight Graphics 与 AMD Radeon GPU Profiler 官方计数器文档。
 - [Vulkan GPU Memory](https://docs.vulkan.org/spec/latest/chapters/memory.html)。
-
 - [NVIDIA CUDA Best Practices 13.4](https://docs.nvidia.com/cuda/cuda-c-best-practices-guide/index.html)
+- [深入探索GPU图形架构笔记](https://zhuanlan.zhihu.com/p/545569145) 从微架构角度补充 Warp 调度、寄存器文件与共享内存存储体的硬件细节。

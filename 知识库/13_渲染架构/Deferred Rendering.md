@@ -4,9 +4,17 @@
 
 先画墙，再画挡在墙前的招牌。若画墙时已经算完每盏灯的照明，招牌盖住的那一部分就白算了。**延迟渲染**把光照放到不透明物体画完之后。几何阶段先写表面属性，光照阶段只给深度测试留下的表面算光。
 
+全文沿用 [[13_渲染架构/渲染路径与光源组织|渲染路径与光源组织]] 的统一约定：右手世界坐标系、单位为米、线性 HDR 累加；坐标系采用 Direct3D 习惯（纹理 UV 原点左上、NDC 的 X 向右 Y 向上、设备深度在 `[0,1]`、矩阵按列向量计算）；灯表一帧内冻结、光照读取的位列表来自同一份快照；GBuffer 中位置不单独存储，一律由深度还原，法线存观察空间的单位方向。
+
 两阶段靠几何缓冲（GBuffer）传递数据。读回一个像素，光照着色器需要知道表面在哪里、朝向哪里、怎样反射光。法线和粗糙度可以直接存下来，位置可以从深度还原。
 
-灯多时，可见表面仍要逐灯求值。先沿一个不透明像素看写入、重建和筛灯，再看玻璃和几何边缘为什么需要保留多个表面。
+灯多时，可见表面仍要逐灯求值。先沿一个不透明像素看写入、重建和筛灯，再看玻璃和几何边缘为什么需要保留多个表面。顺着实现往下推，会撞上一串需要逐项核对的关节：
+
+1. **一份表面属性怎么拆进四张附件**：24 字节颜色加 4 字节深度的预算怎么分？背景标记为什么必须按整数值精确初始化、不能用浮点清零？
+2. **位置到底要不要单独存一张图**：深度是投影后的非线性值，逆投影之后为什么还要除一次 `w`，忘了会发生什么缩放错误？
+3. **灯覆盖整个屏幕还是只画一个球**：全屏计算 vs 光体积，聚光灯的外接锥体为什么要把底面半径再除以 `cos(π/N)`？
+4. **两次反射的玻璃叠在一起**：单层 GBuffer 只剩最近表面，透明层和 MSAA 的多样本该怎么绕开「先平均再光照」的陷阱？
+5. **移动端能少走几次外存**：片上 Tile 内存、子通道依赖和 Load/Store 语义怎样把一次往返省下来，什么时候又省不下来？
 
 ## GBuffer与表面重建
 
@@ -281,6 +289,11 @@ CPU 参考用 8 个算例检查 Y 轴、齐次除法、位置与方向变换、�
 
 **接着读**　[[13_渲染架构/GBuffer布局|GBuffer 布局]]　·　[[00_知识库说明/知识地图#前向与延迟渲染|回到专题自测]]
 
+**试一试**　一个像素两个 MSAA 样本分别存着法线 `(0,0,1)` 和 `(0,0,-1)`，若先把两者平均再做光照，会发生什么？改成「先各自光照再平均颜色」又能省下什么、浪费什么？
+
+> [!question]- 展开看推理
+> 平均后得到零向量，归一化无从进行，光照结果失去意义；这正是不能先平均表面属性再求光照的原因。改成先各自着色，两个样本各算一遍灯，颜色 Resolve 得到的是正确的覆盖率加权结果，只是多了求值次数。想要兼得，只能在确认样本属性足够接近时复用一次求值。
+
 - [[02_GPU与光栅化管线/渲染帧流程|渲染帧流程]]
 - [[05_光照阴影与GI/直接光照|直接光照]]
 - [[13_渲染架构/GBuffer布局|GBuffer布局]]
@@ -290,7 +303,7 @@ CPU 参考用 8 个算例检查 Y 轴、齐次除法、位置与方向变换、�
 
 ## 参考资料
 
-- [Microsoft DXGI_FORMAT](https://learn.microsoft.com/en-us/windows/win32/api/dxgiformat/ne-dxgiformat-dxgi_format) 列出格式分量位宽，可据此复算每样本 24 字节颜色与 4 字节深度预算。
+- [Microsoft DXGI_FORMAT](https://learn.microsoft.com/en-us/windows/win32/api/dxgiformat-ne-dxgiformat-dxgi_format) 列出格式分量位宽，可据此复算每样本 24 字节颜色与 4 字节深度预算。
 - [Microsoft ClearRenderTargetView](https://learn.microsoft.com/en-us/windows/win32/api/d3d11/nf-d3d11-id3d11devicecontext-clearrendertargetview) 的 Remarks 说明怎样初始化特定整数位模式。
 
 - [Khronos，Subpasses](https://docs.vulkan.org/samples/latest/samples/performance/subpasses/README.html)，几何/光照子通道、input attachment与实际片上合并条件。
@@ -299,3 +312,7 @@ CPU 参考用 8 个算例检查 Y 轴、齐次除法、位置与方向变换、�
 - [Microsoft，Texture2DMS Load](https://learn.microsoft.com/en-us/windows/win32/direct3dhlsl/sm5-object-texture2dms-load)，按整数位置与样本索引读取多样本资源。
 
 - [Microsoft，GetSamplePosition](https://learn.microsoft.com/en-us/windows/win32/direct3dhlsl/dx-graphics-hlsl-to-get-sample-position)，样本位置与`SV_SampleIndex`逐样本执行接口。
+
+- [Olsson 等，Clustered Deferred and Forward Shading](https://diglib7.eg.org/items/6342d4d6-5220-4376-a5c6-a153058f4a3c/full)　分簇延迟光照的原始论文，包含 GBuffer 布局与光源筛选方案。
+- [剖析虚幻渲染体系（14）- 现代渲染引擎演变史 (Clustered/Deferred)](https://zhuanlan.zhihu.com/p/559759058)　引擎实现视角复盘延迟渲染的演变与代价。
+- [理解 FrameGraph](https://zhuanlan.zhihu.com/p/639001043)　GBuffer 附件的读写依赖与资源生命周期管理。

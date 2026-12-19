@@ -2,9 +2,16 @@
 
 *[[00_知识库说明/知识地图#GPU 并行计算|GPU 并行计算专题]]　·　入门读 [[03_Shader编程/Compute Shader|计算着色器]]*
 
-屏幕角落只想显示一个数字，统计 GPU 刚筛出了多少个可见物体。读回四个字节，帧时间却突然变长。因为要拿到这个数字，CPU 可能得等前面排队的绘制和计算全部完成。
+屏幕角落只想显示一个数字，统计 GPU 刚筛出了多少个可见物体。读回四个字节，帧时间却突然变长。因为要拿到这个数字，CPU 可能得等前面排队的绘制和计算全部完成——本来可以并行推进的两条流水线，被这一次等待强行对齐到了同一时刻。
 
-如果统计面板可以晚几帧更新，CPU 就能先安排一次复制，继续处理本帧工作，等 GPU 完成再读。**异步回读**把复制和使用分开了。它仍要占用带宽，也意味着读到的结果来自过去。
+如果统计面板可以晚几帧更新，CPU 就能先安排一次复制，继续处理本帧工作，等 GPU 完成再读。**异步回读**（Async Readback）把"发起复制"和"读取结果"分开了。它仍要占用带宽，也意味着读到的结果来自过去：你拿到的永远是若干帧之前的世界状态，因此凡是拿它当"当前帧"用就会出问题。本文的约定是：每次请求占一个**槽位**，槽位里记提交序号 `sequence`（从 1 起递增）和所属场景的**版本号** `epoch`；"在途"指请求已提交、GPU 还没完成；"已发布"指结果已通过校验并复制进 CPU 侧长期保留的副本；帧号只是标记，所有判断用的都是这几个字段。
+
+顺着"提交—完成—发布—回收—消费"这条生命周期，全文依次拆解四个陷阱：
+
+1. **只想读四个字节，帧时间却增加**：同步读回会把 CPU 侧等待点推到 GPU 全部前置工作之后，这条依赖究竟从哪来。
+2. **三个槽位够不够用**：容量 2、提交 41 与 42 之后再调用 `invalidate()`，刚清空结果为什么仍然"队列已满"。
+3. **错误的完成顺序会让容量悄悄变少**：`pending.pop(sequence)` 如果放在错误判断之后，每失败一次就永久损失一个位置。
+4. **把旧统计拿去剔除**：相机大幅移动、场景切换、门被打开时，落后两帧的遮挡结果会漏掉刚露出的物体，什么条件下必须保守回退。
 
 ## 一个请求从提交到完成
 
@@ -29,7 +36,7 @@ sequenceDiagram
     Note over CPU: 消费前校验相机距离、朝向与已经过去的帧数，超限走保守回退
 ```
 
-先用 [[03_Shader编程/Compute Shader|计算着色器]] 的四个候选位置做实验。第 10 帧有两个亮点，第 11 帧全灭。把计数留给间接绘制，同时复制一份给调试面板。第 11 帧画面应当立即变黑。若面板这时才收到第 10 帧的 2，显示“第 10 帧有 2 个”仍然准确。
+先用 [[03_Shader编程/Compute Shader|计算着色器]] 的四个候选位置做实验。第 10 帧有两个亮点，第 11 帧全灭。把计数留给间接绘制，同时复制一份给调试面板。第 11 帧画面应当立即变黑。若面板这时才收到第 10 帧的 2，显示"第 10 帧有 2 个"仍然准确。
 
 现在故意让绘制也读取面板的数字。若沿用旧计数，就可能读到列表中残留的两个旧位置，画出多余的光点。若等到新计数抵达，CPU 又会停下来。先确认哪一步必须使用同一帧的结果，才能决定哪些工作适合下面的排队方式。
 
@@ -40,7 +47,7 @@ sequenceDiagram
 假如先收到 12 的结果，再收到 10，就保留 12，释放 10 占用的位置。此时若切换了场景，清除已缓存的旧结果并更新 `epoch`。请求 11 完成时，虽然复制成功，它的数字也已与新场景无关。
 
 ```text
-
+# @title: 回读请求生命周期 | 提交/完成/发布/回收/消费五条规则
 提交：找到空闲槽，保存(sequence, sceneEpoch)，发出请求；满队列则跳过
 完成：先检查错误；成功时在API允许的数据寿命内复制结果
 发布：请求epoch等于当前epoch，且sequence大于已发布序号时替换结果
@@ -57,6 +64,7 @@ sequenceDiagram
 下面用 `ReadbackSlot` 记录每个位置，序号从 1 开始递增，`publishedSeq` 初值为 0。只有请求成功、场景匹配、序号更新且数据长度一致，才会替换 `latestCopy`。
 
 ```csharp
+// @title: 轮询并发布回读结果 | 成功+场景一致+序号更新+长度一致才替换副本
 struct ReadbackSlot {
     public bool inFlight; public ulong sequence; public uint epoch;
     public AsyncGPUReadbackRequest request;
@@ -89,6 +97,7 @@ Unity 6000.0 的 `AsyncGPUReadbackRequest` 在成功完成后只保留一帧结�
 新请求只使用空位。场景卸载时先停止提交，等所有引用源缓冲的 GPU 工作都完成后再释放它。
 
 ```csharp
+// @title: 提交新请求与源缓冲释放判定 | 满槽跳过，在途未清空不许释放
 struct ReadbackDiagnostics { public ulong submittedFrame, publishedFrame, skippedSubmits; }
 
 bool TryEnqueueReadback(GraphicsBuffer source, ReadbackSlot[] ring, uint activeEpoch,
@@ -119,6 +128,7 @@ bool CanReleaseSourceBuffer(ReadbackSlot[] ring) {
 统计数字落后两帧通常可以接受。用旧的遮挡结果决定本帧画什么，转动镜头时却可能漏掉刚露出的物体。下面根据相机移动距离和经过的帧数决定是否暂停剔除。
 
 ```csharp
+// @title: 旧剔除结果的失效判定 | 距离/方向/帧龄任一超限即保守回退
 var isTooFarAway = Vector3.Distance(currentCameraPosWS, recordCameraPosWS) >= maxCameraDistance;
 var isDifferentDir = Vector3.Dot(currentCameraForwardWS, recordCameraForwardWS) <= minDirectionCosine;
 var isStale = frameAge > maxResultAge;
@@ -159,5 +169,6 @@ if (isTooFarAway || isDifferentDir || isStale)
 ## 参考资料
 
 - [Unity 6000.0 AsyncGPUReadbackRequest](https://docs.unity3d.com/6000.0/Documentation/ScriptReference/Rendering.AsyncGPUReadbackRequest.html)
-
 - [计算示例](../examples/revision/shader_models.py)和[对应数例](../examples/revision/test_shader.py)
+- [NVIDIA CUDA Best Practices 13.4](https://docs.nvidia.com/cuda/cuda-c-best-practices-guide/index.html) 关于异步拷贝与流式重叠的章节，可与本文的复制/使用分离原则对照。
+- [FrameGraph与Render Graph 的异步资源管理（理解 FrameGraph）](https://zhuanlan.zhihu.com/p/639001043) 说明回读与其他 GPU 工作的资源依赖如何在帧图上表达。

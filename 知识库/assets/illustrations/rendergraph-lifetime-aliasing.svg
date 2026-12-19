@@ -1,0 +1,39 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 340" width="960" height="340" role="img" aria-labelledby="fg4">
+<title id="fg4">Render Graph编译期无消费通道反向剔除与寿命闭区间物理显存别名复用</title>
+<rect width="960" height="340" fill="#fbf9f4"/>
+<g font-family="Microsoft YaHei, PingFang SC, Noto Sans CJK SC, sans-serif">
+<text x="480" y="36" text-anchor="middle" fill="#1c1c1c" font-size="15.5" font-weight="600">编译后执行序号上的逻辑资源寿命区间 [FirstUse, LastUse] 与物理显存堆复用</text>
+<rect x="32" y="54" width="896" height="242" fill="#f4f0e6" stroke="#bfb8a8" stroke-width="1.2" rx="5"/>
+<line x1="228" y1="82" x2="228" y2="236" stroke="#ded8ca" stroke-width="1.4" stroke-dasharray="4 3"/>
+<rect x="166" y="68" width="124" height="26" rx="4" fill="#fbf9f4" stroke="#bfb8a8"/>
+<text x="228" y="85" text-anchor="middle" fill="#1c1c1c" font-size="11.5" font-weight="600">Pass 0: 降采样</text>
+<line x1="376" y1="82" x2="376" y2="236" stroke="#ded8ca" stroke-width="1.4" stroke-dasharray="4 3"/>
+<rect x="314" y="68" width="124" height="26" rx="4" fill="#fbf9f4" stroke="#bfb8a8"/>
+<text x="376" y="85" text-anchor="middle" fill="#1c1c1c" font-size="11.5" font-weight="600">Pass 1: 横向模糊</text>
+<line x1="524" y1="82" x2="524" y2="236" stroke="#ded8ca" stroke-width="1.4" stroke-dasharray="4 3"/>
+<rect x="462" y="68" width="124" height="26" rx="4" fill="#fbf9f4" stroke="#bfb8a8"/>
+<text x="524" y="85" text-anchor="middle" fill="#1c1c1c" font-size="11.5" font-weight="600">Pass 2: 纵向模糊</text>
+<line x1="672" y1="82" x2="672" y2="236" stroke="#ded8ca" stroke-width="1.4" stroke-dasharray="4 3"/>
+<rect x="610" y="68" width="124" height="26" rx="4" fill="#fbf9f4" stroke="#bfb8a8"/>
+<text x="672" y="85" text-anchor="middle" fill="#1c1c1c" font-size="11.5" font-weight="600">Pass 3: 暗角提取</text>
+<line x1="820" y1="82" x2="820" y2="236" stroke="#ded8ca" stroke-width="1.4" stroke-dasharray="4 3"/>
+<rect x="758" y="68" width="124" height="26" rx="4" fill="#fbf9f4" stroke="#bfb8a8"/>
+<text x="820" y="85" text-anchor="middle" fill="#1c1c1c" font-size="11.5" font-weight="600">Pass 4: 最终合成</text>
+<text x="152" y="134" text-anchor="end" fill="#1c1c1c" font-size="12" font-weight="600">逻辑纹理 HalfColor</text>
+<rect x="216" y="118" width="172" height="24" rx="4" fill="#2c5b78" fill-opacity="0.86"/>
+<circle cx="228" cy="130" r="3.5" fill="#fbf9f4"/>
+<circle cx="376" cy="130" r="3.5" fill="#fbf9f4"/>
+<text x="152" y="178" text-anchor="end" fill="#1c1c1c" font-size="12" font-weight="600">逻辑纹理 BlurTemp</text>
+<rect x="364" y="162" width="172" height="24" rx="4" fill="#9e4736" fill-opacity="0.86"/>
+<circle cx="376" cy="174" r="3.5" fill="#fbf9f4"/>
+<circle cx="524" cy="174" r="3.5" fill="#fbf9f4"/>
+<text x="152" y="222" text-anchor="end" fill="#1c1c1c" font-size="12" font-weight="600">逻辑纹理 Vignette</text>
+<rect x="660" y="206" width="172" height="24" rx="4" fill="#2c5b78" fill-opacity="0.86"/>
+<circle cx="672" cy="218" r="3.5" fill="#fbf9f4"/>
+<circle cx="820" cy="218" r="3.5" fill="#fbf9f4"/>
+<text x="404" y="135" fill="#2c5b78" font-size="11.5" font-weight="600">← 物理内存块 #0 [0, 1]</text>
+<text x="552" y="179" fill="#9e4736" font-size="11.5" font-weight="600">← 物理内存块 #1 [1, 2]（Pass 1 读写重叠）</text>
+<text x="646" y="223" text-anchor="end" fill="#2c5b78" font-size="11.5" font-weight="600">复用内存块 #0 [3, 4]（首用前完整覆写或清除） →</text>
+<text x="480" y="274" text-anchor="middle" fill="#49453e" font-size="12" font-weight="600">三张同规格临时纹理仅分配两份物理内存；若 Pass 4 停止读取 BlurTemp，Pass 0/1/2 在寿命统计前即被整链剔除</text>
+<text x="480" y="320" text-anchor="middle" fill="#5b564d" font-size="12.5">闭区间判据：仅当 last_use &lt; next.first_use（且跨队列已完成同步）时允许共享同一物理分配</text>
+</g></svg>

@@ -2,9 +2,18 @@
 
 *[[00_知识库说明/知识地图#着色器与绘制状态|着色器与绘制状态专题]]　·　入门读 [[03_Shader编程/Shader接口与数据流|着色器接口与数据流]]*
 
-要在模型上画一层等宽的三角形线框，每个像素都得知道自己离最近的边有多远。难处在于，同一个顶点常被好几个三角形共用。它在这片三角形里离对边两像素，在另一片里可能离对边十像素。
+要在模型上画一层等宽的三角形线框，每个像素都得知道自己离最近的边有多远。难处在于，同一个顶点常被好几个三角形共用。它在这片三角形里离对边两像素，在另一片里可能离对边十像素。把"离边距离"塞进顶点属性是行不通的：顶点根本不知道自己在下一片三角形里要回答哪个问题。
 
-几何着色器（Geometry Shader，GS）一次能看到一个完整图元。它可以给这个三角形单独算出三条高，再把距离交给光栅器插值。它也能改变输出形状，例如把一个点展开成广告牌。
+**几何着色器**（Geometry Shader，GS）一次能看到一个完整图元。它可以给这个三角形单独算出三条高，再把距离交给光栅器插值。它也能改变输出形状，例如把一个点展开成广告牌。这正是它与顶点着色器的本质区别：顶点阶段看单个顶点，几何阶段看整个图元，因此能做出"每片三角形各算各的"这类判断。
+
+全文的约定是：输入/输出图元在原语拓扑层面统一（点、线、三角形、条带、列表、邻接），输出的位置必须是**齐次裁剪空间**坐标，插值发生在光栅化阶段；`maxvertexcount(N)` 里的 $N$ 是单次调用的输出顶点上限，D3D10 起还额外限制每次调用最多写出 1024 个 32 位标量；屏幕空间距离一律用 `noperspective` 插值，因为它要求按屏幕线性而非透视校正。
+
+沿着"一次调用能看到什么—能发出什么—代价在哪"的顺序，全文依次拆解四个问题：
+
+1. **同一个顶点在两个三角形里给出两个不同的距离**：为什么必须由 GS 用两倍面积除以边长现算三条高，而不是让 VS 提前算好。
+2. **三顶点条带为什么会正反不一致**：相邻三角形绕序天然交替，接口语义按三角形序号交替调整，条带重启又怎样让第二张广告牌不连到第一张。
+3. **两张广告牌变成六个三角形**：`RestartStrip()` 在 `A3` 之后的那一次调用究竟在装配器上做了什么事。
+4. **为什么整片草地不该用 GS 做**：`maxvertexcount` 的静态资源预留、输出顺序重排压力，与实例化、Compute + 间接绘制、Mesh Shader 的取舍。
 
 ## 几何着色器的编程模型
 
@@ -29,6 +38,7 @@ flowchart LR
 HLSL 用输入数组接收三个顶点，用 `TriangleStream` 逐个发出顶点。
 
 ```hlsl
+// @title: HLSL 几何着色器骨架 | 一次看 3 顶点，逐个 Append
 [maxvertexcount(N)]
 void GSMain(triangle VS_OUT input[3], inout TriangleStream<GS_OUT> outStream)
 {
@@ -42,6 +52,7 @@ void GSMain(triangle VS_OUT input[3], inout TriangleStream<GS_OUT> outStream)
 GLSL 在 `layout` 里指定输入图元、输出拓扑和上限。
 
 ```glsl
+// @title: GLSL 几何着色器骨架 | layout 声明输入图元与最大顶点数
 layout(triangles) in;
 layout(triangle_strip, max_vertices = N) out;
 
@@ -91,6 +102,7 @@ GS 的输入类型要和前一阶段输出的图元一致。普通绘制可以�
 在屏幕空间计算三条边长和两倍面积。两倍面积除以边长就得到对边上的高。给三个角点分别写入一个非零分量，插值后每个分量都表示到一条边的距离。
 
 ```hlsl
+// @title: 线框距离 | 两倍面积除边长 = 三条高，noperspective 输出
 [maxvertexcount(3)]
 void GS(triangle VS_IN p[3], inout TriangleStream<GS_OUT> triStream)
 {
@@ -119,11 +131,12 @@ void GS(triangle VS_IN p[3], inout TriangleStream<GS_OUT> triStream)
 
 ### 广告牌：点扩展为四边形
 
-广告牌要求一个面片始终朝向相机。把每个广告牌存成一个点，几何着色器在 GPU 端把它扩展为两个三角形组成的四边形，CPU 每帧只需提交点列表，省去 CPU 端重建与回写顶点缓冲的开销。
+**广告牌**（Billboard）要求一个面片始终朝向相机。把每个广告牌存成一个点，几何着色器在 GPU 端把它扩展为两个三角形组成的四边形，CPU 每帧只需提交点列表，省去 CPU 端重建与回写顶点缓冲的开销。
 
 下面以世界空间的中心点、半宽和半高生成四个角点。世界上方向固定，水平方向由相机位置决定。
 
 ```hlsl
+// @title: 点 → 面向相机的四边形 | 压平视方向 y 分量得到水平右向量
 [maxvertexcount(4)]
 void GS(point VS_IN input[1], inout TriangleStream<GS_OUT> triStream)
 {
@@ -160,6 +173,7 @@ void GS(point VS_IN input[1], inout TriangleStream<GS_OUT> triStream)
 三次贝塞尔求值 `bezier3(t,P0,P1,P2,P3)` 的完整定义是 $(1-t)^3P_0+3(1-t)^2tP_1+3(1-t)t^2P_2+t^3P_3$，输入t在[0,1]，输出仍是视空间位置。t为0和1时分别得到首尾控制点。下列片段省略属性接口及uniform声明：
 
 ```glsl
+// @title: 视距驱动的贝塞尔细分 | 按中点距离选分段数，上限 63 段
 layout(lines_adjacency) in;
 layout(line_strip, max_vertices = 64) out;
 
@@ -218,7 +232,14 @@ void main() {
 - [[08_几何与网格/Tessellation与位移|曲面细分与位移]]
 - [[02_GPU与光栅化管线/Stream Output|Stream Output]]
 
+**试一试**　一次 GS 调用里先后追加两张广告牌各四个顶点，`maxvertexcount(8)` 也够用，为什么抓帧却看到六个三角形？
+
+> [!question]- 展开看推理
+> 因为两张牌之间没有调用 `RestartStrip()`。装配器在写出 B0 时仍记着 A2 和 A3，于是多出 `A2 A3 B0` 和 `A3 B0 B1` 两个横跨两张牌的长三角形，加上各自的两个共六个。
+
 ## 参考资料
 
 - [Microsoft HLSL Append](https://learn.microsoft.com/en-us/windows/win32/direct3dhlsl/dx-graphics-hlsl-so-append)
 - [Microsoft Geometry-Shader Stage](https://learn.microsoft.com/en-us/windows/win32/direct3d11/geometry-shader-stage)
+- [Fabian Giesen: A trip through the Graphics Pipeline](https://fgiesen.wordpress.com/2011/07/09/a-trip-through-the-graphics-pipeline-2011-index/) 说明几何阶段在硬件前端中的位置与顺序约束。
+- [从零开始软光栅04.在MVP之后 | 裁剪、三角形光栅化与深度测试](https://zhuanlan.zhihu.com/p/574019773) 对照理解 GS 输出为何必须是齐次裁剪空间位置。

@@ -2,11 +2,22 @@
 
 *[[00_知识库说明/知识地图#在引擎中加入效果|在引擎中加入效果专题]]　·　入门读 [[22_渲染引擎实现/引擎渲染扩展导读|引擎渲染扩展导读]]*
 
-一辆车从红色换成蓝色，游戏逻辑立刻知道新颜色，屏幕却要等**渲染线程**准备好绘制、GPU 执行并呈现才能变化。游戏线程已经在更新下一帧时，渲染线程仍可能处理上一次的状态。
+一辆车从红色换成蓝色，游戏逻辑立刻知道新颜色，屏幕却要等**渲染线程**准备好绘制、GPU 执行并呈现才能变化。游戏线程已经在更新下一帧时，渲染线程仍可能处理上一次的状态。UE5 把一帧切成游戏线程、渲染线程（含并行任务）与 RHI 命令行三段时间线，这些段彼此流水化，正是"颜色迟到一帧"这类现象的来源。
+
+为了让后文用词一致，先把三样东西分开说明：**场景代理**（SceneProxy）是渲染侧持有的数据快照，与游戏组件按帧同步；**命令列表**（RHICommandList）是渲染线程记下的一段待提交操作，它只认记下来的值，不认还活着的组件指针；**完成栅栏**（Fence）则回答"这段命令什么时候 GPU 真的执行完"，它的粒度与应用对象生命周期无关。
 
 Unreal 用场景代理保存渲染需要的对象数据。每个视图据此选择可见网格，渲染器安排网格绘制和全屏处理，再经渲染硬件接口（RHI）交给图形后端。排查颜色迟到时，可以跟着同一次更新走完这条路径。
 
 下文以 UE 5.4 的常规网格路径为例。GPU Scene、Nanite 和不同平台后端的具体调用位置要结合项目源码查看。
+
+顺着实现往下推，会让同一辆车显示旧颜色的四个关节是：
+
+1. **命令记的是指针还是值**：命令只保存组件指针、等执行时再读，两次更新可能都取到最终值，组件也可能已经销毁。
+2. **代理槽位会被复用**：命令排队时原代理的槽位可能已经分给新代理，需要校验代次并处理延迟注销。
+3. **两条相邻更新能不能合并**：绝对值颜色可以只应用最后一条，相对位移不行——先加 2 米再减 1 米，只留最后一条算出的结果与依次处理不同。
+4. **CPU 回读会被 GPU 完成时间拖住**：统计结果必须以帧号或请求 ID 交付，还要核对对象身份与结果年龄。
+
+下面从数据与线程边界开始。
 
 ## 数据与线程边界
 
@@ -57,6 +68,7 @@ CPU 渲染任务结束后，GPU 可能仍在读取资源。回收前须满足图
 *按值提交带版本号的代理颜色更新（C++ 片段）*
 
 ```cpp
+// @title: 颜色更新快照 | 按值拷贝，渲染侧只认版本号更大的更新
 struct FProxyColorSnapshot {
     uint64       Version;
     FLinearColor LinearColor;
@@ -81,6 +93,7 @@ void PushColorUpdateToRenderThread(FMySceneProxy* Proxy, FLinearColor NewColor, 
 *延迟注销并销毁代理（C++ 片段）*
 
 ```cpp
+// @title: 延迟销毁代理 | 先切断新更新，注销与释放投递到队尾
 // 游戏线程销毁组件时：先切断新更新，再将注销与释放投递至渲染线程队尾
 void BeginDeferredDestroyProxy(FMySceneProxy*& ProxyPtr) {
     FMySceneProxy* ProxyToRelease = ProxyPtr;
@@ -117,6 +130,7 @@ Global Shader 适合独立的全屏或计算功能。Material Shader 与 VertexF
 *声明全屏着色器参数并筛选平台变体（C++ 片段）*
 
 ```cpp
+// @title: 全屏着色器参数结构 | 排列维度控制变体，SM5 以下平台直接排除
 class FCustomCompositePS : public FGlobalShader
 {
 public:
@@ -189,6 +203,7 @@ Unreal 可以让选定对象写 Custom Depth/Stencil，再在 Post Process Mater
 *记录覆盖率查询来源并轮询读回状态（C++ 片段）*
 
 ```cpp
+// @title: 在途回读槽位 | 提交帧号与对象身份随回读请求一起保存
 struct FGpuCoverageStat { uint32 VisiblePixels; uint32 TotalPixels; };
 struct FPendingReadbackSlot {
     TUniquePtr<FRHIGPUBufferReadback> Readback;
@@ -211,6 +226,7 @@ void PollReadyReadbacks_RenderThread(TArray<FPendingReadbackSlot>& InFlight,
 *检查覆盖率是否属于当前对象、测量结果是否已过期（C++ 片段）*
 
 ```cpp
+// @title: 交付前校验年龄 | 过期结果直接丢弃，不投递给游戏线程
         const void* Mapped = Slot.Readback->Lock(sizeof(FGpuCoverageStat));
         FGpuCoverageStat Stat = *static_cast<const FGpuCoverageStat*>(Mapped);
         Slot.Readback->Unlock();
@@ -244,6 +260,11 @@ void PollReadyReadbacks_RenderThread(TArray<FPendingReadbackSlot>& InFlight,
 - 捕获游戏线程、渲染线程与 GPU，判断卡顿是编译、记录、等待还是执行。
 - 升级引擎时重新检查类型注册、参数结构、消费者和平台实现。
 
+**试一试**　游戏线程连发两次颜色更新（蓝色、绿色），渲染线程执行时该应用哪一次？
+
+> [!question]- 展开看推理
+> 按版本号应用较新的绿色，前提是两次之间没有绘制读取、也没有必须逐次执行的副作用；若代理已注销或槽位代次不符，就丢弃这条更新。
+
 ## 相关主题
 
 **按问题选读**　[[22_渲染引擎实现/Unreal RDG Pass实现|Unreal RDG 中的渲染通道]] · [[22_渲染引擎实现/Unreal自定义Mesh Pass|自定义网格绘制]]　·　[[00_知识库说明/知识地图#在引擎中加入效果|专题自测]]
@@ -256,5 +277,7 @@ void PollReadyReadbacks_RenderThread(TArray<FPendingReadbackSlot>& InFlight,
 
 - [Unreal RDG](https://dev.epicgames.com/documentation/en-us/unreal-engine/render-dependency-graph-in-unreal-engine?application_version=5.4)，Shader Parameter Structs与Resource Lifetimes。
 - [Unreal Mesh Drawing Pipeline](https://dev.epicgames.com/documentation/en-us/unreal-engine/mesh-drawing-pipeline-in-unreal-engine?application_version=5.4)，Cached and Dynamic Mesh Batches与FMeshPassProcessor。
+- [Threaded Rendering](https://dev.epicgames.com/documentation/en-us/unreal-engine/threaded-rendering-in-unreal-engine?application_version=5.4)，线程数据结构与资源释放章节。
 - Epic Games，Shader Development、Unreal Insights 与 Graphics Programming 官方文档。
 - 源码定位，`Renderer/Private`、`RenderGraphBuilder.h`、`RHICommandList.h`、`MeshPassProcessor.h`。
+- [剖析虚幻渲染体系（11）- RDG](https://zhuanlan.zhihu.com/p/101149903)　渲染线程与 RDG 的组织方式，配合源码定位阅读。

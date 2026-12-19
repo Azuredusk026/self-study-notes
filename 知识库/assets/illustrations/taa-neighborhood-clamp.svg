@@ -1,0 +1,47 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 356" width="960" height="356" role="img" aria-labelledby="fg3">
+<title id="fg3">TAA遮挡暴露深度拒绝与YCoCg颜色包围盒Clamp对Clip矫正几何对比</title>
+<defs>
+  <marker id="tArrB" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#2c5b78"/></marker>
+  <marker id="tArrR" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#9e4736"/></marker>
+</defs>
+<rect width="960" height="356" fill="#fbf9f4"/>
+<g font-family="Microsoft YaHei, PingFang SC, Noto Sans CJK SC, sans-serif">
+<text x="246" y="36" text-anchor="middle" fill="#1c1c1c" font-size="15.5" font-weight="600">深度拒绝：新露出的草地反投撞上上一帧的角色衣服</text>
+<text x="714" y="36" text-anchor="middle" fill="#1c1c1c" font-size="15.5" font-weight="600">YCoCg 邻域颜色盒矫正：独立钳制 Clamp vs 盒心截断 Clip</text>
+<rect x="30" y="54" width="432" height="254" fill="#f4f0e6" stroke="#bfb8a8" stroke-width="1.2" rx="5"/>
+<rect x="54" y="84" width="168" height="172" rx="4" fill="#dce6ec" stroke="#9e9789"/>
+<rect x="54" y="176" width="168" height="80" fill="#7b8b6f" fill-opacity="0.45"/>
+<text x="138" y="76" text-anchor="middle" fill="#1c1c1c" font-size="12.5" font-weight="600">上一帧 (t − 1)</text>
+<rect x="106" y="122" width="52" height="112" rx="6" fill="#c4513d" stroke="#8c2d1d" stroke-width="1.5"/>
+<circle cx="132" cy="198" r="5" fill="#fbf9f4" stroke="#1c1c1c" stroke-width="1.5"/>
+<text x="132" y="152" text-anchor="middle" fill="#fbf9f4" font-size="11" font-weight="600">衣服 z=2m</text>
+<rect x="270" y="84" width="168" height="172" rx="4" fill="#dce6ec" stroke="#9e9789"/>
+<rect x="270" y="176" width="168" height="80" fill="#7b8b6f" fill-opacity="0.45"/>
+<text x="354" y="76" text-anchor="middle" fill="#1c1c1c" font-size="12.5" font-weight="600">当前帧 (t)</text>
+<rect x="362" y="122" width="52" height="112" rx="6" fill="#c4513d" stroke="#8c2d1d" stroke-width="1.5"/>
+<circle cx="322" cy="198" r="5.5" fill="#2c5b78" stroke="#fbf9f4" stroke-width="1.5"/>
+<text x="322" y="222" text-anchor="middle" fill="#2c5b78" font-size="11" font-weight="600">草地 z=5m</text>
+<path d="M 316 192 Q 228 148 140 192" fill="none" stroke="#9e4736" stroke-width="1.8" stroke-dasharray="4 3" marker-end="url(#tArrR)"/>
+<text x="246" y="286" text-anchor="middle" fill="#8c2d1d" font-size="11.5" font-weight="600">|预测 5 m − 历史 2 m| = 3 m &gt; 0.1 m → 整条拒绝，防红衣鬼影</text>
+<text x="246" y="334" text-anchor="middle" fill="#5b564d" font-size="12.5">比较前须将当前点变换到上一帧观察空间，排除相机自身前后移动</text>
+<rect x="498" y="54" width="432" height="254" fill="#f4f0e6" stroke="#bfb8a8" stroke-width="1.2" rx="5"/>
+<line x1="544" y1="268" x2="888" y2="268" stroke="#766f63" stroke-width="1.3"/>
+<line x1="544" y1="268" x2="544" y2="82" stroke="#766f63" stroke-width="1.3"/>
+<text x="886" y="286" text-anchor="end" fill="#5b564d" font-size="11">亮度 Y</text>
+<text x="536" y="92" text-anchor="end" fill="#5b564d" font-size="11">色度</text>
+<rect x="586" y="144" width="148" height="98" fill="#2c5b78" fill-opacity="0.11" stroke="#2c5b78" stroke-width="2"/>
+<text x="660" y="258" text-anchor="middle" fill="#2c5b78" font-size="11.5" font-weight="600">当前 3×3 邻域颜色包围盒</text>
+<circle cx="612" cy="176" r="3.2" fill="#7b8b6f"/><circle cx="644" cy="216" r="3.2" fill="#7b8b6f"/>
+<circle cx="688" cy="164" r="3.2" fill="#7b8b6f"/><circle cx="712" cy="208" r="3.2" fill="#7b8b6f"/>
+<circle cx="660" cy="193" r="4.5" fill="#1c1c1c"/>
+<text x="652" y="188" text-anchor="end" fill="#1c1c1c" font-size="11" font-weight="600">盒心 C</text>
+<circle cx="856" cy="98" r="5.5" fill="#c4513d"/>
+<text x="856" y="84" text-anchor="middle" fill="#8c2d1d" font-size="11.5" font-weight="600">旧历史颜色 H</text>
+<line x1="856" y1="98" x2="660" y2="193" stroke="#2c5b78" stroke-width="1.6" stroke-dasharray="4 3"/>
+<circle cx="734" cy="157.1" r="5.5" fill="#2c5b78" stroke="#fbf9f4" stroke-width="1.4"/>
+<text x="746" y="164" fill="#2c5b78" font-size="11.5" font-weight="600">Clip 落点（保住色相方向）</text>
+<polyline points="856,98 856,144 734,144" fill="none" stroke="#b9964d" stroke-width="1.8" stroke-dasharray="3 2" marker-end="url(#tArrR)"/>
+<circle cx="734" cy="144" r="5" fill="#b9964d" stroke="#1c1c1c" stroke-width="1.2"/>
+<text x="734" y="132" text-anchor="middle" fill="#8b6d2c" font-size="11.5" font-weight="600">Clamp 撞上盒角（色度偏移）</text>
+<text x="714" y="334" text-anchor="middle" fill="#5b564d" font-size="12.5">Clip 沿 H → C 等比缩放至首次穿盒处，避免各分量各自卡死在顶角</text>
+</g></svg>

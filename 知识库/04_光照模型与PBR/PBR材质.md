@@ -2,11 +2,23 @@
 
 *[[00_知识库说明/知识地图#材质与表面反射|专题与自测 · 材质与表面反射]]*
 
-铜管上刷了一层红漆，划痕露出下面的铜。两处都偏红，为什么漆面上的灯光接近白色，划痕里的反光却带着铜色？
+铜管上刷了一层红漆，划痕露出下面的铜。两处都偏红，为什么漆面上的灯光接近白色，划痕里的反光却带着铜色？这个疑问正是**基于物理的渲染**（Physically Based Rendering，PBR）登场的理由。传统按经验调出来的材质，换个灯光角度、换张环境图，塑料感与金属感就会一起垮掉：高光要么永远贴在同一个位置，要么随视角跳变；白色环境下的粗糙铁块突然黑成一团。PBR 用一套**能量守恒**（energy conservation）的参数约定，把这些经验凑出来的假象收回到统一的反射语义里。
+
+要让后面的推导对得上号，先把全文的参数约定说清楚。所有颜色都在**线性颜色空间**参与计算，亮度和辐照强度按线性数值处理；金属度 $metallic\in[0,1]$ 用来在电介质与金属之间做插值权重，粗糙度 $roughness\in[0,1]$ 直接决定微表面法线分布的展宽，常被平方为 $\alpha=roughness^2$。正入射镜面反射率记作 $F_0$，它与法线方向 $\mathbf{N}$、视线方向 $\mathbf{V}$、光线方向 $\mathbf{L}$、视线与光线的半向量 $\mathbf{H}$ 在全文保持同一约定。这套约定下文逐条用到，也决定了材质贴图各自该走哪条采样路径。
+
+顺着实现一步步推，铜管这件小事会牵连出五个核心关节：
+
+1. **同一块红料为什么能映出两种颜色的灯**：金属与电介质在高光来源上有何本质区别，$F_0$ 凭什么能直接当颜色用？
+2. **镜面反射和漫反射的能量从哪来**：$k_s=F$、$k_d=(1-k_s)(1-metallic)$ 只是实时计算里的局部近似，真正的半球能量约束长什么样？
+3. **一张贴图该按什么颜色空间读**：Base Color 走 sRGB，Roughness 和 ORM 走线性。读错一条，画面上到底会偏多少个数量级？
+4. **贴图里哪些信息不该被烘焙进去**：高光、阴影、AO 黑边、色调映射后的颜色，为什么画进 Base Color 反而会让材质失去物理表现？
+5. **材质到底标定得怎么样**：怎样搭一个可复现的检查场景，把参数错误和光照错误分开？
 
 ## 移动白灯，哪些颜色会跟着走
 
 把铜管放到窗边，旁边架一盏小白灯。固定相机和曝光，把灯从左向右移。漆面上那条窄亮带会扫过一大片红色，红漆的边界却留在原处。移走灯，亮带消失，铜管上还能看见窗框。要解释一个像素的颜色，得先认出有哪些光照过来，再看表面把其中哪些光送向相机。
+
+这条观察线索提示了一个分辨依据：**跟着光源移动的那部分，是镜面反射；留在原处的那部分，是表面自己的颜色**。把这部分先分开，才谈得上给材质定参数。
 
 ### 为什么两块同样红的表面会映出不同颜色的灯
 
@@ -31,6 +43,8 @@
 把漆面调粗可以改变从哪些方向看得到高光，却无法让没照到的点收到相邻点的光。要预测红边有多宽，就得把入射点到出射点的距离也算进去。[[04_光照模型与PBR/皮肤次表面散射|皮肤次表面散射]] 从这段距离推到各颜色通道的扩散范围。若红色还跨过手指轮廓染上了背后的铜管，先检查屏幕空间滤波有没有把两块表面混到一起。
 
 ## 反射语义
+
+前面几组对照已经把问题拆到了最底层：颜色来自哪条光路，参数就该怎么分工。下面把这套分工写成可实现的规则。
 
 ### Metalness/Roughness 工作流
 
@@ -89,6 +103,8 @@ $E$ 是方向到半球的反射率。满足互易性时，也可固定出射方�
 
 ## 纹理参数
 
+反射语义定下来之后，剩下的问题是每一条语义该由哪张贴图的哪条通道承载。这里最容易出错的地方不在公式，而在采样路径。
+
 ### Base Color 的边界
 
 Base Color 不应包含：
@@ -145,6 +161,7 @@ HDR Emissive 应在线性空间保存和计算。最终画面亮度还会受曝�
 *解包 ORM 线性通道并推导折射率 F0 与间接镜面遮挡（HLSL 片段）*
 
 ```hlsl
+// @title: 解包 PBR 材质参数 | ORM 线性通道 + 折射率 F0 + 间接镜面遮挡
 struct PBRMaterialParams {
     float3 baseColor;
     float  metallic;
@@ -208,7 +225,7 @@ flowchart LR
 
 ### 粗糙度读错后，高光中心会亮多少
 
-把灯、相机和表面法线对齐，单独看镜面项。`UnpackPBRMaterial` 对折射率 1.5 的非金属给出 $F_0=((1.5-1)/(1.5+1))^2=0.04$。沿着下图跟踪粗糙度，注意两次平方分别在哪一步发生。
+表格给的是症状，接下来把最快的那个症状算成具体倍数。把灯、相机和表面法线对齐，单独看镜面项。`UnpackPBRMaterial` 对折射率 1.5 的非金属给出 $F_0=((1.5-1)/(1.5+1))^2=0.04$。沿着下图跟踪粗糙度，注意两次平方分别在哪一步发生。
 
 ```text
 绿色通道 r=0.5 → 材质解包 α=r²=0.25 → ggx_d 内部 a2=α²=0.0625
@@ -221,6 +238,7 @@ flowchart LR
 在 `知识库/examples/revision` 目录下，用 Python 只改变绿色通道的读取方式。
 
 ```python
+# @title: 对比粗糙度按线性 / 按 sRGB 解码的高光峰值 | 正入射峰值差约 30 倍
 from lighting_models import specular
 from post_models import srgb_decode
 
@@ -233,6 +251,8 @@ for r in (0.5, srgb_decode(0.5)):
 
 ## 资产与标定
 
+数值验证完，问题就落到管线一侧：这些数值是怎么从源图一路传进着色器的。
+
 ### 从源图到着色器
 
 假设铜管在制作工具里有细密划痕，导入后却像抛过光。先在着色器中显示采样到的粗糙度，用一块已知灰度的区域对照源图。黑白颠倒时，先确认导出的是 Smoothness 还是 Roughness。数值偏小但明暗顺序没变时，检查 sRGB 解码和 ORM 通道顺序。
@@ -244,6 +264,7 @@ for r in (0.5, srgb_decode(0.5)):
 *检查 PBR 贴图 sRGB 标记与线性亮度分位数区间（Python 参考实现）*
 
 ```python
+# @title: PBR 贴图导入审计 | sRGB 标记 + 反照率分位区间 + 金属度过渡占比
 from dataclasses import dataclass
 @dataclass
 class TextureImportMeta:
@@ -271,7 +292,7 @@ def audit_pbr_texture(meta: TextureImportMeta, allow_exceptions: set[str]) -> li
 
 ### 材质标定场景
 
-一个稳定的材质检查场景应包含：
+审计脚本只能查出格式层面的问题，参数本身合不合理还要靠场景。一个稳定的材质检查场景应包含：
 
 - 中性灰背景；
 - 已知强度和色温的主光；
@@ -284,11 +305,12 @@ def audit_pbr_texture(meta: TextureImportMeta, allow_exceptions: set[str]) -> li
 
 ### 漫反射与镜面能量分配
 
-下列 HLSL 调用片段使用 [[04_光照模型与PBR/BRDF与微表面模型|BRDF与微表面模型]] 中展开的 `EvaluateDirectResponse`。输入颜色已在线性空间，方向已归一化，`incidentContribution` 包含光源强度与距离衰减，`visibility` 为 $[0,1]$ 的可见性。
+场景立住之后，最后要确认调用端没有把能量重复乘一遍。下列 HLSL 调用片段使用 [[04_光照模型与PBR/BRDF与微表面模型|BRDF与微表面模型]] 中展开的 `EvaluateDirectResponse`。输入颜色已在线性空间，方向已归一化，`incidentContribution` 包含光源强度与距离衰减，`visibility` 为 $[0,1]$ 的可见性。
 
 *根据金属度插值 F0 并调用直接光 BRDF 响应函数（HLSL 片段）*
 
 ```hlsl
+// @title: 金属度插值 F0 并调用直接光响应 | 调用端不得再次乘入射余弦
 float3 dielectricF0 = 0.04.xxx; // 本资产约定 etaIncident=1，etaTransmitted=1.5
 float3 F0 = lerp(dielectricF0, baseColor, metallic);
 float3 response = EvaluateDirectResponse(
@@ -303,6 +325,13 @@ float3 result = response * incidentContribution * visibility;
 回到铜管，分别输出 $k_d$ 和 $F_0$。露铜处的漫反射权重应为零，正入射反射带铜色。漆面保留红色漫反射，折射率约 1.5 时正入射反射率约为 0.04。换一张没有亮窗的 HDRI，反光可以变暗，这两个材质参数应保持不变。
 
 若只有掠射角异常，查看菲涅尔项使用的 $V\cdot H$。宏观法线与视线的夹角无法代替微面入射角。[光照模型检查](../examples/revision/test_lighting.py)可用于对照单次散射的半球积分。
+
+**试一试**　把金属度和粗糙度都设成 0，随后只把光源换成一张纯白均匀环境图，高光峰值明明没变，为什么整块金属看起来反而更暗？
+
+> [!question]- 展开看推理
+> 峰值亮度与积分亮度是两件事。粗糙度趋于 0 时微表面法线分布收得极窄，高光波瓣变尖，固定方向上的峰值 $F_0 D/4$ 抬得很高，但波瓣覆盖的立体角同步缩小；换成均匀环境后，相机在每个方向上都采到这份窄波瓣，观感取决于积分能量而不是峰值。
+>
+> 同时，单次散射近似没有计算光在微面间的多次反弹，光滑且高反射率的表面对这份缺失最敏感——光进来后被反复反射却从未离开表面，能量就凭空消失了。Kulla–Conty 一类补偿正是按半球反射量补回这部分，排查时应固定曝光与 IBL 约定，再对比有无补偿的结果。
 
 ## 相关主题
 
@@ -319,5 +348,8 @@ float3 result = response * incidentContribution * visibility;
 ## 参考资料
 
 - [Google Filament：Material system](https://google.github.io/filament/main/filament.html#materialsystem)，核对材料参数及能量损失。
+- [Google Filament：Physically Based Rendering Guide](https://google.github.io/filament/Filament.html)，材质工作流与金属度/粗糙度模型的完整参考。
+- [Brian Karis：Real Shading in Unreal Engine 4（SIGGRAPH 2013）](https://blog.selfshadow.com/publications/s2013-shading-course/)，实时 PBR 参数约定的工程落地原文。
+- [Filament 引擎的 PBR 实现（知乎专栏）](https://zhuanlan.zhihu.com/p/411393008)，中文视角的材质解包与能量分配实现笔记。
 - Adobe Substance 3D, *PBR Guide*.
 - Epic Games, *Physically Based Materials*.

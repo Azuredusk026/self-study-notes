@@ -2,15 +2,22 @@
 
 *[[00_知识库说明/知识地图#纹理压缩和显存|纹理压缩和显存专题]]　·　入门读 [[06_纹理技术/纹理压缩格式|纹理压缩格式]]*
 
-一张地形贴图覆盖整座城市，镜头却只看得到脚下一小段人行道。能不能只加载这一段路的高清细节？如果还没加载好，路面该显示什么？
+一张地形贴图覆盖整座城市，镜头却只看得到脚下一小段人行道。能不能只加载这一段路的高清细节？如果还没加载好，路面该显示什么？前面的 [[06_纹理技术/Texture Streaming|纹理流送]] 回答的是「整级 Mip 要不要加载」，而这里的问题更细一层：最细一级本身大到装不进去，但其中的一小块才是真正用到的——所以要连**层级内部**都按空间切分。
 
-**虚拟纹理**把每一级 Mip 切成小页。着色器先用地形 UV 找到逻辑页，再查**页表**，得知它在物理缓存中的位置。细页缺失时，可以临时读覆盖同一块地面的粗页。这个过程必须始终指向同一块地面，连页边缘参与过滤的几个纹素也要算在内。
+**虚拟纹理**（Virtual Texture）把每一级 Mip 切成小页。着色器先用地形 UV 找到逻辑页，再查**页表**，得知它在物理缓存中的位置。细页缺失时，可以临时读覆盖同一块地面的粗页。这个过程必须始终指向同一块地面，连页边缘参与过滤的几个纹素也要算在内。全文的页网格模型约定：正方形纹理，基级有 $N\times N$ 页、$N$ 为 2 的幂；每页内部 $B\times B$ 纹素，边框宽 $b$；物理槽边长 $S=B+2b$；页表覆盖 $0\le m\le\log_2 N$，更粗的层级称为尾部 Mip；所有坐标先限定到 $[0,1)$。
+
+从「虚拟地址」到「屏幕上正确的像素」，有四个环节紧密咬合：
+
+1. **页表怎么寻址**：页表键是 $(m,p_x,p_y)$，表项记槽坐标、有效位与内容版本；页内位置的换算为什么不能再多叠加半个纹素。
+2. **跟着红线跨过一条页边**：红线画在第 127 列，向右走一个纹素页号就变成 1、页内横坐标又回到开头，此时页边框保存的是谁的纹素。
+3. **缺页时退回哪一张**：回退到粗页必须按粗层的页数 $n$ 重算 $p$ 与 $f$，沿用细页的局部坐标会整块错位。
+4. **页边界上导数为什么会炸**：物理 UV 里含页号跳变，直接对它求导会在页边画出黑线，正确顺序是先对虚拟 UV 求导再按 $nB/C$ 缩放。
 
 ## 逻辑页与物理槽
 
 ### 页坐标与物理槽映射
 
-以下模型使用正方形纹理，基级有N×N页，N为2的幂；每页内部为B×B纹素，边框宽b。本文页网格模型只覆盖整数层级 `0 <= m <= log2(N)`。第m级有 `n=N/2^m` 页，单个物理槽的边长为 `S=B+2b`。所有坐标先限定到[0,1)，Wrap材质先取小数部分，Clamp材质则处理1处的页索引上界。
+以下模型使用正方形纹理，基级有N×N页，N为2的幂；每页内部为B×B纹素，边框宽b。本页页网格模型只覆盖整数层级 `0 <= m <= log2(N)`。第m级有 `n=N/2^m` 页，单个物理槽的边长为 `S=B+2b`。所有坐标先限定到[0,1)，Wrap材质先取小数部分，Clamp材质则处理1处的页索引上界。
 
 给定虚拟UV，目标页坐标和页内位置为：
 
@@ -32,13 +39,14 @@ $$uv_{physical}=\frac{sS+b+fB}{C}.$$
 
 ### 尾部 Mip 边界与地址换算
 
-到 `m=log2(N)` 时，整张纹理缩成一页，但这一页仍有 B×B 个内部纹素。完整纹理链更粗的 B/2、B/4 至 1×1 级属于尾部 mip，需要单独存放、打包或采用能够隔离过滤的布局；不能把本页的整数页数公式继续除到小于一。本文地址模型对这些层级明确报超范围，不把它们误报为缺少驻留祖先。产品也可以选择截断最粗层：UE5.6文档说明最低分辨率mip受Tile尺寸限制，高频内容可能因此出现混叠；这属于具体实现的画质取舍。
+到 `m=log2(N)` 时，整张纹理缩成一页，但这一页仍有 B×B 个内部纹素。完整纹理链更粗的 B/2、B/4 至 1×1 级属于尾部 mip，需要单独存放、打包或采用能够隔离过滤的布局；不能把本页的整数页数公式继续除到小于一。本页地址模型对这些层级明确报超范围，不把它们误报为缺少驻留祖先。产品也可以选择截断最粗层：UE5.6文档说明最低分辨率mip受Tile尺寸限制，高频内容可能因此出现混叠；这属于具体实现的画质取舍。
 
 下面先把坐标按 Wrap 或 Clamp 处理，再将它拆成整数页号和页内小数。`mip` 超过根页层级时，调用端需要按尾部 Mip 的存储方式另行寻址。
 
 *逻辑页索引计算与尾部 Mip 边界校验（C++ 片段）*
 
 ```cpp
+// @title: 逻辑页寻址 | 先归约坐标，再拆整数页号与页内小数，非 2 的幂/尾部 mip 直接报超界
 struct VirtualPageLayout {
     uint32_t basePages, pageSize, borderSize, cacheSize; // 页数与纹素尺寸
 };
@@ -68,6 +76,7 @@ PageAddressResult ComputePageAddress(
 *物理槽坐标与局部 UV 转物理缓存 UV（C++ 片段）*
 
 ```cpp
+// @title: 物理 UV 换算 | 槽步长含两侧边框，+b 跳过左边框进入有效纹素区
 std::pair<float, float> ToPhysicalUV(
     const VirtualPageLayout& cfg,
     uint32_t slotX, uint32_t slotY,
@@ -112,6 +121,7 @@ flowchart LR
 *定义页表结构并构造目标层反馈页键（HLSL 片段）*
 
 ```hlsl
+// @title: 反馈页键 | 用目标层（不是回退层）计算缺页请求，供去重队列使用
 struct PageEntry {
     uint2 slot;   // 物理槽坐标 s
     uint  mip;    // 命中或回退到的驻留祖先层 m
@@ -135,6 +145,7 @@ PageFeedbackKey MakeTargetPageKey(float2 virtualUV, uint targetMip, uint rootMip
 *逐层向上重算页坐标寻找驻留祖先（HLSL 片段）*
 
 ```hlsl
+// @title: 祖先页搜索 | 每层用该层页数重算 p，命中即返回并标记是否发生过缺页
 bool ResolveResidentPage(
     Texture2D<uint4> pageTable, float2 virtualUV, uint targetMip, uint rootMip,
     uint basePages, out PageEntry outEntry, out PageFeedbackKey outMissingKey, out bool hadPageFault)
@@ -187,6 +198,7 @@ bool ResolveResidentPage(
 *虚拟纹理物理坐标映射与显式梯度缩放采样（HLSL 片段）*
 
 ```hlsl
+// @title: 物理采样 | 按实际驻留层重算 f，梯度按 nB/C 缩放后 SampleGrad
 float4 SampleVirtualTexture(
     Texture2D<float4> physicalCache,
     SamplerState linearSampler,
@@ -232,6 +244,7 @@ float4 SampleVirtualTexture(
 *定义物理槽位状态并推进页表版本解绑旧映射（C++ 示例）*
 
 ```cpp
+// @title: 槽位淘汰 | 推进页表版本移除旧映射，槽进入 Retiring 而不是立刻空闲
 enum class SlotState : uint8_t { Free, Resident, Retiring, Uploading };
 
 struct PhysicalSlot {
@@ -256,6 +269,7 @@ bool BeginSlotEviction(PhysicalSlot& slot, uint64_t currentSubmitFence, uint64_t
 *检查录制计数与 GPU Fence 后复用物理槽位（C++ 示例）*
 
 ```cpp
+// @title: 槽位复用 | 录制引用归零且 GPU 跑到 Fence 之后才允许覆写
 bool TryReuseRetiredSlot(PhysicalSlot& slot, uint64_t completedGpuFence, uint64_t newPageKey) {
     if (slot.state != SlotState::Retiring) return false;
     if (slot.recordingPinCount > 0 || completedGpuFence < slot.unmapFenceValue)
@@ -297,5 +311,8 @@ bool TryReuseRetiredSlot(PhysicalSlot& slot, uint64_t completedGpuFence, uint64_
 
 ## 参考资料
 
-- [Epic，Streaming Virtual Texturing，UE5.6](https://dev.epicgames.com/documentation/en-us/unreal-engine/streaming-virtual-texturing-in-unreal-engine?application_version=5.6)：2026-10-22核读页面粒度、性能、Tile Border限制与反应式流送；本文地址公式是明确布局下的独立推导。
+- [Epic，Streaming Virtual Texturing，UE5.6](https://dev.epicgames.com/documentation/en-us/unreal-engine/streaming-virtual-texturing-in-unreal-engine?application_version=5.6)：2026-10-22核读页面粒度、性能、Tile Border限制与反应式流送；本页地址公式是明确布局下的独立推导。
 - [Epic，Runtime Virtual Texturing](https://dev.epicgames.com/documentation/en-us/unreal-engine/runtime-virtual-texturing-in-unreal-engine?application_version=5.6)：运行时页面内容生成与消费者关系；实际工程配置与捕获另验。
+- [浅谈 Virtual Texture](https://zhuanlan.zhihu.com/p/138484024)：逻辑页/物理槽、页表与页边框的中文实现笔记，可与本页的地址公式逐项对照。
+- [UE4中的虚拟纹理 Virtual Texturing](https://zhuanlan.zhihu.com/p/392599610)：RVT 的脏页标记与生产者/消费者同步，对应「运行时虚拟纹理」一节。
+- [Unity实现移动平台超大地形RVT](https://zhuanlan.zhihu.com/p/300731406)：移动端落地时页尺寸、物理缓存与反馈裁剪的取舍。
