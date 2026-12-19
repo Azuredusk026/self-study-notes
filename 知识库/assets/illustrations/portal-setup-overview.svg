@@ -1,0 +1,137 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 396" width="960" height="396" role="img" aria-labelledby="t1">
+<title id="t1">传送门目标画面与A/B门180度镜像观察几何</title>
+<defs>
+  <clipPath id="vpLeft"><rect x="34" y="62" width="416" height="270" rx="5"/></clipPath>
+  <clipPath id="vpRight"><rect x="498" y="62" width="428" height="270" rx="5"/></clipPath>
+  <marker id="arrBlue" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+    <path d="M 0 1 L 10 5 L 0 9 z" fill="#2c5b78"/>
+  </marker>
+  <marker id="arrRed" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+    <path d="M 0 1 L 10 5 L 0 9 z" fill="#9e4736"/>
+  </marker>
+  <marker id="arrInk" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+    <path d="M 0 1 L 10 5 L 0 9 z" fill="#49453e"/>
+  </marker>
+</defs>
+<rect width="960" height="396" fill="#fbf9f4"/>
+<g font-family="Microsoft YaHei, PingFang SC, Noto Sans CJK SC, sans-serif">
+<text x="242" y="38" text-anchor="middle" fill="#1c1c1c" font-size="15.5" font-weight="600">目标画面：站在 A 门偏右侧，望见 B 门左前方</text>
+<text x="712" y="38" text-anchor="middle" fill="#1c1c1c" font-size="15.5" font-weight="600">俯视几何：绕门上方向轴旋转 180° 的镜像视点</text>
+<defs><clipPath id="doorClip"><polygon points="166.0,281.8 330.8,297.5 332.4,116.4 164.9,127.1"/></clipPath></defs>
+<g clip-path="url(#vpLeft)">
+<rect x="34" y="62" width="416" height="127.6" fill="#e9e4d8"/>
+<rect x="34" y="189.6" width="416" height="142.4" fill="#ded8c8"/>
+<polygon points="34,62 450,62 781.0,340.1 -23.9,263.8" fill="#ece7dc"/>
+<line x1="-23.9" y1="263.8" x2="781.0" y2="340.1" stroke="#b8b09f" stroke-width="1.2"/>
+<line x1="95.0" y1="275.1" x2="-3531.5" y2="1684.8" stroke="#c5beae" stroke-width="1"/>
+<line x1="127.8" y1="278.2" x2="-2844.5" y2="1684.8" stroke="#c5beae" stroke-width="1"/>
+<line x1="163.0" y1="281.5" x2="-2157.4" y2="1684.8" stroke="#c5beae" stroke-width="1"/>
+<line x1="200.9" y1="285.1" x2="-1470.4" y2="1684.8" stroke="#c5beae" stroke-width="1"/>
+<line x1="242.0" y1="289.0" x2="-783.3" y2="1684.8" stroke="#c5beae" stroke-width="1"/>
+<line x1="286.5" y1="293.3" x2="-96.3" y2="1684.8" stroke="#c5beae" stroke-width="1"/>
+<line x1="335.0" y1="297.8" x2="590.7" y2="1684.8" stroke="#c5beae" stroke-width="1"/>
+<line x1="388.0" y1="302.9" x2="1277.8" y2="1684.8" stroke="#c5beae" stroke-width="1"/>
+<line x1="446.2" y1="308.4" x2="1964.8" y2="1684.8" stroke="#c5beae" stroke-width="1"/>
+<line x1="27.7" y1="284.4" x2="557.2" y2="344.5" stroke="#c5beae" stroke-width="1"/>
+<line x1="-21.9" y1="300.7" x2="633.8" y2="393.5" stroke="#c5beae" stroke-width="1"/>
+<line x1="-92.1" y1="323.9" x2="781.2" y2="487.9" stroke="#c5beae" stroke-width="1"/>
+<line x1="-199.3" y1="359.2" x2="1182.8" y2="744.8" stroke="#c5beae" stroke-width="1"/>
+<line x1="-383.0" y1="419.8" x2="1948.4" y2="1684.8" stroke="#c5beae" stroke-width="1"/>
+<line x1="-770.8" y1="547.7" x2="-655.1" y2="1684.8" stroke="#c5beae" stroke-width="1"/>
+<g clip-path="url(#doorClip)">
+<rect x="34" y="62" width="416" height="127.6" fill="#dce6ec"/>
+<rect x="34" y="189.6" width="416" height="142.4" fill="#e6dfd0"/>
+<line x1="34" y1="189.6" x2="450" y2="189.6" stroke="#9db0bc" stroke-width="1.2"/>
+<line x1="36.0" y1="269.5" x2="221.5" y2="216.4" stroke="#b9964d" stroke-opacity="0.55" stroke-width="1.1"/>
+<line x1="64.5" y1="272.2" x2="233.0" y2="216.6" stroke="#b9964d" stroke-opacity="0.55" stroke-width="1.1"/>
+<line x1="95.0" y1="275.1" x2="244.6" y2="217.0" stroke="#b9964d" stroke-opacity="0.55" stroke-width="1.1"/>
+<line x1="127.8" y1="278.2" x2="256.5" y2="217.3" stroke="#b9964d" stroke-opacity="0.55" stroke-width="1.1"/>
+<line x1="163.0" y1="281.5" x2="268.7" y2="217.6" stroke="#b9964d" stroke-opacity="0.55" stroke-width="1.1"/>
+<line x1="200.9" y1="285.1" x2="281.2" y2="217.9" stroke="#b9964d" stroke-opacity="0.55" stroke-width="1.1"/>
+<line x1="242.0" y1="289.0" x2="294.0" y2="218.2" stroke="#b9964d" stroke-opacity="0.55" stroke-width="1.1"/>
+<line x1="286.5" y1="293.3" x2="307.1" y2="218.6" stroke="#b9964d" stroke-opacity="0.55" stroke-width="1.1"/>
+<line x1="335.0" y1="297.8" x2="320.5" y2="218.9" stroke="#b9964d" stroke-opacity="0.55" stroke-width="1.1"/>
+<line x1="388.0" y1="302.9" x2="334.2" y2="219.3" stroke="#b9964d" stroke-opacity="0.55" stroke-width="1.1"/>
+<line x1="446.2" y1="308.4" x2="348.3" y2="219.7" stroke="#b9964d" stroke-opacity="0.55" stroke-width="1.1"/>
+<line x1="510.3" y1="314.5" x2="362.7" y2="220.0" stroke="#b9964d" stroke-opacity="0.55" stroke-width="1.1"/>
+<line x1="581.3" y1="321.2" x2="377.4" y2="220.4" stroke="#b9964d" stroke-opacity="0.55" stroke-width="1.1"/>
+<line x1="536.1" y1="298.9" x2="66.8" y2="260.7" stroke="#b9964d" stroke-opacity="0.45" stroke-width="1"/>
+<line x1="504.1" y1="283.0" x2="91.4" y2="253.6" stroke="#b9964d" stroke-opacity="0.45" stroke-width="1"/>
+<line x1="480.1" y1="271.2" x2="111.7" y2="247.8" stroke="#b9964d" stroke-opacity="0.45" stroke-width="1"/>
+<line x1="461.6" y1="262.0" x2="128.5" y2="243.0" stroke="#b9964d" stroke-opacity="0.45" stroke-width="1"/>
+<line x1="446.8" y1="254.7" x2="142.8" y2="238.9" stroke="#b9964d" stroke-opacity="0.45" stroke-width="1"/>
+<line x1="434.7" y1="248.7" x2="155.0" y2="235.4" stroke="#b9964d" stroke-opacity="0.45" stroke-width="1"/>
+<line x1="424.6" y1="243.7" x2="165.7" y2="232.4" stroke="#b9964d" stroke-opacity="0.45" stroke-width="1"/>
+<line x1="416.1" y1="239.5" x2="175.0" y2="229.7" stroke="#b9964d" stroke-opacity="0.45" stroke-width="1"/>
+<line x1="408.9" y1="235.9" x2="183.2" y2="227.3" stroke="#b9964d" stroke-opacity="0.45" stroke-width="1"/>
+<line x1="402.6" y1="232.8" x2="190.5" y2="225.2" stroke="#b9964d" stroke-opacity="0.45" stroke-width="1"/>
+<line x1="397.1" y1="230.1" x2="197.0" y2="223.4" stroke="#b9964d" stroke-opacity="0.45" stroke-width="1"/>
+<line x1="392.2" y1="227.7" x2="202.9" y2="221.7" stroke="#b9964d" stroke-opacity="0.45" stroke-width="1"/>
+<line x1="387.9" y1="225.6" x2="208.2" y2="220.2" stroke="#b9964d" stroke-opacity="0.45" stroke-width="1"/>
+<line x1="384.0" y1="223.7" x2="213.1" y2="218.8" stroke="#b9964d" stroke-opacity="0.45" stroke-width="1"/>
+<line x1="380.6" y1="222.0" x2="217.5" y2="217.5" stroke="#b9964d" stroke-opacity="0.45" stroke-width="1"/>
+<polygon points="245.0,230.6 234.5,230.2 234.5,168.4 245.0,168.2" fill="#7b8b6f" stroke="#4f5d46" stroke-width="1.3"/>
+<polygon points="268.1,254.2 255.9,253.4 256.0,182.4 268.3,182.3" fill="#c46d56" stroke="#8c3f2b" stroke-width="1.3"/>
+</g>
+<polygon points="166.0,281.8 330.8,297.5 332.4,116.4 164.9,127.1" fill="none" stroke="#2c5b78" stroke-width="4.5" stroke-linejoin="round"/>
+<text x="248.6" y="111.7" text-anchor="middle" fill="#2c5b78" font-size="13.5" font-weight="600">A 门（触发门）</text>
+</g>
+<rect x="34" y="62" width="416" height="270" fill="none" stroke="#bfb8a8" stroke-width="1.2" rx="5"/>
+<text x="242" y="362" text-anchor="middle" fill="#5b564d" font-size="12.5">地面格线跨过门槛连续延伸，门内呈现 B 门外近红柱与远绿柱的视差</text>
+<g clip-path="url(#vpRight)">
+<rect x="498" y="62" width="428" height="270" fill="#f4f0e6"/>
+<line x1="526" y1="62" x2="526" y2="332" stroke="#e5dfd2" stroke-width="1"/>
+<line x1="558" y1="62" x2="558" y2="332" stroke="#e5dfd2" stroke-width="1"/>
+<line x1="590" y1="62" x2="590" y2="332" stroke="#e5dfd2" stroke-width="1"/>
+<line x1="622" y1="62" x2="622" y2="332" stroke="#e5dfd2" stroke-width="1"/>
+<line x1="654" y1="62" x2="654" y2="332" stroke="#e5dfd2" stroke-width="1"/>
+<line x1="686" y1="62" x2="686" y2="332" stroke="#e5dfd2" stroke-width="1"/>
+<line x1="718" y1="62" x2="718" y2="332" stroke="#e5dfd2" stroke-width="1"/>
+<line x1="750" y1="62" x2="750" y2="332" stroke="#e5dfd2" stroke-width="1"/>
+<line x1="782" y1="62" x2="782" y2="332" stroke="#e5dfd2" stroke-width="1"/>
+<line x1="814" y1="62" x2="814" y2="332" stroke="#e5dfd2" stroke-width="1"/>
+<line x1="846" y1="62" x2="846" y2="332" stroke="#e5dfd2" stroke-width="1"/>
+<line x1="878" y1="62" x2="878" y2="332" stroke="#e5dfd2" stroke-width="1"/>
+<line x1="910" y1="62" x2="910" y2="332" stroke="#e5dfd2" stroke-width="1"/>
+<line x1="498" y1="86" x2="926" y2="86" stroke="#e5dfd2" stroke-width="1"/>
+<line x1="498" y1="118" x2="926" y2="118" stroke="#e5dfd2" stroke-width="1"/>
+<line x1="498" y1="150" x2="926" y2="150" stroke="#e5dfd2" stroke-width="1"/>
+<line x1="498" y1="182" x2="926" y2="182" stroke="#e5dfd2" stroke-width="1"/>
+<line x1="498" y1="214" x2="926" y2="214" stroke="#e5dfd2" stroke-width="1"/>
+<line x1="498" y1="246" x2="926" y2="246" stroke="#e5dfd2" stroke-width="1"/>
+<line x1="498" y1="278" x2="926" y2="278" stroke="#e5dfd2" stroke-width="1"/>
+<line x1="498" y1="310" x2="926" y2="310" stroke="#e5dfd2" stroke-width="1"/>
+<polygon points="622.0,282.0 562.0,192.0 630.0,192.0" fill="#2c5b78" fill-opacity="0.13"/>
+<polygon points="784.0,102.0 776.0,192.0 844.0,192.0" fill="#9e4736" fill-opacity="0.07"/>
+<polygon points="776.0,192.0 844.0,192.0 925.3,314 765.2,314" fill="#9e4736" fill-opacity="0.15"/>
+<line x1="622.0" y1="282.0" x2="562.0" y2="192.0" stroke="#2c5b78" stroke-width="1.5"/>
+<line x1="622.0" y1="282.0" x2="630.0" y2="192.0" stroke="#2c5b78" stroke-width="1.5"/>
+<line x1="622.0" y1="282.0" x2="596.0" y2="192.0" stroke="#2c5b78" stroke-width="1.8" stroke-dasharray="4 3" marker-end="url(#arrBlue)"/>
+<line x1="784.0" y1="102.0" x2="776.0" y2="192.0" stroke="#9e4736" stroke-width="1.3" stroke-dasharray="4 3"/>
+<line x1="784.0" y1="102.0" x2="844.0" y2="192.0" stroke="#9e4736" stroke-width="1.3" stroke-dasharray="4 3"/>
+<line x1="776.0" y1="192.0" x2="765.2" y2="314" stroke="#9e4736" stroke-width="1.6"/>
+<line x1="844.0" y1="192.0" x2="925.3" y2="314" stroke="#9e4736" stroke-width="1.6"/>
+<line x1="784.0" y1="102.0" x2="839.5" y2="294" stroke="#9e4736" stroke-width="1.8" stroke-dasharray="5 3" marker-end="url(#arrRed)"/>
+<line x1="560.0" y1="192.0" x2="632.0" y2="192.0" stroke="#2c5b78" stroke-width="5" stroke-linecap="round"/>
+<line x1="596.0" y1="192.0" x2="596.0" y2="220.0" stroke="#2c5b78" stroke-width="1.8" marker-end="url(#arrBlue)"/>
+<text x="566.0" y="214.0" fill="#2c5b78" font-size="11.5" font-weight="600">+Z_A</text>
+<text x="596.0" y="180.0" text-anchor="middle" fill="#2c5b78" font-size="13" font-weight="600">A 门（入口）</text>
+<line x1="774.0" y1="192.0" x2="846.0" y2="192.0" stroke="#9e4736" stroke-width="5" stroke-linecap="round"/>
+<line x1="810.0" y1="192.0" x2="810.0" y2="220.0" stroke="#9e4736" stroke-width="1.8" marker-end="url(#arrRed)"/>
+<text x="780.0" y="214.0" fill="#9e4736" font-size="11.5" font-weight="600">+Z_B</text>
+<text x="838.0" y="180.0" text-anchor="middle" fill="#9e4736" font-size="13" font-weight="600">B 门（出口）</text>
+<circle cx="816.0" cy="234.0" r="6" fill="#c46d56" stroke="#8c3f2b" stroke-width="1.4"/>
+<circle cx="846.0" cy="284.0" r="7" fill="#7b8b6f" stroke="#4f5d46" stroke-width="1.4"/>
+<text x="858.0" y="288.0" fill="#4f5d46" font-size="11.5">远绿柱</text>
+<text x="827.0" y="238.0" fill="#8c3f2b" font-size="11.5">近红柱</text>
+<circle cx="622.0" cy="282.0" r="5.8" fill="#2c5b78"/>
+<text x="622.0" y="302.0" text-anchor="middle" fill="#2c5b78" font-size="12" font-weight="600">玩家相机 E（门前偏右）</text>
+<circle cx="784.0" cy="102.0" r="5.8" fill="#fbf9f4" stroke="#9e4736" stroke-width="2.4"/>
+<text x="784.0" y="90.0" text-anchor="middle" fill="#9e4736" font-size="12" font-weight="600">虚拟相机 E&apos;（门后镜像位）</text>
+<path d="M 638 156 Q 703 124 766 156" fill="none" stroke="#49453e" stroke-width="1.4" stroke-dasharray="3 3" marker-end="url(#arrInk)"/>
+<rect x="649" y="118" width="108" height="22" rx="4" fill="#fbf9f4" stroke="#d8d2c5"/>
+<text x="703" y="133" text-anchor="middle" fill="#49453e" font-size="11.5" font-weight="600">绕上轴转 180°</text>
+</g>
+<rect x="498" y="62" width="428" height="270" fill="none" stroke="#bfb8a8" stroke-width="1.2" rx="5"/>
+<text x="712" y="362" text-anchor="middle" fill="#5b564d" font-size="12.5">右手俯视：两门 +Z 均向下，E 与 E&apos; 相对各自门心成 180° 旋转对称</text>
+</g></svg>

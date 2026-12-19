@@ -170,6 +170,57 @@
       "caption": "光从画面左上方照来，方向平行于画面。比较中间和右边，亮色和暗色都一样，改变的是两块颜色的分界位置。",
       "reusable": true,
       "verification_status": "根据正文参数绘制的原理示意图"
+    },
+    {
+      "asset_id": "portal-setup-overview",
+      "kind": "cpu-reference-result",
+      "local_path": "illustrations/portal-setup-overview.svg",
+      "sha256": "d3c5f19df5308d0de490920ed62fed2768b45c6c58fb3087ea886e3c53a48815",
+      "author": "本知识库",
+      "source_url": null,
+      "license": "本仓库自制资产，未单独声明许可证",
+      "publication_status": "adopted",
+      "article_usage": [
+        "01_数学与采样/传送门渲染"
+      ],
+      "section_usage": "传送门渲染",
+      "caption": "左图由三维透视参考模型投影生成，右图标出两扇门的正面法线与绕竖轴旋转 180° 后的镜像视点关系。",
+      "reusable": true,
+      "verification_status": "由 examples/portal/reference.py 确定性投影与几何计算生成；非引擎实机截图"
+    },
+    {
+      "asset_id": "portal-uv-comparison",
+      "kind": "cpu-reference-result",
+      "local_path": "illustrations/portal-uv-comparison.svg",
+      "sha256": "152e35e6873170e9fda461b12594854a3fbbe1d407e902cddefe643cc4b55e33",
+      "author": "本知识库",
+      "source_url": null,
+      "license": "本仓库自制资产，未单独声明许可证",
+      "publication_status": "adopted",
+      "article_usage": [
+        "01_数学与采样/传送门渲染"
+      ],
+      "section_usage": "把画面贴进门框：屏幕空间采样与离轴投影",
+      "caption": "同一观察位置下的三种采样结果。中间面板的红色虚线框标出了整张渲染纹理中真正对应门框的那一小块屏幕区域。",
+      "reusable": true,
+      "verification_status": "由 examples/portal/reference.py 三维透视投影计算生成；非引擎实机截图"
+    },
+    {
+      "asset_id": "portal-oblique-clipping",
+      "kind": "deterministic-diagram",
+      "local_path": "illustrations/portal-oblique-clipping.svg",
+      "sha256": "21bf524073690ce997052aa6d481110be166dd8b5598f0e17572f79b87543d0c",
+      "author": "本知识库",
+      "source_url": null,
+      "license": "本仓库自制资产，未单独声明许可证",
+      "publication_status": "adopted",
+      "article_usage": [
+        "01_数学与采样/传送门渲染"
+      ],
+      "section_usage": "切掉门后的遮挡物：斜近裁剪平面",
+      "caption": "两侧视锥均由参考投影矩阵反投影绘出。右图将近裁剪面贴合到 B 门平面，门后障碍物落在 z_c < 0 一侧被硬件直接裁剪。",
+      "reusable": true,
+      "verification_status": "由 examples/portal/reference.py 斜视锥矩阵反投影生成；非引擎实机截图"
     }
   ],
   "source_candidates": [

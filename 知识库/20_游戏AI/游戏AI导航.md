@@ -138,9 +138,33 @@ CorridorAdoptResult adoptCorridor(const CorridorCandidate& cand, const NavWorldS
 }
 ```
 
+### 搜索返回成功，为什么走廊只到门前
+
+[Detour 1.6.0 的 `findPath`](https://github.com/recastnavigation/recastnavigation/blob/v1.6.0/Detour/Source/DetourNavMeshQuery.cpp#L1148-L1166)在搜索中保存启发距离更小的候选 `lastBestNode`。搜索结束先沿父指针取回路径，若最后找到的节点并非目标，再叠加 `DT_PARTIAL_RESULT`。输出缓冲放不下整条路径还会有 `DT_BUFFER_TOO_SMALL`。调用成功、找到目标、完整取回走廊是三个判断。
+
+```text
+入口 A ── B ── C ── D 目标
+门在 C 与 D 之间关闭      搜索只到 C，返回 A B C
+门开着，数组只有三个位置  搜索到达 D，返回 A B C
+```
+
+两次打印出的多边形序列一样。第一次应检查门的通行条件与搜索预算，第二次先扩大结果数组。下面的 C++ 片段要求拿到完整路径，需包含 Detour 的 `DetourNavMeshQuery.h`，假设 `path` 来自本次查询且 `endRef` 仍有效。
+
+```cpp
+bool reachesGoal(dtStatus status, const dtPolyRef* path,
+                 int count, dtPolyRef endRef) {
+    return dtStatusSucceed(status) && count > 0 &&
+           !dtStatusDetail(status, DT_PARTIAL_RESULT) &&
+           !dtStatusDetail(status, DT_BUFFER_TOO_SMALL) &&
+           path[count - 1] == endRef;
+}
+```
+
+允许先走一段时，把 C 上的临时终点和 D 上的交互站位分开记录。到 C 只触发续查。即使走廊已经含 D，能否开门还要看控制器最终交回的脚点和朝向。这样就能沿[[20_游戏AI/路径跟随|路径跟随]]和[[20_游戏AI/导航动作交接|动作交接]]分别定位“有路走”和“已经到达”。
+
 ## 路线几何与速度规划
 
-相邻多边形的公共边称为门户。沿多边形中心走会在宽走廊里左右摆动，漏斗算法把各扇门户当作可通过的区间，只在视线无法再贯穿这些区间时留下转角。
+相邻多边形的公共边称为**门户**。沿多边形中心走会在宽走廊里左右摆动，**漏斗算法**把各扇门户当作可通过的区间，只在视线无法再贯穿这些区间时留下转角。
 
 如果角色要在转角停下，当前速度为 4 m/s，最大减速度为 2 m/s²，匀减速需要 4 m。再留 0.1 秒的控制延迟，还要多走 0.4 m。即使前方无人，跟随器也应在距离转角 4.4 m 时开始制动。[[20_游戏AI/路径跟随|路径跟随]]进一步处理圆角、短直线和相邻弯道的速度限制。
 

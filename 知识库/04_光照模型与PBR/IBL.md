@@ -136,7 +136,7 @@ float ComputePrefilterSourceLod(
 
 ### BRDF 积分表
 
-把 Schlick 写成 $F=F_0(1-F_c)+F_c$，其中 $F_c=(1-V\cdot H)^5$。代入 Monte Carlo 权重后，$D$ 与半向量密度中的 $D$ 抵消，得到
+把 **Schlick** 写成 $F=F_0(1-F_c)+F_c$，其中 $F_c=(1-V\cdot H)^5$。代入 Monte Carlo 权重后，$D$ 与半向量密度中的 $D$ 抵消，得到
 
 $$
 g=\frac{G(L,V)(V\cdot H)}{(N\cdot V)(N\cdot H)},\qquad
@@ -144,6 +144,10 @@ A=\frac1M\sum (1-F_c)g,\quad B=\frac1M\sum F_cg.
 $$
 
 运行时使用 $F_0A+B$。完整 CPU 循环见 [lighting_models.py 的 integrate_lut](../examples/revision/lighting_models.py)，采用与 BRDF 篇相同的可分离 Smith 项、Hammersley 样本和拒绝规则。LUT 端点采用纹素中心处的参数，$N\cdot V$ 与 $\alpha$ 均保持正值，避免退化除法。
+
+在 `integrate_lut` 里只投四个样本，取 $N=V$、$\alpha=1$。此时 $N\cdot H=\sqrt{1-u}$，所以反射方向的高度 $N\cdot L=2(1-u)-1$。四个区间中点对应的高度依次为 0.75、0.25、−0.25、−0.75。后两个落到表面以下，`continue` 让它们各贡献零。
+
+记 $\mu=N\cdot L$，前两个样本的 $g$ 化简成 $2\mu/(1+\mu)$。合看两个通道，$A+B=(6/7+2/5)/4=11/35$。末尾 `return a/count, b/count` 保留了全部四次抽取。若只除以通过的两次，就变成 $22/35$。在白色环境里把 $F_0$ 设为 1，这个分母错误会让粗糙表面亮一倍。
 
 样本代表的立体角约为 $\Omega_s=1/(M p_L)$。边长为 $W$ 的 Cubemap 每纹素平均立体角约为 $\Omega_t=4\pi/(6W^2)$，因此源图级别可取 $lod=\tfrac12\log_2(\Omega_s/\Omega_t)$ 并限制到有效范围。每升一级，纹素面积约变为四倍，这是二分之一系数的来源。各面实际立体角不均匀，该公式使用平均值，工程还可加入经过测量的过滤偏置。
 

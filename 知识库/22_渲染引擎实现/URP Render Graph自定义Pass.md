@@ -4,7 +4,7 @@
 
 要把相机画面调暗，可以让全屏材质采样当前颜色 A，写出较暗的颜色 B。即使这次绘制完全正确，如果后处理仍读取 A，屏幕也不会变暗。
 
-在 Unity 6.0 的 URP 17 Render Graph 路径中，Renderer Feature 决定给哪些相机加入通道，`ScriptableRenderPass` 说明这次绘制要读写哪些资源。写出 B 以后，还要让接下来的相机处理从 B 取色。
+在 Unity 6.0 的 URP 17 Render Graph 路径中，**Renderer Feature** 决定给哪些相机加入通道，`ScriptableRenderPass` 说明这次绘制要读写哪些资源。写出 B 以后，还要让接下来的相机处理从 B 取色。
 
 先按 [[22_渲染引擎实现/Unity渲染帧组织|Unity渲染帧组织]] 找到颜色已经可供采样的阶段。下面的 C# 片段分别放在 Feature 和 Pass 类中，材质与生命周期管理由项目提供。
 
@@ -59,7 +59,7 @@ public override void AddRenderPasses(
 
 ## 最小材质 Blit
 
-输入是当前相机颜色，输出是图内的新颜色纹理。输出句柄交回相机资源，使后续通道消费它。所选注入点需位于可采样颜色可用的阶段。
+输入是当前**相机颜色**，输出是图内的新颜色纹理。输出句柄交回相机资源，使后续通道消费它。所选注入点需位于可采样颜色可用的阶段。
 
 *读取相机颜色并创建独立输出纹理（C# 片段）*
 
@@ -119,6 +119,15 @@ public override void RecordRenderGraph(RenderGraph graph, ContextContainer frame
 在后续通道声明读取依赖之前，把 `cameraColor` 设为 B。这样后续读取就依赖 B，省去把 B 复制回 A 的开销。交接示例见 [Blit 文档的 Avoid blitting back 一节](https://docs.unity3d.com/6000.0/Documentation/Manual/urp/render-graph-blit.html#avoid-blitting-back)。
 
 先用恒等材质让 B 保持 A 的颜色，检查纹理尺寸、方向和采样。再临时去掉 `cameraColor` 的赋值，观察图中谁还在读 B。恢复交接并换成调暗材质后，若捕获里 B 已经变暗而最终颜色没变，沿后续通道查找第一次重新读到 A 的位置。
+
+再串一个通道，先把颜色乘 0.5，再加 0.1。给输入纹理 A 的一个线性通道填 0.8，忽略量化和其他后处理。记录第二个通道时，若它从更新后的相机资源获取 B，就能观察到下面第一条路径。
+
+```text
+A 0.8 → 调暗 → B 0.4 → 加亮 → C 0.5
+A 0.8 ─────────────────→ 加亮 → C 0.9
+```
+
+若第二个通道提前保存了 A 的句柄，稍后改写 `resources.cameraColor` 也不会改变那份副本。第二条路径里 B 没有消费者且没有其他副作用时，图编译器还可能剔除调暗通道。先核对第二个 `UseTexture` 拿到的句柄，再看调暗通道是否保留。强制保留只能让它执行，无法把 0.9 改为 0.5。
 
 ## 常见错误
 

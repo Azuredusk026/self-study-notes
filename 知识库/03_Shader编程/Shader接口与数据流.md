@@ -4,7 +4,7 @@
 
 把游戏窗口从 1280×720 拉到 1920×1080，场景突然变得过亮。看起来像曝光算法出了问题，实际可能是 CPU 把窗口宽度写到了着色器读取曝光值的位置。
 
-一次绘制里，位置和 UV 随顶点变化，曝光和相机矩阵通常对整次绘制保持不变，表面颜色还要从纹理里取。Shader 接口规定这些数据从哪里来、按什么格式解释，以及计算结果交给谁。
+一次绘制里，位置和 UV 随顶点变化，曝光和相机矩阵通常对整次绘制保持不变，表面颜色还要从纹理里取。**Shader 接口**规定这些数据从哪里来、按什么格式解释，以及计算结果交给谁。
 
 ```mermaid
 flowchart LR
@@ -73,6 +73,31 @@ static_assert(offsetof(PerViewConstants, invRenderSize) == 88);
 以 PerView 布局为例，若CPU省掉Exposure字段，把RenderSize写在偏移76，而Shader仍按偏移80读取，CPU上传宽1920、高1080时，Shader的Exposure会把宽度当曝光，RenderSize.x会读到高度，RenderSize.y则来自后续字段。两端字段名称都正确，96字节总大小也可能因尾部填充保持正确，画面仍会异常。
 
 在抓帧工具中看 `b1` 的原始字节，再对照编译器反射给出的字段偏移。若偏移 76 处的值跟窗口宽度一起变化，就能找到那次错误的写入。
+
+### 两次绘制都读偏移 76，为什么曝光不同
+
+给棋盘和棋子各准备一份 `PerView`，把两份记录放在同一块上传内存里。**绑定起点**决定本次绘制把哪个字节当作记录开头。以 D3D12 的常量缓冲视图（CBV）为例，假设缓冲起始地址已经按 256 字节对齐。给每份记录单独建视图时，视图大小向上补到 256 字节，下一份记录也从对齐处开始。
+
+```text
+缓冲内偏移      0         76    96              256      332   352       512
+               | 棋盘参数  E=1 |    空余         | 棋子参数 E=2 |   空余   |
+视图起点        ↑                               ↑
+```
+
+用 Python 模拟两次上传即可检查地址。`<f` 按小端顺序读写一个 32 位浮点数。
+
+```python
+from struct import pack_into, unpack_from
+
+stride = ((96 + 255) // 256) * 256
+upload = bytearray(2 * stride)
+for i, e in enumerate((1.0, 2.0)):
+    pack_into('<f', upload, i * stride + 76, e)
+for base in (0, stride):
+    print(unpack_from('<f', upload, base + 76)[0])
+```
+
+第二次读的是 $256+76=332$。若 CPU 按 `sizeof(PerViewConstants)` 紧挨着写，第二个曝光会落到 $96+76=172$，视图仍读 332。这个例子的内存初始为零，所以读到 0。实际复用上传内存时，还可能读到上一帧留下的值。若 332 处是 2，画面却仍用 1，就该查第二次绘制绑定到 `b1` 的视图起点。这里的 256 来自 [D3D12 的 CBV 对齐要求](https://learn.microsoft.com/en-us/windows/win32/direct3d12/creating-descriptors)，HLSL 里 `Exposure` 的偏移始终是 76。
 
 ### 按更新频率组织常量
 
